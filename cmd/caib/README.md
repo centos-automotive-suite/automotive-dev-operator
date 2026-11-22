@@ -1164,6 +1164,27 @@ caib workspace deploy my-app \
   --artifact /workspace/src/radio-service:/usr/local/bin/radio-service
 ```
 
+### workspace board
+
+Run a command on the workspace's board, or open an interactive SSH session on it. The workspace reaches the board over SSH through its Jumpstarter lease, so the board need not be reachable from your machine.
+
+A command runs as a workspace run, like a deploy: interrupting the CLI detaches from it, and the CLI exits with the command's exit code, or 255 when SSH fails. Arguments after `--` are preserved literally. Board commands may run alongside each other and a deploy. Without a command, the session runs in a terminal that follows your terminal's size and ends when you log out or the connection drops.
+
+```bash
+caib workspace board <name> -- <command...>
+caib workspace board <name>
+```
+
+**Examples:**
+
+```bash
+# Restart an app after deploying it
+caib workspace board my-app -- systemctl restart app
+
+# Open a shell on the board
+caib workspace board my-app
+```
+
 ## Container Commands
 
 Build container images on-cluster using Shipwright (OpenShift Builds).

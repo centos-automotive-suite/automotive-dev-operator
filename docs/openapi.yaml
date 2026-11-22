@@ -245,6 +245,87 @@ paths:
                 type: string
           description: OK
       summary: Health check
+  /v1/workspaces/{name}/board:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: boardShellWorkspace
+      summary: Open an interactive SSH session on the workspace's board
+      description: |
+        Requires workspace ownership, a running workspace and a Jumpstarter
+        lease on the workspace. Upgrades to a WebSocket relaying a terminal in
+        the workspace that opens a tunnel to the board through the lease and
+        runs SSH with a terminal there. The client sends the terminal size as
+        a JSON text message, {"cols":80,"rows":24}, and keystrokes as binary
+        messages; the session's output arrives as binary messages, and its
+        exit code as the text of a normal close: 255 when SSH fails, or 1 when
+        the tunnel or SSH is not ready after about a minute. The tunnel ends
+        with the session.
+      responses:
+        "101":
+          description: Switching to the WebSocket protocol
+        "400":
+          description: No Jumpstarter lease associated with the workspace
+        "401":
+          description: Authentication required
+        "404":
+          description: Workspace not found or owned by another user
+        "409":
+          description: Workspace is not running
+        "502":
+          description: The workspace agent could not be reached
+        "503":
+          description: The workspace agent is not available
+    post:
+      operationId: boardCommandWorkspace
+      summary: Run a command on the workspace's board
+      description: |
+        Requires workspace ownership, a running workspace and a Jumpstarter
+        lease on the workspace. Starts a durable workspace run, followed like
+        any other, that opens a tunnel to the board through the lease and runs
+        the command there with SSH. The run's exit code is the command's: 255
+        when SSH fails, or 1 when the tunnel or SSH is not ready after about a
+        minute. Board commands may run alongside each other and a deploy. An
+        optional client ID makes retries idempotent, as for createWorkspaceRun.
+        The command, wrapped with the tunnel's setup, must fit the 65536-byte
+        run command limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceBoardRequest'
+      responses:
+        "202":
+          description: Run accepted, or the existing run for an idempotent retry
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceRun'
+        "400":
+          description: Invalid or too long command, invalid ID or request body, or no Jumpstarter lease associated with the workspace
+        "401":
+          description: Authentication required
+        "404":
+          description: Workspace not found or owned by another user
+        "409":
+          description: Workspace is not running, or ID belongs to another command
+        "410":
+          description: Run ID was deleted or expired; use a new ID for a new command
+        "422":
+          description: Unreadable run record
+        "502":
+          description: The workspace agent could not be reached; retry with the same ID
+        "503":
+          description: Could not read operator limits or reserve workspace activity; retry with the same ID
   /v1/workspaces/{name}/runs:
     parameters:
       - in: path
@@ -540,6 +621,18 @@ components:
           minimum: 0
           maximum: 86400
           description: Positive command timeout within the operator cap; omitted or zero uses the operator default (normally 7200 seconds)
+    WorkspaceBoardRequest:
+      type: object
+      required: [command]
+      properties:
+        id:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+          description: Optional single-use idempotency ID; generated when omitted. Reuse only to retry the same command.
+        command:
+          type: string
+          minLength: 1
+          description: Shell command for the board's shell, containing no NUL
     WorkspaceRun:
       type: object
       required: [id, command, status, startedAt, logBytes, logStartOffset, logTruncated, logsEvicted, timeoutSeconds]

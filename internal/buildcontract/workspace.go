@@ -133,6 +133,13 @@ type WorkspaceDeployRequest struct {
 	Artifacts []ArtifactMapping `json:"artifacts"`
 }
 
+// WorkspaceBoardRequest is the payload to run a command on a workspace's
+// board. Like a deploy, the command runs as a workspace run with ID.
+type WorkspaceBoardRequest struct {
+	ID      string `json:"id,omitempty"`
+	Command string `json:"command"` // Shell command for the board's shell
+}
+
 // WorkspaceShellSize sets the size of a workspace shell's terminal. On the
 // shell's websocket the client sends it as a text message and keystrokes as
 // binary messages; the shell's output arrives as binary messages, and its exit

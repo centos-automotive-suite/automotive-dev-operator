@@ -887,7 +887,18 @@ func (c *Client) SyncWorkspace(ctx context.Context, name string, req buildapi.Sy
 // ShellWorkspace opens an interactive shell via WebSocket.
 // Returns the raw WebSocket connection for the caller to read/write.
 func (c *Client) ShellWorkspace(ctx context.Context, name string) (*websocket.Conn, error) {
-	endpoint := c.resolve(path.Join("/v1/workspaces", url.PathEscape(name), "shell"))
+	return c.workspaceTerminal(ctx, name, "shell")
+}
+
+// BoardShellWorkspace opens an interactive SSH session on the workspace's
+// board via WebSocket, with the same protocol as ShellWorkspace.
+func (c *Client) BoardShellWorkspace(ctx context.Context, name string) (*websocket.Conn, error) {
+	return c.workspaceTerminal(ctx, name, "board")
+}
+
+// workspaceTerminal opens the workspace's terminal WebSocket at action.
+func (c *Client) workspaceTerminal(ctx context.Context, name, action string) (*websocket.Conn, error) {
+	endpoint := c.resolve(path.Join("/v1/workspaces", url.PathEscape(name), action))
 	// Convert http(s) to ws(s)
 	wsURL := strings.Replace(strings.Replace(endpoint, "https://", "wss://", 1), "http://", "ws://", 1)
 
@@ -906,9 +917,9 @@ func (c *Client) ShellWorkspace(ctx context.Context, name string) (*websocket.Co
 		if resp != nil {
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 			_ = resp.Body.Close()
-			return nil, newHTTPError(resp.StatusCode, "shell websocket failed (%s): %s", resp.Status, string(b))
+			return nil, newHTTPError(resp.StatusCode, "%s websocket failed (%s): %s", action, resp.Status, string(b))
 		}
-		return nil, fmt.Errorf("shell websocket failed: %w", err)
+		return nil, fmt.Errorf("%s websocket failed: %w", action, err)
 	}
 	return conn, nil
 }

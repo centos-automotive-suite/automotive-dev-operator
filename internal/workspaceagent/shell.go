@@ -28,8 +28,13 @@ const (
 var shellUpgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096}
 
 // handleShell runs an interactive /bin/sh in a terminal for the websocket's
-// lifetime. The protocol is described at buildcontract.WorkspaceShellSize.
+// lifetime, or /bin/sh -c with the command query parameter. The protocol is
+// described at buildcontract.WorkspaceShellSize.
 func (a *Agent) handleShell(w http.ResponseWriter, r *http.Request) {
+	argv := []string{"/bin/sh"}
+	if command := r.URL.Query().Get("command"); command != "" {
+		argv = append(argv, "-c", command)
+	}
 	terminal, tty, err := openTerminal()
 	if err != nil {
 		writeError(w, err)
@@ -38,7 +43,7 @@ func (a *Agent) handleShell(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = terminal.Close() }()
 	// The terminal is the client's, not one the agent's environment names.
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "TERM=") })
-	pid, exited, err := startProcess([]string{"/bin/sh"}, &syscall.ProcAttr{
+	pid, exited, err := startProcess(argv, &syscall.ProcAttr{
 		Dir:   a.workdir,
 		Env:   append(env, "TERM=xterm-256color"),
 		Files: []uintptr{tty.Fd(), tty.Fd(), tty.Fd()},

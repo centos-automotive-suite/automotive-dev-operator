@@ -84,9 +84,10 @@ func responseError(resp *http.Response) error {
 	return &Error{Code: resp.StatusCode, Message: failure.Error}
 }
 
-// Shell opens an interactive shell in the workspace; see handleShell.
-func (c *Client) Shell(ctx context.Context) (*websocket.Conn, error) {
-	conn, resp, err := c.dialer.DialContext(ctx, "ws"+strings.TrimPrefix(c.base, "http")+"/shell",
+// Shell opens a shell in the workspace that runs command, or an interactive
+// one when command is empty; see handleShell.
+func (c *Client) Shell(ctx context.Context, command string) (*websocket.Conn, error) {
+	conn, resp, err := c.dialer.DialContext(ctx, "ws"+strings.TrimPrefix(c.base, "http")+"/shell?"+url.Values{"command": {command}}.Encode(),
 		http.Header{"Authorization": {"Bearer " + c.token}})
 	if err != nil && resp != nil {
 		defer func() { _ = resp.Body.Close() }()
