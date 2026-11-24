@@ -11,6 +11,7 @@ import (
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/labels"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/terminal"
+	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/controllerutils"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/notifications"
 	"github.com/go-logr/logr"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
@@ -432,16 +433,31 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(&subjectReconciler{Reconciler: r, kind: imageBuildSubject}); err != nil {
 		return err
 	}
-	flashPredicate := predicate.NewPredicateFuncs(func(object client.Object) bool {
-		return object.GetLabels()[labels.FlashTaskRun] != ""
-	})
-	if err := ctrl.NewControllerManagedBy(mgr).
-		Named("flash-webhook-delivery").
-		WithOptions(options).
-		For(&tektonv1.TaskRun{}, builder.WithPredicates(flashPredicate)).
-		Owns(&automotivev1alpha1.WebhookDelivery{}).
-		Complete(&subjectReconciler{Reconciler: r, kind: flashSubject}); err != nil {
+	// A watch on TaskRun needs its CRD: the cache syncs every watch before the
+	// controller starts, so an absent CRD would keep the manager from starting.
+	// Without Tekton there are no flash runs to deliver, so the controller is
+	// only registered when the cluster serves them.
+	tektonReady, err := controllerutils.TektonInstalled(mgr.GetRESTMapper(), "TaskRun")
+	if err != nil {
 		return err
+	}
+	if tektonReady {
+		flashPredicate := predicate.NewPredicateFuncs(func(object client.Object) bool {
+			return object.GetLabels()[labels.FlashTaskRun] != ""
+		})
+		if err := ctrl.NewControllerManagedBy(mgr).
+			Named("flash-webhook-delivery").
+			WithOptions(options).
+			For(&tektonv1.TaskRun{}, builder.WithPredicates(flashPredicate)).
+			Owns(&automotivev1alpha1.WebhookDelivery{}).
+			Complete(&subjectReconciler{Reconciler: r, kind: flashSubject}); err != nil {
+			return err
+		}
+	} else {
+		mgr.GetLogger().Info("Tekton is not installed; flash build webhooks are not delivered")
+		if err := controllerutils.WatchForTekton(mgr); err != nil {
+			return err
+		}
 	}
 	secretPredicate := predicate.NewPredicateFuncs(func(object client.Object) bool {
 		return object.GetLabels()[notifications.LabelCallbackSecret] == labels.ValueTrue

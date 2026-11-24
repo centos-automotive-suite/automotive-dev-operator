@@ -1391,12 +1391,25 @@ func (r *ImageBuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		For(&automotivev1alpha1.ImageBuild{}).
-		Owns(&tektonv1.PipelineRun{}).
-		Owns(&tektonv1.TaskRun{}).
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}, builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+	// Watching the runs needs their CRDs: the cache syncs every watch before the
+	// controller starts, so a watch on an absent CRD would keep the manager from
+	// starting. Without them the controller's requeues pick the runs up.
+	installed, err := controllerutils.TektonInstalled(mgr.GetRESTMapper(), "PipelineRun", "TaskRun")
+	if err != nil {
+		return err
+	}
+	if installed {
+		b = b.Owns(&tektonv1.PipelineRun{}).Owns(&tektonv1.TaskRun{})
+	} else {
+		mgr.GetLogger().Info("Tekton is not installed; the ImageBuild controller polls its runs instead of watching them")
+		if err := controllerutils.WatchForTekton(mgr); err != nil {
+			return err
+		}
+	}
 
 	return b.Complete(r)
 }
