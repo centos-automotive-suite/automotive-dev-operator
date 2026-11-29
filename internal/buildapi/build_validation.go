@@ -1,6 +1,7 @@
 package buildapi
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -98,6 +99,9 @@ func validateBuildRequest(req *buildcontract.BuildRequest) error {
 			return fmt.Errorf("invalid %s: %v", field, err)
 		}
 	}
+	if dest := pushNeedingCredentials(req); dest != "" && (req.RegistryCredentials == nil || !req.RegistryCredentials.Enabled) {
+		return fmt.Errorf("registry credentials are required to push to %s", dest)
+	}
 
 	if req.Reproducible && !req.SecureBuild {
 		return fmt.Errorf("reproducible builds require secureBuild to be true")
@@ -107,6 +111,18 @@ func validateBuildRequest(req *buildcontract.BuildRequest) error {
 	}
 
 	return nil
+}
+
+// pushNeedingCredentials returns a destination the request can only push to
+// with the client's registry credentials, or "" if there is none. With
+// useInternalRegistry the build pushes with a service account token, which the
+// cluster registry accepts; a hybrid containerPush elsewhere goes without
+// credentials, as the ImageBuild admission rules allow.
+func pushNeedingCredentials(req *buildcontract.BuildRequest) string {
+	if req.UseInternalRegistry {
+		return ""
+	}
+	return cmp.Or(req.ContainerPush, req.ExportOCI, req.PushRepository)
 }
 
 func validateGitSourceRequest(req *buildcontract.BuildRequest) error {

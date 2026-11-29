@@ -108,6 +108,21 @@ var _ = Describe("validateBuildRequest", func() {
 		Expect(validateBuildRequest(req)).To(Succeed())
 	})
 
+	It("accepts a hybrid push without credentials", func() {
+		// The admission rules let an internal-registry build push the container
+		// without credentials: to the cluster registry with the service account
+		// token, or to a registry that accepts anonymous pushes.
+		req := &buildcontract.BuildRequest{
+			Name:                "my-build",
+			Manifest:            "name: test\n",
+			Mode:                buildcontract.ModeBootc,
+			UseInternalRegistry: true,
+			BuildDiskImage:      true,
+			ContainerPush:       "registry.example.com/org/image:latest",
+		}
+		Expect(validateBuildRequest(req)).To(Succeed())
+	})
+
 	It("rejects container-push ref with shell metacharacters", func() {
 		req := &buildcontract.BuildRequest{
 			Name:          "my-build",
