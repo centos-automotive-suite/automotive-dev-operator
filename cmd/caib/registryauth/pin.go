@@ -57,11 +57,11 @@ func imageRegistryAuth(registry, authFile, envRegistry string) (remote.Option, e
 		if err != nil {
 			return nil, fmt.Errorf("failed to read --registry-auth-file %q: %w", authFile, err)
 		}
-		matched, err := authFileHasRegistryAuth(content, registry)
+		parsed, err := parseAuthFile(content)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse --registry-auth-file %q: %w", authFile, err)
 		}
-		if !matched {
+		if !parsed.hasRegistryAuth(registry) {
 			authFile = ""
 		}
 	}
@@ -73,7 +73,8 @@ func imageRegistryAuth(registry, authFile, envRegistry string) (remote.Option, e
 	if registryutil.RegistryHostMatches(registry, envRegistry) {
 		username, password = os.Getenv("REGISTRY_USERNAME"), os.Getenv("REGISTRY_PASSWORD")
 	}
-	creds, err := ResolveRegistryCredentials(registry, username, password, authFile)
+	// Pinning runs here, where the credential helpers an auth file names exist.
+	creds, err := resolveRegistryCredentials(registry, username, password, authFile)
 	if err != nil {
 		return nil, err
 	}

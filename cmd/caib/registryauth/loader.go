@@ -23,6 +23,12 @@ type authConfigEntry struct {
 	IdentityToken string `json:"identitytoken"`
 }
 
+func parseAuthFile(content []byte) (authConfigFile, error) {
+	var authFile authConfigFile
+	err := json.Unmarshal(content, &authFile)
+	return authFile, err
+}
+
 func authEntryHasCredentials(entry authConfigEntry) bool {
 	if strings.TrimSpace(entry.Auth) != "" {
 		return true
@@ -37,44 +43,27 @@ func registryAuthKeyMatches(authKey, registryURL string) bool {
 	return registryutil.RegistryHostMatches(authKey, registryURL)
 }
 
-func authFileHasRegistryAuth(content []byte, registryURL string) (bool, error) {
-	var authFile authConfigFile
-	if err := json.Unmarshal(content, &authFile); err != nil {
-		return false, err
-	}
-	if len(authFile.Auths) == 0 {
-		return false, nil
-	}
-	for authKey, entry := range authFile.Auths {
-		if !authEntryHasCredentials(entry) {
-			continue
-		}
-		if registryAuthKeyMatches(authKey, registryURL) {
-			return true, nil
+func (f authConfigFile) hasRegistryAuth(registryURL string) bool {
+	for authKey, entry := range f.Auths {
+		if authEntryHasCredentials(entry) && registryAuthKeyMatches(authKey, registryURL) {
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
-func authFileHasAnyCredentials(content []byte) (bool, error) {
-	var authFile authConfigFile
-	if err := json.Unmarshal(content, &authFile); err != nil {
-		return false, err
-	}
-	if len(authFile.Auths) == 0 {
-		return false, nil
-	}
-	for _, entry := range authFile.Auths {
+func (f authConfigFile) hasAnyCredentials() bool {
+	for _, entry := range f.Auths {
 		if authEntryHasCredentials(entry) {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 // FileCandidates returns candidate auth file paths in priority order.
 func FileCandidates() []string {
-	candidates := make([]string, 0, 4)
+	candidates := make([]string, 0, 5)
 	seen := map[string]struct{}{}
 	add := func(path string) {
 		path = strings.TrimSpace(path)
@@ -96,9 +85,15 @@ func FileCandidates() []string {
 	}
 	add(filepath.Join("/run/containers", strconv.Itoa(os.Getuid()), "auth.json"))
 
-	homeDir, err := os.UserHomeDir()
-	if err == nil && homeDir != "" {
+	homeDir, homeErr := os.UserHomeDir()
+	if homeErr == nil {
 		add(filepath.Join(homeDir, ".config", "containers", "auth.json"))
+	}
+	// Docker's config comes last, as in containers-auth.json(5).
+	if dockerConfig := os.Getenv("DOCKER_CONFIG"); dockerConfig != "" {
+		add(filepath.Join(dockerConfig, "config.json"))
+	} else if homeErr == nil {
+		add(filepath.Join(homeDir, ".docker", "config.json"))
 	}
 	return candidates
 }
@@ -114,21 +109,17 @@ func LoadAuthFileForRegistry(
 		if err != nil {
 			return "", "", fmt.Errorf("failed to read --registry-auth-file %q: %w", explicitAuthFile, err)
 		}
+		authFile, err := parseAuthFile(content)
+		if err != nil {
+			return "", "", fmt.Errorf("failed to parse --registry-auth-file %q: %w", explicitAuthFile, err)
+		}
 		if strings.TrimSpace(registryURL) == "" {
-			hasCreds, err := authFileHasAnyCredentials(content)
-			if err != nil {
-				return "", "", fmt.Errorf("failed to parse --registry-auth-file %q: %w", explicitAuthFile, err)
-			}
-			if !hasCreds {
+			if !authFile.hasAnyCredentials() {
 				return "", "", fmt.Errorf("--registry-auth-file %q does not contain usable credentials", explicitAuthFile)
 			}
 			return string(content), explicitAuthFile, nil
 		}
-		matched, err := authFileHasRegistryAuth(content, registryURL)
-		if err != nil {
-			return "", "", fmt.Errorf("failed to parse --registry-auth-file %q: %w", explicitAuthFile, err)
-		}
-		if !matched {
+		if !authFile.hasRegistryAuth(registryURL) {
 			return "", "", fmt.Errorf(
 				"--registry-auth-file %q does not contain credentials for registry %q",
 				explicitAuthFile,
@@ -148,12 +139,12 @@ func LoadAuthFileForRegistry(
 			continue
 		}
 
-		matched, err := authFileHasRegistryAuth(content, registryURL)
+		authFile, err := parseAuthFile(content)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", candidate, err))
 			continue
 		}
-		if matched {
+		if authFile.hasRegistryAuth(registryURL) {
 			return string(content), candidate, nil
 		}
 	}
