@@ -2,6 +2,7 @@
 package buildcmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -235,6 +236,14 @@ func (h *Handler) applyRegistryCredentialsToRequest(req *buildcontract.BuildRequ
 	)
 	if err != nil {
 		return err
+	}
+	// The server rejects an external push without credentials; say where caib looked.
+	pushRef := cmp.Or(h.opts.Registry.ContainerPush, h.opts.Registry.ExportOCI)
+	if registryCreds == nil && pushRef != "" && !h.opts.Registry.UseInternalRegistry {
+		if effectiveRegistryURL == "" {
+			return registryauth.UnqualifiedPushError(pushRef)
+		}
+		return registryauth.MissingCredentialsError(pushRef, effectiveRegistryURL)
 	}
 	req.RegistryCredentials = registryCreds
 	return nil

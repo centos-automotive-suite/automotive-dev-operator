@@ -63,8 +63,22 @@ func TestLoadAuthFileForRegistry_ExplicitFileMissingRegistry(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when explicit auth file does not contain registry")
 	}
-	if !strings.Contains(err.Error(), "does not contain credentials for registry") {
-		t.Fatalf("unexpected error: %v", err)
+	if want := `--registry-auth-file "` + authFile + `": no credentials for quay.io`; err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
+func TestLoadAuthFileForRegistry_ExplicitFileNamesCredentialHelper(t *testing.T) {
+	// How Docker Desktop leaves a docker login: an empty entry, the credentials in its store.
+	authFile := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(authFile, []byte(`{"auths":{"quay.io":{}},"credsStore":"desktop"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err := LoadAuthFileForRegistry("quay.io", authFile)
+	want := `--registry-auth-file "` + authFile + `": names credential helper "desktop" for quay.io, which caib cannot use`
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
 	}
 }
 
@@ -225,6 +239,23 @@ func TestLoadAuthFileForRegistry_DockerConfig(t *testing.T) {
 	}
 }
 
+func TestLoadAuthFileForRegistry_ReportsBrokenCandidates(t *testing.T) {
+	baseDir := t.TempDir()
+	broken := filepath.Join(baseDir, "broken-auth.json")
+	if err := os.WriteFile(broken, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REGISTRY_AUTH_FILE", broken)
+	t.Setenv("DOCKER_CONFIG", "")
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(baseDir, "runtime"))
+	t.Setenv("HOME", filepath.Join(baseDir, "home"))
+
+	_, _, err := LoadAuthFileForRegistry("broken.test.local", "")
+	if err == nil || !strings.Contains(err.Error(), "failed to inspect registry auth files: "+broken+": invalid character") {
+		t.Fatalf("error = %v, want one naming %s", err, broken)
+	}
+}
+
 func TestLoadAuthFileForRegistry_IgnoresPermissionDeniedCandidates(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("chmod permission semantics differ on windows")
@@ -270,7 +301,7 @@ func TestLoadAuthFileForRegistry_StrictHostMatch(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected strict host matching error for non-identical registry host")
 	}
-	if !strings.Contains(err.Error(), "does not contain credentials for registry") {
+	if !strings.Contains(err.Error(), "no credentials for docker.io") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
