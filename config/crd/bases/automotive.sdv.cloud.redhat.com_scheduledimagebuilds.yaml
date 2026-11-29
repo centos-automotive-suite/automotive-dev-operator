@@ -413,7 +413,8 @@ spec:
                       secretRef:
                         description: |-
                           SecretRef is the name of the secret with the registry credentials the build task
-                          uses, such as for the export.container push.
+                          uses, such as for the export.container push. Unless useServiceAccountAuth is set,
+                          flash also pulls export.disk.oci with it, so a disk export requires it.
                           The secret should contain keys like REGISTRY_AUTH_FILE for authentication
                         type: string
                       secureBuild:
@@ -469,7 +470,8 @@ spec:
                     - message: secretRef is required when export.container is set
                         (unless useServiceAccountAuth is true)
                       rule: '!(has(self.export) && has(self.export.container) && size(self.export.container)
-                        > 0) || size(self.secretRef) > 0 || (has(self.export) && has(self.export.useServiceAccountAuth)
+                        > 0) || (has(self.secretRef) && size(self.secretRef) > 0)
+                        || (has(self.export) && has(self.export.useServiceAccountAuth)
                         && self.export.useServiceAccountAuth)'
                     - message: Git sources cannot be combined with workspace or build
                         cache PVC

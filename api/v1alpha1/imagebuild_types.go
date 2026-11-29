@@ -49,7 +49,7 @@ func IsTerminalBuildPhase(phase string) bool {
 // +kubebuilder:validation:XValidation:rule="!has(self.secureBuild) || !self.secureBuild || !has(self.aib) || !has(self.aib.ociRepoImages) || self.aib.ociRepoImages.all(ref, ref.matches('^.+@sha256:[a-fA-F0-9]{64}$'))",message="secure builds require digest-pinned OCI repository images"
 // +kubebuilder:validation:XValidation:rule="!(has(self.export) && has(self.export.disk) && has(self.export.disk.oci) && size(self.export.disk.oci) > 0) || (has(self.pushSecretRef) && size(self.pushSecretRef) > 0)",message="pushSecretRef is required when export.disk.oci is set"
 // +kubebuilder:validation:XValidation:rule="!(has(self.export) && has(self.export.disk) && has(self.export.disk.oci) && size(self.export.disk.oci) > 0) || (has(self.secretRef) && size(self.secretRef) > 0) || (has(self.export) && has(self.export.useServiceAccountAuth) && self.export.useServiceAccountAuth)",message="secretRef is required when export.disk.oci is set (unless useServiceAccountAuth is true)"
-// +kubebuilder:validation:XValidation:rule="!(has(self.export) && has(self.export.container) && size(self.export.container) > 0) || size(self.secretRef) > 0 || (has(self.export) && has(self.export.useServiceAccountAuth) && self.export.useServiceAccountAuth)",message="secretRef is required when export.container is set (unless useServiceAccountAuth is true)"
+// +kubebuilder:validation:XValidation:rule="!(has(self.export) && has(self.export.container) && size(self.export.container) > 0) || (has(self.secretRef) && size(self.secretRef) > 0) || (has(self.export) && has(self.export.useServiceAccountAuth) && self.export.useServiceAccountAuth)",message="secretRef is required when export.container is set (unless useServiceAccountAuth is true)"
 // +kubebuilder:validation:XValidation:rule="!has(self.aib) || !has(self.aib.gitSource) || ((!has(self.workspace) || size(self.workspace) == 0) && (!has(self.buildCachePVC) || size(self.buildCachePVC) == 0))",message="Git sources cannot be combined with workspace or build cache PVC"
 type ImageBuildSpec struct {
 	// +kubebuilder:validation:MaxLength=512
@@ -71,7 +71,8 @@ type ImageBuildSpec struct {
 	RuntimeClassName string `json:"runtimeClassName,omitempty"`
 
 	// SecretRef is the name of the secret with the registry credentials the build task
-	// uses, such as for the export.container push.
+	// uses, such as for the export.container push. Unless useServiceAccountAuth is set,
+	// flash also pulls export.disk.oci with it, so a disk export requires it.
 	// The secret should contain keys like REGISTRY_AUTH_FILE for authentication
 	SecretRef string `json:"secretRef,omitempty"`
 

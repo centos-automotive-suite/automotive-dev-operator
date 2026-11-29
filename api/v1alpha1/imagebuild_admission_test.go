@@ -11,9 +11,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
-// TestImageBuildDiskPushSecretAdmission checks against a real API server that
-// a disk OCI export is only admitted with the Secret its push mounts.
-func TestImageBuildDiskPushSecretAdmission(t *testing.T) {
+// TestImageBuildRegistrySecretAdmission checks against a real API server that
+// an export is only admitted with the Secrets its push and flash read, for
+// ImageBuilds and for the ImageBuildSpec a ScheduledImageBuild templates.
+func TestImageBuildRegistrySecretAdmission(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("set KUBEBUILDER_ASSETS or run make test for CRD admission tests")
 	}
@@ -36,9 +37,26 @@ func TestImageBuildDiskPushSecretAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	meta := metav1.ObjectMeta{GenerateName: "demo-", Namespace: "default"}
+	kinds := []struct {
+		name string
+		wrap func(ImageBuildSpec) client.Object
+	}{
+		{"ImageBuild", func(spec ImageBuildSpec) client.Object {
+			return &ImageBuild{ObjectMeta: meta, Spec: spec}
+		}},
+		{"ScheduledImageBuild", func(spec ImageBuildSpec) client.Object {
+			return &ScheduledImageBuild{ObjectMeta: meta, Spec: ScheduledImageBuildSpec{
+				Schedule:           "0 2 * * *",
+				ImageBuildTemplate: ImageBuildTemplateSpec{Spec: spec},
+			}}
+		}},
+	}
+
 	const internalDisk = "image-registry.openshift-image-registry.svc:5000/default/demo:disk"
 	const missingPushSecret = "pushSecretRef is required when export.disk.oci is set"
-	const missingBuildSecret = "secretRef is required when export.disk.oci is set"
+	const missingDiskBuildSecret = "secretRef is required when export.disk.oci is set"
+	const missingContainerSecret = "secretRef is required when export.container is set"
 	for _, tc := range []struct {
 		name    string
 		spec    ImageBuildSpec
@@ -57,6 +75,17 @@ func TestImageBuildDiskPushSecretAdmission(t *testing.T) {
 			},
 		},
 		{
+			name: "external push with both Secrets",
+			spec: ImageBuildSpec{
+				SecretRef:     "demo-external-registry-auth",
+				PushSecretRef: "demo-push-auth",
+				Export: &ExportSpec{
+					Container: "quay.io/example/demo:latest",
+					Disk:      &DiskExport{OCI: "quay.io/example/demo:disk"},
+				},
+			},
+		},
+		{
 			name: "disk push with only the build Secret",
 			spec: ImageBuildSpec{
 				SecretRef: "demo-registry-auth",
@@ -71,7 +100,7 @@ func TestImageBuildDiskPushSecretAdmission(t *testing.T) {
 				PushSecretRef: "demo-push-auth",
 				Export:        &ExportSpec{Disk: &DiskExport{OCI: "quay.io/example/demo:disk"}},
 			},
-			wantErr: missingBuildSecret,
+			wantErr: missingDiskBuildSecret,
 		},
 		{
 			name: "internal disk push without a Secret",
@@ -80,22 +109,27 @@ func TestImageBuildDiskPushSecretAdmission(t *testing.T) {
 			},
 			wantErr: missingPushSecret,
 		},
+		{
+			name: "container push without a Secret",
+			spec: ImageBuildSpec{
+				Export: &ExportSpec{Container: "quay.io/example/demo:latest"},
+			},
+			wantErr: missingContainerSecret,
+		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			build := &ImageBuild{
-				ObjectMeta: metav1.ObjectMeta{GenerateName: "demo-", Namespace: "default"},
-				Spec:       tc.spec,
-			}
-			err := k8s.Create(t.Context(), build)
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("valid build rejected: %v", err)
+		for _, kind := range kinds {
+			t.Run(tc.name+"/"+kind.name, func(t *testing.T) {
+				err := k8s.Create(t.Context(), kind.wrap(tc.spec))
+				if tc.wantErr == "" {
+					if err != nil {
+						t.Fatalf("valid spec rejected: %v", err)
+					}
+					return
 				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || strings.Contains(err.Error(), "no such key") {
-				t.Fatalf("admission error = %v, want %q", err, tc.wantErr)
-			}
-		})
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || strings.Contains(err.Error(), "no such key") {
+					t.Fatalf("admission error = %v, want %q", err, tc.wantErr)
+				}
+			})
+		}
 	}
 }
