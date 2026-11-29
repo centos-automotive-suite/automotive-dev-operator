@@ -627,9 +627,7 @@ func (a *APIServer) resolveRegistryForBuild(
 
 	envSecretRef, pushSecretName, err := setupBuildSecrets(ctx, k8sClient, namespace, req)
 	if err != nil {
-		if errors.Is(err, errRegistryCredentialsRequiredForPush) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		} else if k8serrors.IsAlreadyExists(err) {
+		if k8serrors.IsAlreadyExists(err) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		} else {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

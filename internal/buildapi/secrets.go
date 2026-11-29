@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -23,8 +22,6 @@ const (
 	authTypeToken            = "token"
 	authTypeDockerConfig     = "docker-config"
 )
-
-var errRegistryCredentialsRequiredForPush = errors.New("registry credentials are required when push repository is specified")
 
 func setSecretOwnerRef(
 	ctx context.Context,
@@ -234,10 +231,8 @@ func setupBuildSecrets(
 		}
 	}
 
+	// validateBuildRequest rejected these pushes without credentials.
 	if req.PushRepository != "" || req.ExportOCI != "" {
-		if req.RegistryCredentials == nil || !req.RegistryCredentials.Enabled {
-			return "", "", errRegistryCredentialsRequiredForPush
-		}
 		pushSecretName, err = createPushSecret(ctx, k8sClient, namespace, req.Name, req.RegistryCredentials)
 		if err != nil {
 			return "", "", fmt.Errorf("error creating push secret: %w", err)
