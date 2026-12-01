@@ -10,15 +10,17 @@ if [ -n "$BUILDER_IMAGE" ]; then
   exit 0
 fi
 
-# Determine registry and set up authentication
+# Registry I/O goes through REGISTRY; the result keeps the route host.
 if [ -n "$CLUSTER_REGISTRY_ROUTE" ]; then
   echo "Using external registry route: $CLUSTER_REGISTRY_ROUTE"
 fi
-setup_cluster_auth "${CLUSTER_REGISTRY_ROUTE:-}"
+setup_cluster_auth "$(builder_registry_host "${CLUSTER_REGISTRY_ROUTE:-}")"
+echo "Builder cache registry: $REGISTRY"
 
 load_custom_definitions "$(workspaces.manifest-config-workspace.path)/custom-definitions.env"
 BUILDER_CACHE_TAG=$(builder_cache_tag "$AIB_IMAGE" "$DISTRO" "$TARGET_ARCH" "${CUSTOM_DEFS_ARGS[@]}")
 TARGET_IMAGE="${REGISTRY}/${NAMESPACE}/aib-build:${BUILDER_CACHE_TAG}"
+PUBLISHED_REPO="${CLUSTER_REGISTRY_ROUTE:-$REGISTRY}/${NAMESPACE}/aib-build"
 echo "AIB image: $AIB_IMAGE (builder cache tag: $BUILDER_CACHE_TAG)"
 
 setup_container_config
@@ -38,7 +40,7 @@ emit_progress "Preparing builder image" 1 "$BUILDER_TOTAL"
 # Used by the embedded builder cache helper.
 # shellcheck disable=SC2034
 declare -a SKOPEO_INSPECT_TLS_ARGS=() SKOPEO_COPY_TLS_ARGS=()
-refresh_builder_image "$TARGET_IMAGE" "$LOCAL_TARGET" "$REGISTRY_AUTH_FILE" \
+refresh_builder_image "$TARGET_IMAGE" "$PUBLISHED_REPO" "$LOCAL_TARGET" "$REGISTRY_AUTH_FILE" \
   --distro "$DISTRO" "${CUSTOM_DEFS_ARGS[@]}"
 
 emit_progress "Builder ready" "$BUILDER_TOTAL" "$BUILDER_TOTAL"
