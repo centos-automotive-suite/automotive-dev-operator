@@ -102,7 +102,7 @@ jobs:
 
   e2e-lane:
     needs: parse-comment
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 90
     steps:
       - name: Checkout PR code
