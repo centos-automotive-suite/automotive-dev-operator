@@ -59,17 +59,32 @@ if [[ -n "${EXISTING_LEASE}" ]]; then
     echo "Using existing lease: ${EXISTING_LEASE}"
     LEASE_NAME="${EXISTING_LEASE}"
 elif [[ -n "${WORKSPACE_LEASE}" ]]; then
-    # jmp lists the active leases this client can use whose selector contains
-    # EXPORTER_SELECTOR, so the workspace lease fits when it is listed.
-    if ! ACTIVE_LEASES=$(jmp get leases --client-config "${JMP_CLIENT_CONFIG}" -l "${EXPORTER_SELECTOR}" -o name); then
+    # The workspace lease fits when the exporter it holds has labels matching
+    # EXPORTER_SELECTOR. The selector the lease was requested with says less:
+    # the exporter may have been relabelled since, or leased by name. jmp lists
+    # only the active leases this client can use, and folds -o name output at
+    # 80 columns, so both lists are read as JSON.
+    if ! LEASED_EXPORTER=$(jmp get leases --client-config "${JMP_CLIENT_CONFIG}" -o json | python3 -c 'import json, sys
+leases = json.load(sys.stdin)["leases"]
+print(next((lease["exporter"] for lease in leases if lease["name"] == sys.argv[1]), ""))' "${WORKSPACE_LEASE}"); then
         echo "ERROR: Failed to look up workspace lease ${WORKSPACE_LEASE}"
         exit 1
     fi
-    if grep -qxF "${WORKSPACE_LEASE}" <<< "${ACTIVE_LEASES}"; then
-        echo "Reusing workspace lease: ${WORKSPACE_LEASE}"
-        LEASE_NAME="${WORKSPACE_LEASE}"
+    if [[ -z "${LEASED_EXPORTER}" ]]; then
+        echo "Workspace lease ${WORKSPACE_LEASE} was not reused because it has ended or has no board yet"
     else
-        echo "Workspace lease ${WORKSPACE_LEASE} was not reused because it has ended or is for another target; release it with: jmp delete leases ${WORKSPACE_LEASE}"
+        if ! TARGET_EXPORTERS=$(jmp get exporters --client-config "${JMP_CLIENT_CONFIG}" -l "${EXPORTER_SELECTOR}" -o json | python3 -c 'import json, sys
+for exporter in json.load(sys.stdin)["exporters"]:
+    print(exporter["name"])'); then
+            echo "ERROR: Failed to list the exporters matching ${EXPORTER_SELECTOR}"
+            exit 1
+        fi
+        if grep -qxF "${LEASED_EXPORTER}" <<< "${TARGET_EXPORTERS}"; then
+            echo "Reusing workspace lease: ${WORKSPACE_LEASE}"
+            LEASE_NAME="${WORKSPACE_LEASE}"
+        else
+            echo "Workspace lease ${WORKSPACE_LEASE} was not reused because its board ${LEASED_EXPORTER} does not match ${EXPORTER_SELECTOR}; release it with: jmp delete leases ${WORKSPACE_LEASE}"
+        fi
     fi
 fi
 

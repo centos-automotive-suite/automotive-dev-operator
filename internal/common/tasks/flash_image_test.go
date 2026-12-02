@@ -65,31 +65,72 @@ jmp() {
 	}
 }
 
-// The flash task reuses the workspace's lease only while `jmp get leases`
-// lists it for the target's selector, and releases only a lease it created.
+// The flash task reuses the workspace's lease only while it holds a board
+// that matches the target's selector, and releases only a lease it created.
 func TestFlashLeaseSelection(t *testing.T) {
+	// What jmp get leases -o json prints: this client's active leases. A
+	// lease's own selector is not consulted, so lease-ws, acquired by exporter
+	// name, fits wherever its board does.
+	const (
+		onRpi1  = `{"leases": [{"name": "lease-other", "selector": "board=rpi", "exporter": "rpi-0"}, {"name": "lease-ws", "selector": "", "exporter": "rpi-1"}]}`
+		waiting = `{"leases": [{"name": "lease-ws", "selector": "board=rpi", "exporter": ""}]}`
+		ended   = `{"leases": [{"name": "lease-other", "selector": "board=rpi", "exporter": "rpi-0"}]}`
+	)
+	// What jmp get exporters -l board=rpi -o json prints: the exporters whose
+	// labels match the target.
+	exporters := func(names ...string) string {
+		entries := make([]string, len(names))
+		for i, name := range names {
+			entries[i] = `{"name": "` + name + `", "labels": {"board": "rpi"}}`
+		}
+		return `{"exporters": [` + strings.Join(entries, ", ") + `]}`
+	}
 	for _, tc := range []struct {
-		name, existingLease, workspaceLease, activeLeases, getExit string
-		wantGet, wantCreate                                        bool
-		wantFlashLease, wantLog                                    string
-		wantDeleted                                                []string
+		name, existingLease, workspaceLease string
+		leases, exporters                   string // what jmp get leases and jmp get exporters print as JSON
+		failGet                             string // the jmp get that fails: leases or exporters
+		wantGets                            []string
+		wantCreate                          bool
+		wantFlashLease, wantLog             string
+		wantDeleted                         []string
 	}{
 		{
 			name: "explicit lease is used as is", existingLease: "lease-user", workspaceLease: "lease-ws",
-			activeLeases: "lease-ws\n", getExit: "0", wantFlashLease: "lease-user",
+			leases: onRpi1, exporters: exporters("rpi-1"), wantFlashLease: "lease-user",
 		},
 		{
-			name: "fitting workspace lease is reused", workspaceLease: "lease-ws",
-			activeLeases: "lease-other\nlease-ws\n", getExit: "0", wantGet: true, wantFlashLease: "lease-ws",
+			name: "workspace lease on a board for the target is reused", workspaceLease: "lease-ws",
+			leases: onRpi1, exporters: exporters("rpi-0", "rpi-1"), wantGets: []string{"leases", "exporters"}, wantFlashLease: "lease-ws",
 		},
 		{
-			name: "workspace lease that does not fit is replaced", workspaceLease: "lease-ws",
-			activeLeases: "lease-ws-2\n", getExit: "0", wantGet: true, wantCreate: true, wantFlashLease: "lease-new",
-			wantLog: "jmp delete leases lease-ws", wantDeleted: []string{"lease-new"},
+			name: "workspace lease on a board for another target is replaced", workspaceLease: "lease-ws",
+			leases: onRpi1, exporters: exporters("rpi-0", "rpi-10"), wantGets: []string{"leases", "exporters"}, wantCreate: true,
+			wantFlashLease: "lease-new", wantLog: "its board rpi-1 does not match board=rpi; release it with: jmp delete leases lease-ws",
+			wantDeleted: []string{"lease-new"},
+		},
+		{
+			name: "workspace lease waiting for a board is replaced", workspaceLease: "lease-ws",
+			leases: waiting, exporters: exporters("rpi-1"), wantGets: []string{"leases"}, wantCreate: true,
+			wantFlashLease: "lease-new", wantLog: "lease-ws was not reused because it has ended or has no board yet",
+			wantDeleted: []string{"lease-new"},
+		},
+		{
+			name: "workspace lease that has ended is replaced", workspaceLease: "lease-ws",
+			leases: ended, exporters: exporters("rpi-0"), wantGets: []string{"leases"}, wantCreate: true,
+			wantFlashLease: "lease-new", wantLog: "lease-ws was not reused because it has ended or has no board yet",
+			wantDeleted: []string{"lease-new"},
 		},
 		{
 			name: "lease lookup failure fails the flash", workspaceLease: "lease-ws",
-			activeLeases: "lease-ws\n", getExit: "1", wantGet: true,
+			leases: onRpi1, exporters: exporters("rpi-1"), failGet: "leases", wantGets: []string{"leases"},
+		},
+		{
+			name: "unreadable lease list fails the flash", workspaceLease: "lease-ws",
+			leases: "Error: connection refused\n", exporters: exporters("rpi-1"), wantGets: []string{"leases"},
+		},
+		{
+			name: "exporter lookup failure fails the flash", workspaceLease: "lease-ws",
+			leases: onRpi1, exporters: exporters("rpi-1"), failGet: "exporters", wantGets: []string{"leases", "exporters"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,7 +148,13 @@ jmp() {
     printf '%s\n' "$*" >> "$JMP_CALLS"
     case "$1" in
         login) ;;
-        get) printf '%s' "$ACTIVE_LEASES"; return "$GET_EXIT" ;;
+        get)
+            case "$2" in
+                leases) printf '%s' "$ACTIVE_LEASES" ;;
+                exporters) printf '%s' "$TARGET_EXPORTERS" ;;
+            esac
+            [[ "$2" != "$FAIL_GET" ]]
+            ;;
         create) echo lease-new ;;
         shell) return 1 ;;
         delete) ;;
@@ -123,8 +170,9 @@ jmp() {
 				"EXPORTER_SELECTOR=board=rpi",
 				"EXISTING_LEASE="+tc.existingLease,
 				"WORKSPACE_LEASE="+tc.workspaceLease,
-				"ACTIVE_LEASES="+tc.activeLeases,
-				"GET_EXIT="+tc.getExit,
+				"ACTIVE_LEASES="+tc.leases,
+				"TARGET_EXPORTERS="+tc.exporters,
+				"FAIL_GET="+tc.failGet,
 			)
 			out, err := cmd.CombinedOutput()
 			if err == nil {
@@ -146,21 +194,23 @@ jmp() {
 			}
 
 			clientConfig := filepath.Join(dir, "clients", "client.yaml")
-			for _, check := range []struct {
-				command string
-				want    bool
-				call    string
-			}{
-				{"get", tc.wantGet, "get leases --client-config " + clientConfig + " -l board=rpi -o name"},
-				{"create", tc.wantCreate, "create lease --client-config " + clientConfig + " -l board=rpi --duration 03:00:00 -o name"},
-			} {
-				var want []string
-				if check.want {
-					want = []string{check.call}
-				}
-				if got := callsTo(check.command); !slices.Equal(got, want) {
-					t.Errorf("jmp %s calls = %q, want %q\n%s", check.command, got, want, out)
-				}
+			getCalls := map[string]string{
+				"leases":    "get leases --client-config " + clientConfig + " -o json",
+				"exporters": "get exporters --client-config " + clientConfig + " -l board=rpi -o json",
+			}
+			var wantGets []string
+			for _, resource := range tc.wantGets {
+				wantGets = append(wantGets, getCalls[resource])
+			}
+			if got := callsTo("get"); !slices.Equal(got, wantGets) {
+				t.Errorf("jmp get calls = %q, want %q\n%s", got, wantGets, out)
+			}
+			var wantCreates []string
+			if tc.wantCreate {
+				wantCreates = []string{"create lease --client-config " + clientConfig + " -l board=rpi --duration 03:00:00 -o name"}
+			}
+			if got := callsTo("create"); !slices.Equal(got, wantCreates) {
+				t.Errorf("jmp create calls = %q, want %q\n%s", got, wantCreates, out)
 			}
 			shells := callsTo("shell")
 			if tc.wantFlashLease == "" {
