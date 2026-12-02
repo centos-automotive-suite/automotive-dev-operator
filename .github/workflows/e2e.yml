@@ -55,6 +55,12 @@ jobs:
           (github.event.inputs.label_filter == '' && github.event_name != 'pull_request')
         run: hack/e2e/setup-dex.sh
 
+      - name: Install Shipwright for container build tests
+        if: >
+          github.event.inputs.label_filter == 'container-build' ||
+          (github.event.inputs.label_filter == '' && github.event_name != 'pull_request')
+        run: hack/e2e/setup-shipwright.sh
+
       - name: Build caib CLI
         run: make build-caib
 
