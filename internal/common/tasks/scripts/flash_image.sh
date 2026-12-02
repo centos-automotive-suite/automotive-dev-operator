@@ -71,7 +71,7 @@ print(next((lease["exporter"] for lease in leases if lease["name"] == sys.argv[1
         exit 1
     fi
     if [[ -z "${LEASED_EXPORTER}" ]]; then
-        echo "Workspace lease ${WORKSPACE_LEASE} was not reused because it has ended or has no board yet"
+        echo "Workspace lease ${WORKSPACE_LEASE} was not reused because it has ended or has no board yet; if it is still waiting for a board, release it with: jmp delete leases ${WORKSPACE_LEASE}"
     else
         if ! TARGET_EXPORTERS=$(jmp get exporters --client-config "${JMP_CLIENT_CONFIG}" -l "${EXPORTER_SELECTOR}" -o json | python3 -c 'import json, sys
 for exporter in json.load(sys.stdin)["exporters"]:

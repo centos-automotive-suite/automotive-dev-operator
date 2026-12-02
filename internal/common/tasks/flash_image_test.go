@@ -111,13 +111,13 @@ func TestFlashLeaseSelection(t *testing.T) {
 		{
 			name: "workspace lease waiting for a board is replaced", workspaceLease: "lease-ws",
 			leases: waiting, exporters: exporters("rpi-1"), wantGets: []string{"leases"}, wantCreate: true,
-			wantFlashLease: "lease-new", wantLog: "lease-ws was not reused because it has ended or has no board yet",
+			wantFlashLease: "lease-new", wantLog: "lease-ws was not reused because it has ended or has no board yet; if it is still waiting for a board, release it with: jmp delete leases lease-ws",
 			wantDeleted: []string{"lease-new"},
 		},
 		{
 			name: "workspace lease that has ended is replaced", workspaceLease: "lease-ws",
 			leases: ended, exporters: exporters("rpi-0"), wantGets: []string{"leases"}, wantCreate: true,
-			wantFlashLease: "lease-new", wantLog: "lease-ws was not reused because it has ended or has no board yet",
+			wantFlashLease: "lease-new", wantLog: "lease-ws was not reused because it has ended or has no board yet; if it is still waiting for a board, release it with: jmp delete leases lease-ws",
 			wantDeleted: []string{"lease-new"},
 		},
 		{
