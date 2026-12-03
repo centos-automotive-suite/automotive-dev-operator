@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"os"
 
 	api "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
@@ -14,7 +15,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
 var ctx = context.Background()
@@ -116,9 +118,11 @@ var _ = Describe("Sealed secret helpers", func() {
 
 	Describe("createSealedSecrets", func() {
 		var (
-			cs  *k8sfake.Clientset
+			env *envtest.Environment
+			cs  kubernetes.Interface
 			job *api.ImageReseal
 		)
+		const ns = "default"
 		requestWithEverything := func() *buildcontract.SealedRequest {
 			return &buildcontract.SealedRequest{
 				Name:        "job",
@@ -134,17 +138,41 @@ var _ = Describe("Sealed secret helpers", func() {
 			}
 		}
 
+		BeforeAll(func() {
+			if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+				Skip("set KUBEBUILDER_ASSETS or run make test for sealed secret tests")
+			}
+			env = &envtest.Environment{}
+			cfg, err := env.Start()
+			Expect(err).NotTo(HaveOccurred())
+			cs, err = kubernetes.NewForConfig(cfg)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		AfterAll(func() {
+			if env != nil {
+				Expect(env.Stop()).To(Succeed())
+			}
+		})
+
 		BeforeEach(func() {
-			cs = k8sfake.NewSimpleClientset()
 			job = &api.ImageReseal{ObjectMeta: metav1.ObjectMeta{
 				Name:      "job",
-				Namespace: "test-ns",
+				Namespace: ns,
 				UID:       "job-uid",
 			}}
+			// Tests reuse the request name, so clear any Secret a previous one left.
+			for _, suffix := range []string{
+				sealedsecrets.RegistryAuthSuffix,
+				sealedsecrets.SealKeySuffix,
+				sealedsecrets.SealKeyPasswordSuffix,
+			} {
+				_ = cs.CoreV1().Secrets(ns).Delete(ctx, "job"+suffix, metav1.DeleteOptions{})
+			}
 		})
 
 		getSecret := func(ctx context.Context, name string) *corev1.Secret {
-			secret, err := cs.CoreV1().Secrets("test-ns").Get(ctx, name, metav1.GetOptions{})
+			secret, err := cs.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 			ExpectWithOffset(1, err).NotTo(HaveOccurred())
 			return secret
 		}
@@ -152,7 +180,9 @@ var _ = Describe("Sealed secret helpers", func() {
 		It("creates each planned Secret born owned by the job", func() {
 			req := requestWithEverything()
 			refs := planSealedSecrets(req)
-			Expect(createSealedSecrets(ctx, cs, "test-ns", req, refs, job)).To(Succeed())
+			created, err := createSealedSecrets(ctx, cs, ns, req, refs, job)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(created).To(HaveLen(3))
 
 			for suffix, resourceType := range map[string]string{
 				sealedsecrets.RegistryAuthSuffix:    "registry-auth",
@@ -177,15 +207,37 @@ var _ = Describe("Sealed secret helpers", func() {
 			}
 		})
 
+		// A Secret already holding a planned name is someone else's. Creation
+		// fails, and cleanup must not delete it just because the name matches.
+		It("leaves a Secret that already existed under a planned name", func() {
+			req := requestWithEverything()
+			refs := planSealedSecrets(req)
+			_, err := cs.CoreV1().Secrets(ns).Create(ctx, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: refs.secretRef, Namespace: ns},
+				Type:       corev1.SecretTypeOpaque,
+			}, metav1.CreateOptions{})
+			Expect(err).NotTo(HaveOccurred())
+
+			created, err := createSealedSecrets(ctx, cs, ns, req, refs, job)
+			Expect(err).To(HaveOccurred())
+			cleanupSealedSecrets(ctx, cs, ns, created)
+
+			_, err = cs.CoreV1().Secrets(ns).Get(ctx, refs.secretRef, metav1.GetOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cs.CoreV1().Secrets(ns).Delete(ctx, refs.secretRef, metav1.DeleteOptions{})).To(Succeed())
+		})
+
 		It("leaves the refs the requester supplied untouched", func() {
 			req := &buildcontract.SealedRequest{
 				Name:         "job",
 				KeySecretRef: "external-key",
 			}
 			refs := planSealedSecrets(req)
-			Expect(createSealedSecrets(ctx, cs, "test-ns", req, refs, job)).To(Succeed())
+			created, err := createSealedSecrets(ctx, cs, ns, req, refs, job)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(created).To(BeEmpty())
 
-			_, err := cs.CoreV1().Secrets("test-ns").Get(ctx, "job"+sealedsecrets.SealKeySuffix, metav1.GetOptions{})
+			_, err = cs.CoreV1().Secrets(ns).Get(ctx, "job"+sealedsecrets.SealKeySuffix, metav1.GetOptions{})
 			Expect(apierrors.IsNotFound(err)).To(BeTrue())
 		})
 	})

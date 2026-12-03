@@ -126,11 +126,25 @@ func (r *Reconciler) handlePending(ctx context.Context, sealed *automotivev1alph
 
 	// The API creates the job before its transient Secrets, so a just-admitted
 	// job can be reconciled before they land; starting the run without them
-	// would only fail at mounting the workspaces. Wait instead: the retry
-	// backs off, and a Secret that never appears leaves a visible Pending job
-	// its requester can delete.
-	if err := r.missingSetupSecret(ctx, sealed); err != nil {
+	// would only fail at mounting the workspaces. Wait a little for them, but
+	// not forever: a Secret that never arrives (the API died, or a user's ref
+	// was deleted) must fail the job with a reason instead of leaving it Pending,
+	// where it would also block cleanup in the namespace.
+	missing, err := r.missingSetupSecret(ctx, sealed)
+	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if missing != "" {
+		created := sealed.CreationTimestamp.Time
+		if created.IsZero() {
+			// A direct apply can lack a creation time in tests; treat it as new.
+			created = time.Now()
+		}
+		if time.Since(created) < setupSecretWait {
+			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+		}
+		return r.updateStatus(ctx, sealed, phaseFailed,
+			fmt.Sprintf("setup secret %s does not exist", missing))
 	}
 
 	// Auto-detect architecture from source container image if not specified
@@ -394,17 +408,15 @@ func (r *Reconciler) createSealedTaskRun(ctx context.Context, sealed *automotive
 		}
 	}
 	tr := &tektonv1.TaskRun{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      taskRunName,
-			Namespace: sealed.Namespace,
-			Labels: map[string]string{
-				"app.kubernetes.io/managed-by":                "automotive-dev-operator",
-				tasks.SealedTaskRunLabel:                      sealed.Name,
-				"automotive.sdv.cloud.redhat.com/imagereseal": sealed.Name,
-			},
-			OwnerReferences: []metav1.OwnerReference{
-				{APIVersion: automotivev1alpha1.GroupVersion.String(), Kind: "ImageReseal", Name: sealed.Name, UID: sealed.UID, Controller: new(true)},
-			},
+		Name:      taskRunName,
+		Namespace: sealed.Namespace,
+		Labels: map[string]string{
+			"app.kubernetes.io/managed-by":                "automotive-dev-operator",
+			tasks.SealedTaskRunLabel:                      sealed.Name,
+			"automotive.sdv.cloud.redhat.com/imagereseal": sealed.Name,
+		},
+		OwnerReferences: []metav1.OwnerReference{
+			{APIVersion: automotivev1alpha1.GroupVersion.String(), Kind: "ImageReseal", Name: sealed.Name, UID: sealed.UID, Controller: new(true)},
 		},
 		Spec: trSpec,
 	}
@@ -522,16 +534,14 @@ func (r *Reconciler) createSealedPipelineRun(ctx context.Context, sealed *automo
 		}
 	}
 	pr := &tektonv1.PipelineRun{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      prName,
-			Namespace: sealed.Namespace,
-			Labels: map[string]string{
-				"app.kubernetes.io/managed-by":                "automotive-dev-operator",
-				"automotive.sdv.cloud.redhat.com/imagereseal": sealed.Name,
-			},
-			OwnerReferences: []metav1.OwnerReference{
-				{APIVersion: automotivev1alpha1.GroupVersion.String(), Kind: "ImageReseal", Name: sealed.Name, UID: sealed.UID, Controller: new(true)},
-			},
+		Name:      prName,
+		Namespace: sealed.Namespace,
+		Labels: map[string]string{
+			"app.kubernetes.io/managed-by":                "automotive-dev-operator",
+			"automotive.sdv.cloud.redhat.com/imagereseal": sealed.Name,
+		},
+		OwnerReferences: []metav1.OwnerReference{
+			{APIVersion: automotivev1alpha1.GroupVersion.String(), Kind: "ImageReseal", Name: sealed.Name, UID: sealed.UID, Controller: new(true)},
 		},
 		Spec: prSpec,
 	}
@@ -718,11 +728,16 @@ func (r *Reconciler) emitEventf(
 	r.Recorder.Eventf(sealed, nil, eventType, reason, reason, messageFmt, args...)
 }
 
-// missingSetupSecret reports the first Secret the job references that does not
-// exist yet. The API creates a job before its transient Secrets, so a
-// just-admitted job can be reconciled in that window; user-provided Secrets
-// are validated at admission but may have been deleted since.
-func (r *Reconciler) missingSetupSecret(ctx context.Context, sealed *automotivev1alpha1.ImageReseal) error {
+// setupSecretWait is how long a job waits for its setup Secrets before failing.
+// The API creates the transient ones right after the job, so this only elapses
+// when they will never arrive.
+const setupSecretWait = 2 * time.Minute
+
+// missingSetupSecret returns the name of the first setup Secret that does not
+// exist, or "" when all are present. The API creates a job before its transient
+// Secrets, so a just-admitted job can be reconciled in that window;
+// user-provided Secrets may have been deleted since.
+func (r *Reconciler) missingSetupSecret(ctx context.Context, sealed *automotivev1alpha1.ImageReseal) (string, error) {
 	for _, name := range []string{sealed.Spec.SecretRef, sealed.Spec.KeySecretRef, sealed.Spec.KeyPasswordSecretRef} {
 		if name == "" {
 			continue
@@ -730,12 +745,12 @@ func (r *Reconciler) missingSetupSecret(ctx context.Context, sealed *automotivev
 		secret := &corev1.Secret{}
 		if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: sealed.Namespace}, secret); err != nil {
 			if k8serrors.IsNotFound(err) {
-				return fmt.Errorf("setup secret %s does not exist yet", name)
+				return name, nil
 			}
-			return err
+			return "", err
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // cleanupTransientSecrets attempts to delete all transient secrets for a

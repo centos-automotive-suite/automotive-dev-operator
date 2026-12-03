@@ -13,6 +13,7 @@ import (
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/sealedsecrets"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -57,10 +58,19 @@ func planSealedSecrets(req *buildcontract.SealedRequest) *sealedSecretRefs {
 	return refs
 }
 
+// createdSecret identifies a Secret this request created, so cleanup can remove
+// it without touching one that already existed under the same name.
+type createdSecret struct {
+	name string
+	uid  types.UID
+}
+
 // createSealedSecrets materializes the planned transient Secrets (registry
 // auth, seal key, key password), each born with the job as its owner so
 // garbage collection removes it even if the API dies mid-request. A ref the
-// requester supplied is left for the job to mount as-is.
+// requester supplied is left for the job to mount as-is. It returns the Secrets
+// it created, including those created before a failure, so the caller removes
+// only what this request added.
 func createSealedSecrets(
 	ctx context.Context,
 	clientset kubernetes.Interface,
@@ -68,7 +78,8 @@ func createSealedSecrets(
 	req *buildcontract.SealedRequest,
 	refs *sealedSecretRefs,
 	job *automotivev1alpha1.ImageReseal,
-) error {
+) ([]createdSecret, error) {
+	var created []createdSecret
 	owner := metav1.OwnerReference{
 		APIVersion: automotivev1alpha1.GroupVersion.String(),
 		Kind:       "ImageReseal",
@@ -86,36 +97,38 @@ func createSealedSecrets(
 			Type: corev1.SecretTypeOpaque,
 			Data: data,
 		}
-		if _, err := clientset.CoreV1().Secrets(namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil {
+		createdObj, err := clientset.CoreV1().Secrets(namespace).Create(ctx, secret, metav1.CreateOptions{})
+		if err != nil {
 			return fmt.Errorf("failed to create %s secret: %w", resourceType, err)
 		}
+		created = append(created, createdSecret{name: createdObj.Name, uid: createdObj.UID})
 		return nil
 	}
 
 	if refs.secretRef != "" {
 		data, err := buildSealedRegistrySecretData(req.RegistryCredentials)
 		if err != nil {
-			return err
+			return created, err
 		}
 		if err := create(refs.secretRef, "registry-auth", data); err != nil {
-			return err
+			return created, err
 		}
 	}
 	if refs.keySecretRef != "" && refs.keySecretRef != req.KeySecretRef {
 		if err := create(refs.keySecretRef, "seal-key", map[string][]byte{
 			"private-key": []byte(req.KeyContent),
 		}); err != nil {
-			return err
+			return created, err
 		}
 	}
 	if refs.keyPasswordSecretRef != "" && refs.keyPasswordSecretRef != req.KeyPasswordSecretRef {
 		if err := create(refs.keyPasswordSecretRef, "seal-key-password", map[string][]byte{
 			"password": []byte(req.KeyPassword),
 		}); err != nil {
-			return err
+			return created, err
 		}
 	}
-	return nil
+	return created, nil
 }
 
 func buildSealedRegistrySecretData(creds *buildcontract.RegistryCredentials) (map[string][]byte, error) {
@@ -161,15 +174,15 @@ func buildSealedRegistrySecretData(creds *buildcontract.RegistryCredentials) (ma
 	return secretData, nil
 }
 
-// cleanupSealedSecrets removes transient secrets that were created for a sealed operation.
-func cleanupSealedSecrets(ctx context.Context, clientset kubernetes.Interface, namespace string, req *buildcontract.SealedRequest, refs *sealedSecretRefs) {
-	if refs.secretRef != "" {
-		_ = clientset.CoreV1().Secrets(namespace).Delete(ctx, refs.secretRef, metav1.DeleteOptions{})
-	}
-	if refs.keySecretRef != "" && refs.keySecretRef != req.KeySecretRef {
-		_ = clientset.CoreV1().Secrets(namespace).Delete(ctx, refs.keySecretRef, metav1.DeleteOptions{})
-	}
-	if refs.keyPasswordSecretRef != "" && refs.keyPasswordSecretRef != req.KeyPasswordSecretRef {
-		_ = clientset.CoreV1().Secrets(namespace).Delete(ctx, refs.keyPasswordSecretRef, metav1.DeleteOptions{})
+// cleanupSealedSecrets removes the transient Secrets this request created, and
+// only those: a name that already existed (another job's Secret, or a caller's
+// own) was never added to created, so it is left alone. The delete is pinned to
+// the UID we created, so a Secret deleted and replaced meanwhile is not removed
+// either.
+func cleanupSealedSecrets(ctx context.Context, clientset kubernetes.Interface, namespace string, created []createdSecret) {
+	for _, secret := range created {
+		uid := secret.uid
+		_ = clientset.CoreV1().Secrets(namespace).Delete(ctx, secret.name,
+			metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
 	}
 }

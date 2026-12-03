@@ -3,6 +3,7 @@ package imagereseal
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -34,27 +34,25 @@ func cleanupClient(t *testing.T, objs ...client.Object) client.Client {
 func reconcile(t *testing.T, c client.Client) (ctrl.Result, error) {
 	t.Helper()
 	r := &Reconciler{Client: c, Scheme: newTestScheme(), Log: logr.Discard()}
-	return r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "test-ns", Name: "job"}})
+	return r.Reconcile(context.Background(), ctrl.Request{Namespace: "test-ns", Name: "job"})
 }
 
 // Terminal cleanup deletes the Secrets the API created but never a Secret the
 // requester supplied via keySecretRef, matching ImageBuild's ownership rules.
 func TestReconcileFailedJobCleansUpTransientSecrets(t *testing.T) {
-	transient := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+	transient := &corev1.Secret{
 		Name:      "job-registry-auth",
 		Namespace: "test-ns",
 		Labels: map[string]string{
 			labels.Transient:   labels.ValueTrue,
 			labels.ImageReseal: "job",
-		},
-	}}
-	userProvided := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		}}
+	userProvided := &corev1.Secret{
 		Name:        "user-seal-key",
 		Namespace:   "test-ns",
-		Annotations: map[string]string{labels.RequestedBy: "user"},
-	}}
+		Annotations: map[string]string{labels.RequestedBy: "user"}}
 	job := &automotivev1alpha1.ImageReseal{
-		ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "test-ns"},
+		Name: "job", Namespace: "test-ns",
 		Spec: automotivev1alpha1.ImageResealSpec{
 			Operation:    "reseal",
 			SecretRef:    transient.Name,
@@ -82,18 +80,17 @@ func TestReconcileFailedJobCleansUpTransientSecrets(t *testing.T) {
 // newer request between the read and the delete. Like the sweep, cleanup leaves
 // the replacement alone instead of requeueing for it.
 func TestReconcileFailedJobLeavesReplacedSecret(t *testing.T) {
-	transient := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+	transient := &corev1.Secret{
 		Name:      "job-registry-auth",
 		Namespace: "test-ns",
 		UID:       "old-uid",
 		Labels: map[string]string{
 			labels.Transient:   labels.ValueTrue,
 			labels.ImageReseal: "job",
-		},
-	}}
+		}}
 	job := &automotivev1alpha1.ImageReseal{
-		ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "test-ns"},
-		Spec:       automotivev1alpha1.ImageResealSpec{Operation: "reseal", SecretRef: transient.Name},
+		Name: "job", Namespace: "test-ns",
+		Spec: automotivev1alpha1.ImageResealSpec{Operation: "reseal", SecretRef: transient.Name},
 		Status: automotivev1alpha1.ImageResealStatus{
 			Phase:          phaseFailed,
 			CompletionTime: &metav1.Time{Time: time.Now().Add(-time.Hour)},
@@ -123,20 +120,19 @@ func TestReconcileFailedJobLeavesReplacedSecret(t *testing.T) {
 // can be reconciled before they land. The run must not start until they exist.
 func TestReconcilePendingJobWaitsForSetupSecrets(t *testing.T) {
 	job := &automotivev1alpha1.ImageReseal{
-		ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "test-ns"},
+		Name: "job", Namespace: "test-ns",
 		Spec: automotivev1alpha1.ImageResealSpec{
 			Operation:    "reseal",
 			Architecture: "amd64", // skip the source-image inspection
 			SecretRef:    "job-registry-auth",
 		},
 	}
-	c := cleanupClient(t, &automotivev1alpha1.OperatorConfig{ObjectMeta: metav1.ObjectMeta{
+	c := cleanupClient(t, &automotivev1alpha1.OperatorConfig{
 		Name:      "config",
-		Namespace: controllerutils.OperatorNamespace(),
-	}}, job)
+		Namespace: controllerutils.OperatorNamespace()}, job)
 
-	if _, err := reconcile(t, c); err == nil {
-		t.Fatal("reconcile of a job whose setup Secret is missing = nil error, want a retry")
+	if result, err := reconcile(t, c); err != nil || result.RequeueAfter == 0 {
+		t.Fatalf("reconcile of a job whose setup Secret is missing = (%+v, %v), want a requeue", result, err)
 	}
 	// No run started while the Secret was missing.
 	runs := &tektonv1.TaskRunList{}
@@ -148,14 +144,13 @@ func TestReconcilePendingJobWaitsForSetupSecrets(t *testing.T) {
 	}
 
 	// The Secret lands; the job now starts.
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+	secret := &corev1.Secret{
 		Name:      "job-registry-auth",
 		Namespace: "test-ns",
 		Labels: map[string]string{
 			labels.Transient:   labels.ValueTrue,
 			labels.ImageReseal: "job",
-		},
-	}}
+		}}
 	if err := c.Create(context.Background(), secret); err != nil {
 		t.Fatal(err)
 	}
@@ -168,5 +163,37 @@ func TestReconcilePendingJobWaitsForSetupSecrets(t *testing.T) {
 	}
 	if updated.Status.Phase != phaseRunning {
 		t.Fatalf("phase = %q, want Running once the setup Secret exists", updated.Status.Phase)
+	}
+}
+
+// A setup Secret that never arrives must not leave the job Pending forever: once
+// the wait elapses the job fails with the missing Secret named.
+func TestReconcilePendingJobFailsWhenSetupSecretNeverLands(t *testing.T) {
+	job := &automotivev1alpha1.ImageReseal{
+		Name:              "job",
+		Namespace:         "test-ns",
+		CreationTimestamp: metav1.Time{Time: time.Now().Add(-2 * setupSecretWait)},
+		Spec: automotivev1alpha1.ImageResealSpec{
+			Operation:    "reseal",
+			Architecture: "amd64",
+			SecretRef:    "job-registry-auth",
+		},
+	}
+	c := cleanupClient(t, &automotivev1alpha1.OperatorConfig{
+		Name:      "config",
+		Namespace: controllerutils.OperatorNamespace()}, job)
+
+	if _, err := reconcile(t, c); err != nil {
+		t.Fatal(err)
+	}
+	updated := &automotivev1alpha1.ImageReseal{}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: "job", Namespace: "test-ns"}, updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.Phase != phaseFailed {
+		t.Fatalf("phase = %q, want Failed once the setup Secret is overdue", updated.Status.Phase)
+	}
+	if !strings.Contains(updated.Status.Message, "job-registry-auth") {
+		t.Errorf("message = %q, want the missing Secret named", updated.Status.Message)
 	}
 }

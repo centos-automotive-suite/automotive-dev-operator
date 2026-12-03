@@ -95,7 +95,9 @@ func SweepOrphaned(ctx context.Context, c client.Client, logger logr.Logger) (in
 		switch {
 		case err == nil:
 		case k8serrors.IsNotFound(err):
-			// Already gone; nothing left to remove.
+			// Already gone (garbage collection or another sweep got there first);
+			// nothing was removed here, so it is not counted as deleted.
+			continue
 		case k8serrors.IsConflict(err):
 			logger.V(1).Info("Transient Secret was replaced during the sweep; leaving it", "secret", secret.Name, "job", job)
 			continue

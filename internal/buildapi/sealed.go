@@ -242,11 +242,16 @@ func (a *APIServer) createSealed(c *gin.Context, pathOp buildcontract.SealedOper
 		}
 		// A timed-out or interrupted create may still have landed. Withdraw it
 		// when it is ours so the client can retry the name; a job another
-		// request landed under this name is left alone.
+		// request landed under this name is left alone. The client may be the
+		// reason the create failed, so use a context of our own: with the request
+		// context cancelled, the withdraw would fail and the job would hold the
+		// name forever.
+		withdrawCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
 		landed := &automotivev1alpha1.ImageReseal{}
-		if getErr := k8sClient.Get(ctx, client.ObjectKeyFromObject(imageSealed), landed); getErr == nil &&
+		if getErr := k8sClient.Get(withdrawCtx, client.ObjectKeyFromObject(imageSealed), landed); getErr == nil &&
 			landed.Annotations[labels.RequestedBy] == requestedBy && landed.Spec.InputRef == req.InputRef {
-			if delErr := k8sClient.Delete(ctx, landed, client.Preconditions{UID: &landed.UID}); delErr != nil && !k8serrors.IsNotFound(delErr) {
+			if delErr := k8sClient.Delete(withdrawCtx, landed, client.Preconditions{UID: &landed.UID}); delErr != nil && !k8serrors.IsNotFound(delErr) {
 				err = fmt.Errorf("%w (deleting the landed ImageReseal %s also failed: %v)", err, landed.Name, delErr)
 			}
 		}
@@ -256,14 +261,16 @@ func (a *APIServer) createSealed(c *gin.Context, pathOp buildcontract.SealedOper
 		return
 	}
 
-	if err := createSealedSecrets(ctx, clientset, namespace, &req, refs, imageSealed); err != nil {
-		// Withdraw the job so the name frees up for a retry. The Secrets
-		// created so far are owned by the job, so garbage collection removes
-		// any the eager cleanup below misses. The request may be what failed,
-		// so use a context of our own.
+	created, err := createSealedSecrets(ctx, clientset, namespace, &req, refs, imageSealed)
+	if err != nil {
+		// Withdraw the job so the name frees up for a retry. Only the Secrets
+		// this request created are removed; those that failed with AlreadyExists
+		// belong to someone else. The created ones are owned by the job, so
+		// garbage collection removes any the eager cleanup below misses. The
+		// request may be what failed, so use a context of our own.
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		cleanupSealedSecrets(cleanupCtx, clientset, namespace, &req, refs)
+		cleanupSealedSecrets(cleanupCtx, clientset, namespace, created)
 		if delErr := k8sClient.Delete(cleanupCtx, imageSealed, client.Preconditions{UID: &imageSealed.UID}); delErr != nil && !k8serrors.IsNotFound(delErr) {
 			err = fmt.Errorf("%w (deleting ImageReseal %s also failed: %v)", err, imageSealed.Name, delErr)
 		}
@@ -289,7 +296,7 @@ func (a *APIServer) createSealed(c *gin.Context, pathOp buildcontract.SealedOper
 			// what failed, so use a context of our own.
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
-			cleanupSealedSecrets(cleanupCtx, clientset, namespace, &req, refs)
+			cleanupSealedSecrets(cleanupCtx, clientset, namespace, created)
 			if delErr := k8sClient.Delete(cleanupCtx, imageSealed); delErr != nil && !k8serrors.IsNotFound(delErr) {
 				err = fmt.Errorf("%w (deleting ImageReseal %s also failed: %v)", err, imageSealed.Name, delErr)
 			}
