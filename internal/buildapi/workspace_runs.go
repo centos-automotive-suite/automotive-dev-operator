@@ -58,8 +58,7 @@ func (a *APIServer) workspaceAgentError(c *gin.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	var agentErr *workspaceagent.Error
-	if errors.As(err, &agentErr) {
+	if agentErr, ok := errors.AsType[*workspaceagent.Error](err); ok {
 		c.JSON(agentErr.Code, gin.H{"error": agentErr.Message})
 		return true
 	}

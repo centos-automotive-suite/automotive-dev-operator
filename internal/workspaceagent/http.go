@@ -216,8 +216,7 @@ func writeResult(w http.ResponseWriter, status int, body any, err error) {
 
 func writeError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
-	var apiErr *Error
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*Error](err); ok {
 		status = apiErr.Code
 	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})

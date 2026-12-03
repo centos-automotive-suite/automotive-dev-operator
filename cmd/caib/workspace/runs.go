@@ -210,8 +210,7 @@ func createRun(ctx context.Context, api runClientCall, retryDelay time.Duration,
 }
 
 func transientRunError(err error) bool {
-	var response buildapiclient.HTTPError
-	if errors.As(err, &response) {
+	if response, ok := errors.AsType[buildapiclient.HTTPError](err); ok {
 		code := response.HTTPStatusCode()
 		return code == 500 || code == 502 || code == 503 || code == 504 || code == http.StatusRequestTimeout || code == http.StatusTooManyRequests
 	}

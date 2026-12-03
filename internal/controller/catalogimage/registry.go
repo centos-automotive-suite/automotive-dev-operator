@@ -458,8 +458,7 @@ func readBuilderImages(ctx context.Context, src types.ImageSource, sys *types.Sy
 			info, err = parsed.Inspect(ctx)
 		}
 		if err != nil {
-			var artifact manifest.NonImageArtifactError
-			if errors.As(err, &artifact) {
+			if _, ok := errors.AsType[manifest.NonImageArtifactError](err); ok {
 				return refs, nil
 			}
 			return nil, err

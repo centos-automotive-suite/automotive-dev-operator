@@ -910,7 +910,10 @@ func TestStreamArchiveStopsWhenClosed(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() { closed <- stream.Close() }()
 	select {
-	case <-closed:
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("closing the stream did not stop the writing")
 	}
