@@ -1,7 +1,10 @@
 package registryauth
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -251,5 +254,78 @@ func TestResolveRegistryCredentials_PartialCredentialsValidation(t *testing.T) {
 	if !strings.Contains(err.Error(), "REGISTRY_PASSWORD is set but REGISTRY_USERNAME is missing") &&
 		!strings.Contains(err.Error(), "REGISTRY_USERNAME is set but REGISTRY_PASSWORD is missing") {
 		t.Fatalf("unexpected validation error: %v", err)
+	}
+}
+
+func TestResolveRegistryCredentials_SendsOnlyAuthEntries(t *testing.T) {
+	// A test host, so discovery cannot pick up real credentials from
+	// /run/containers/<uid>/auth.json, which comes before ~/.docker and which a
+	// test cannot move.
+	const registry = "push.test.local"
+	// A Docker config as Docker Desktop and gcloud leave it: inline entries next
+	// to credential helpers, which skopeo and oras in the build pod would try to run.
+	const dockerConfig = `{
+		"auths": {
+			"push.test.local": {"auth": "cHVzaDpwYXNz"},
+			"registry.redhat.io": {"username": "rh", "password": "rh-pass", "registrytoken": "rh-token"}
+		},
+		"credsStore": "desktop",
+		"credHelpers": {"gcr.io": "gcloud"},
+		"currentContext": "default"
+	}`
+	want := map[string]any{"auths": map[string]any{
+		"push.test.local":    map[string]any{"auth": "cHVzaDpwYXNz"},
+		"registry.redhat.io": map[string]any{"username": "rh", "password": "rh-pass", "registrytoken": "rh-token"},
+	}}
+
+	tests := []struct {
+		name     string
+		registry string
+		explicit bool
+	}{
+		{name: "explicit file", registry: registry, explicit: true},
+		{name: "explicit file without a registry", registry: "", explicit: true},
+		{name: "discovered file", registry: registry},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			homeDir := t.TempDir()
+			path := filepath.Join(homeDir, ".docker", "config.json")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(dockerConfig), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("REGISTRY_AUTH_FILE", "")
+			t.Setenv("XDG_RUNTIME_DIR", "")
+			t.Setenv("DOCKER_CONFIG", "")
+			t.Setenv("HOME", homeDir)
+			explicitAuthFile := ""
+			if tt.explicit {
+				explicitAuthFile = path
+			}
+
+			creds, err := ResolveRegistryCredentials(tt.registry, "", "", explicitAuthFile)
+			if err != nil {
+				t.Fatalf("ResolveRegistryCredentials() error = %v", err)
+			}
+			if creds == nil {
+				t.Fatal("expected credentials from the Docker config")
+			}
+			var got map[string]any
+			if err := json.Unmarshal([]byte(creds.DockerConfig), &got); err != nil {
+				t.Fatalf("DockerConfig is not JSON: %v", err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("DockerConfig = %s, want only the auths entries", creds.DockerConfig)
+			}
+		})
+	}
+}
+
+func TestAuthsOnly_ReportsAnUnparsableFile(t *testing.T) {
+	if _, err := authsOnly("not json"); err == nil {
+		t.Fatal("authsOnly() error = nil, want the parse error")
 	}
 }

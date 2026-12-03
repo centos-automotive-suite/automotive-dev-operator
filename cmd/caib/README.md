@@ -781,6 +781,9 @@ For registry authentication (`--push`, `--push-disk`, sealed operations):
    - `$XDG_RUNTIME_DIR/containers/auth.json`
    - `/run/containers/<uid>/auth.json`
    - `~/.config/containers/auth.json`
+   - `$DOCKER_CONFIG/config.json`, or `~/.docker/config.json` when `DOCKER_CONFIG` is unset (where `docker login` writes)
+
+caib uses the first file with credentials for the registry and sends only its `auths` entries. The build cannot use credentials kept by a credential helper (`credsStore` or `credHelpers`, which Docker Desktop and `gcloud auth configure-docker` set up); log in with `podman login`, which writes them into its auth file, or set `REGISTRY_USERNAME`/`REGISTRY_PASSWORD`.
 
 For the OpenShift internal registry (`--internal-registry`):
 
@@ -843,6 +846,7 @@ Inline access keys (`access_key_id`/`secret_access_key`) are not supported in th
 | `REGISTRY_USERNAME` | Registry username for push operations |
 | `REGISTRY_PASSWORD` | Registry password for push operations |
 | `REGISTRY_AUTH_FILE` | Path to Docker/Podman auth file (auto-discovery candidate) |
+| `DOCKER_CONFIG` | Docker config directory; caib reads its `config.json` instead of `~/.docker/config.json` |
 | `CAIB_SKIP_MANIFEST_VALIDATION` | Skip local manifest schema validation when set to any value |
 
 ## Timeouts and Retries
