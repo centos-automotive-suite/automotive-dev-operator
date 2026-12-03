@@ -59,33 +59,60 @@ if [[ -n "${EXISTING_LEASE}" ]]; then
     echo "Using existing lease: ${EXISTING_LEASE}"
     LEASE_NAME="${EXISTING_LEASE}"
 elif [[ -n "${WORKSPACE_LEASE}" ]]; then
-    # The workspace lease fits when the exporter it holds has labels matching
-    # EXPORTER_SELECTOR. The selector the lease was requested with says less:
-    # the exporter may have been relabelled since, or leased by name. jmp lists
-    # only the active leases this client can use, and folds -o name output at
-    # 80 columns, so both lists are read as JSON.
-    if ! LEASED_EXPORTER=$(jmp get leases --client-config "${JMP_CLIENT_CONFIG}" -o json | python3 -c 'import json, sys
-leases = json.load(sys.stdin)["leases"]
-print(next((lease["exporter"] for lease in leases if lease["name"] == sys.argv[1]), ""))' "${WORKSPACE_LEASE}"); then
+    # The workspace lease fits when it holds, or waits for, a board for the
+    # target. jmp lists only the active leases this client can use, so a lease
+    # that is not listed has ended. Lists are read as JSON because jmp folds
+    # -o name output at 80 columns.
+    if ! WORKSPACE_LEASE_STATE=$(jmp get leases --client-config "${JMP_CLIENT_CONFIG}" -o json | python3 -c 'import json, sys
+lease = next((lease for lease in json.load(sys.stdin)["leases"] if lease["name"] == sys.argv[1]), None)
+if lease is None:
+    print("ended")
+elif lease["exporter"] or lease["exporter_name"]:
+    print("board", lease["exporter"] or lease["exporter_name"])
+else:
+    print("waiting")' "${WORKSPACE_LEASE}"); then
         echo "ERROR: Failed to look up workspace lease ${WORKSPACE_LEASE}"
         exit 1
     fi
-    if [[ -z "${LEASED_EXPORTER}" ]]; then
-        echo "Workspace lease ${WORKSPACE_LEASE} was not reused because it has ended or has no board yet; if it is still waiting for a board, release it with: jmp delete leases ${WORKSPACE_LEASE}"
-    else
-        if ! TARGET_EXPORTERS=$(jmp get exporters --client-config "${JMP_CLIENT_CONFIG}" -l "${EXPORTER_SELECTOR}" -o json | python3 -c 'import json, sys
+    case "${WORKSPACE_LEASE_STATE}" in
+        ended)
+            echo "Workspace lease ${WORKSPACE_LEASE} has ended"
+            ;;
+        board\ *)
+            # The board the lease holds, or the one it asked for by name. The
+            # lease's selector is not consulted: a board may have been
+            # relabelled since the lease got it.
+            LEASED_EXPORTER="${WORKSPACE_LEASE_STATE#board }"
+            if ! TARGET_EXPORTERS=$(jmp get exporters --client-config "${JMP_CLIENT_CONFIG}" -l "${EXPORTER_SELECTOR}" -o json | python3 -c 'import json, sys
 for exporter in json.load(sys.stdin)["exporters"]:
     print(exporter["name"])'); then
-            echo "ERROR: Failed to list the exporters matching ${EXPORTER_SELECTOR}"
-            exit 1
-        fi
-        if grep -qxF "${LEASED_EXPORTER}" <<< "${TARGET_EXPORTERS}"; then
-            echo "Reusing workspace lease: ${WORKSPACE_LEASE}"
-            LEASE_NAME="${WORKSPACE_LEASE}"
-        else
-            echo "Workspace lease ${WORKSPACE_LEASE} was not reused because its board ${LEASED_EXPORTER} does not match ${EXPORTER_SELECTOR}; release it with: jmp delete leases ${WORKSPACE_LEASE}"
-        fi
-    fi
+                echo "ERROR: Failed to list the exporters matching ${EXPORTER_SELECTOR}"
+                exit 1
+            fi
+            if grep -qxF "${LEASED_EXPORTER}" <<< "${TARGET_EXPORTERS}"; then
+                echo "Reusing workspace lease: ${WORKSPACE_LEASE}"
+                LEASE_NAME="${WORKSPACE_LEASE}"
+            else
+                echo "Workspace lease ${WORKSPACE_LEASE} was not reused because its board ${LEASED_EXPORTER} does not match ${EXPORTER_SELECTOR}; release it with: jmp delete leases ${WORKSPACE_LEASE}"
+            fi
+            ;;
+        waiting)
+            # A waiting lease's selector is matched against the boards' labels
+            # when it gets one, so the lease fits when its selector requires
+            # the target's labels, which is what jmp get leases -l lists.
+            if ! WAITS_FOR_TARGET=$(jmp get leases --client-config "${JMP_CLIENT_CONFIG}" -l "${EXPORTER_SELECTOR}" -o json | python3 -c 'import json, sys
+print(any(lease["name"] == sys.argv[1] for lease in json.load(sys.stdin)["leases"]))' "${WORKSPACE_LEASE}"); then
+                echo "ERROR: Failed to list the leases for ${EXPORTER_SELECTOR}"
+                exit 1
+            fi
+            if [[ "${WAITS_FOR_TARGET}" == True ]]; then
+                echo "Reusing workspace lease: ${WORKSPACE_LEASE}, which is still waiting for a board"
+                LEASE_NAME="${WORKSPACE_LEASE}"
+            else
+                echo "Workspace lease ${WORKSPACE_LEASE} was not reused because the board it is waiting for may not match ${EXPORTER_SELECTOR}; release it with: jmp delete leases ${WORKSPACE_LEASE}"
+            fi
+            ;;
+    esac
 fi
 
 if [[ -z "${LEASE_NAME}" ]]; then
