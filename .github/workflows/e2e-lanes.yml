@@ -130,6 +130,12 @@ jobs:
           needs.parse-comment.outputs.lane_name == 'all'
         run: hack/e2e/setup-dex.sh
 
+      - name: Install Shipwright for container build tests
+        if: >
+          needs.parse-comment.outputs.lane_name == 'container-build' ||
+          needs.parse-comment.outputs.lane_name == 'all'
+        run: hack/e2e/setup-shipwright.sh
+
       - name: Build caib CLI
         run: make build-caib
 

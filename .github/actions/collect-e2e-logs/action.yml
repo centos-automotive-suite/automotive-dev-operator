@@ -50,6 +50,19 @@ runs:
           done
         fi
 
+        # Shipwright is installed for the container-build and all lanes.
+        if kubectl get ns shipwright-build &>/dev/null; then
+          SHIPWRIGHT_DIR="$LOG_DIR/shipwright-build"
+          mkdir -p "$SHIPWRIGHT_DIR"
+          kubectl get pods -n shipwright-build -o wide > "$SHIPWRIGHT_DIR/pods.log" 2>&1 || true
+          kubectl get events -n shipwright-build --sort-by='.lastTimestamp' > "$SHIPWRIGHT_DIR/events.log" 2>&1 || true
+          kubectl get clusterbuildstrategy -o yaml > "$SHIPWRIGHT_DIR/clusterbuildstrategies.yaml" 2>&1 || true
+          for POD in $(kubectl get pods -n shipwright-build -o name 2>/dev/null | cut -d/ -f2); do
+            kubectl logs -n shipwright-build "$POD" --all-containers=true --tail=-1 \
+              > "$SHIPWRIGHT_DIR/${POD}.log" 2>&1 || true
+          done
+        fi
+
         if [ -n "$NAMESPACES" ]; then
           MISSING_NS=()
           read -r -a namespaces_array <<< "$NAMESPACES"
@@ -74,6 +87,8 @@ runs:
             kubectl get operatorconfig -n "$NS" -o yaml > "$NS_DIR/operatorconfig.yaml" 2>&1 || true
             kubectl get imagebuild -n "$NS" > "$NS_DIR/imagebuilds.log" 2>&1 || true
             kubectl get imagebuild -n "$NS" -o yaml > "$NS_DIR/imagebuilds.yaml" 2>&1 || true
+            kubectl get containerbuild -n "$NS" -o yaml > "$NS_DIR/containerbuilds.yaml" 2>&1 || true
+            kubectl get buildrun -n "$NS" -o yaml > "$NS_DIR/buildruns.yaml" 2>&1 || true
             for POD in $(kubectl get pods -n "$NS" -o name 2>/dev/null | cut -d/ -f2); do
               kubectl logs -n "$NS" "$POD" --all-containers=true --tail=-1 \
                 > "$NS_DIR/pod-logs/${POD}.log" 2>&1 || true
