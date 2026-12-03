@@ -468,6 +468,8 @@ community-operators-bundle: bundle ## Prepare bundle for community-operators-pro
 	fi
 	@echo "Bundle prepared at: community-operators-prod/operators/automotive-dev-operator/$(VERSION)"
 
+# go-toolset is pinned by Go version and build (1.27.4-<release>); the build is
+# looked up first, so a Go version with no image fails before any file changes.
 .PHONY: bump-go
 bump-go: ## Update Go version everywhere (usage: make bump-go GO_PATCH_VERSION=1.26.3)
 	@if [ -z "$(GO_PATCH_VERSION)" ]; then \
@@ -478,21 +480,26 @@ bump-go: ## Update Go version everywhere (usage: make bump-go GO_PATCH_VERSION=1
 	fi
 	$(eval GO_MINOR_VERSION := $(shell echo $(GO_PATCH_VERSION) | cut -d. -f1,2))
 	@echo "Bumping Go: minor=$(GO_MINOR_VERSION) patch=$(GO_PATCH_VERSION)"
+	@release=$$(skopeo inspect --no-tags docker://registry.access.redhat.com/ubi10/go-toolset:$(GO_PATCH_VERSION) | jq -er .Labels.release) || { \
+		echo "Error: no ubi10/go-toolset image ships Go $(GO_PATCH_VERSION)"; exit 1; \
+	}; \
+	echo "go-toolset: $(GO_PATCH_VERSION)-$$release"; \
+	perl -pi -e "s/go-toolset:[0-9][0-9.]*-[0-9]+/go-toolset:$(GO_PATCH_VERSION)-$$release/" \
+		.tekton/bundle-pull-request.yaml \
+		.tekton/bundle-push.yaml \
+		.tekton/catalog-pull-request.yaml \
+		.tekton/catalog-push.yaml \
+		Dockerfile
 	@perl -pi -e "s/(GO_VERSION: ['\"]?)[0-9]+\.[0-9]+(['\"]?)/\$${1}$(GO_MINOR_VERSION)\$${2}/" \
 		.github/workflows/build.yml \
 		.github/workflows/e2e-lanes.yml \
 		.github/workflows/e2e.yml \
 		.github/workflows/lint.yml \
 		.github/workflows/test-images.yml
-	@perl -pi -e 's/go-toolset:[0-9]+\.[0-9]+\.[0-9]+/go-toolset:$(GO_PATCH_VERSION)/' \
-		.tekton/bundle-pull-request.yaml \
-		.tekton/bundle-push.yaml \
-		.tekton/catalog-pull-request.yaml \
-		.tekton/catalog-push.yaml \
-		Dockerfile
 	@perl -pi -e 's/^go [0-9]+\.[0-9]+\.[0-9]+/go $(GO_PATCH_VERSION)/' go.mod
-	@echo "Running go mod tidy and make generate manifests..."
+	@echo "Running go mod tidy, go mod vendor and make generate manifests..."
 	go mod tidy
+	go mod vendor
 	$(MAKE) generate manifests
 
 .PHONY: release-images
