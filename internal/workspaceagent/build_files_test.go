@@ -210,8 +210,7 @@ func TestOpenFileDoesNotBlockOnAFIFO(t *testing.T) {
 		if f, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
 			_ = f.Close()
 		}
-		<-done
-		t.Fatal("opening the file blocked on a FIFO")
+		t.Fatalf("opening the file blocked on a FIFO, then returned %v", <-done)
 	}
 }
 

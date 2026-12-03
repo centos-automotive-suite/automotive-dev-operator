@@ -19,6 +19,13 @@
       "enabled": false
     },
     {
+      "description": "Track go-toolset by Go version (1.27.4-<release>), not by RHEL version (10.3-<release>), which hides the Go it ships",
+      "matchPackageNames": [
+        "registry.access.redhat.com/ubi10/go-toolset"
+      ],
+      "allowedVersions": "/^1\\.\\d+\\.\\d+-\\d+$/"
+    },
+    {
       "description": "Migrate UBI9 images to UBI10",
       "matchDatasources": [
         "docker"

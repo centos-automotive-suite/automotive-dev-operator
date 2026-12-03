@@ -42,8 +42,7 @@ func TestWorkspaceShellRunsInTheAgent(t *testing.T) {
 	var output bytes.Buffer
 	for {
 		_, data, err := conn.ReadMessage()
-		var closed *websocket.CloseError
-		if errors.As(err, &closed) {
+		if closed, ok := errors.AsType[*websocket.CloseError](err); ok {
 			if closed.Code != websocket.CloseNormalClosure || closed.Text != "4" {
 				t.Errorf("close = %d %q, want a normal close with exit code 4", closed.Code, closed.Text)
 			}
@@ -245,7 +244,8 @@ func TestWorkspaceShellGivesUpOnAnAgentThatDoesNotAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-ended:
+	case err := <-ended:
+		t.Logf("the agent's connection ended: %v", err)
 	case <-time.After(shellCloseWait + 5*time.Second):
 		t.Fatal("the relay stayed open for an agent that does not answer")
 	}
@@ -284,7 +284,8 @@ func TestWorkspaceShellCutsOffAClientThatStopsReading(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 	select {
-	case <-ended:
+	case err := <-ended:
+		t.Logf("the agent's connection ended: %v", err)
 	case <-time.After(shellCloseWait + 5*time.Second):
 		t.Fatal("the relay is still writing to a client that stopped reading")
 	}
@@ -372,7 +373,8 @@ func TestWorkspaceShellEndsWhenTheClientStopsAnswering(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 	select {
-	case <-agentEnded:
+	case err := <-agentEnded:
+		t.Logf("the agent's connection ended: %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("the shell outlived a client that stopped answering")
 	}

@@ -33,8 +33,8 @@ func TestSyncUploadCloseWaitsForAnUploadAndRefusesLater(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() { closed <- a.CloseUploads() }()
 	select {
-	case <-closed:
-		t.Fatal("close returned while an upload was in progress")
+	case err := <-closed:
+		t.Fatalf("close returned while an upload was in progress: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
 	if _, err := writer.Write(first[512+2:]); err != nil {
