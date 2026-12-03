@@ -10,6 +10,7 @@ import (
 	"time"
 
 	api "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
+	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/tasks"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/terminal"
 	tekton "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -153,6 +154,36 @@ func TestTerminalCollectionUsesAuthoritativeChildState(t *testing.T) {
 	if ib.Status.TerminalResult == nil || ib.Status.TerminalResult.Flash.State != "Succeeded" ||
 		ib.Status.TerminalResult.Flash.LeaseID != "lease-final" {
 		t.Fatalf("terminal result did not use authoritative child: %+v", ib.Status.TerminalResult)
+	}
+}
+
+// A completed flash build moves its workspace to the flash's lease, so the
+// build reports the workspace's lease when the flash held another one.
+func TestFlashReportsReplacedWorkspaceLease(t *testing.T) {
+	for _, tc := range []struct {
+		name, flash, workspaceLease, leaseID, want string
+	}{
+		{"workspace lease reused", "Succeeded", "lease-ws", "lease-ws", ""},
+		{"workspace lease replaced", "Succeeded", "lease-ws", "lease-new", "lease-ws"},
+		{"no workspace lease", "Succeeded", "", "lease-new", ""},
+		{"failed flash released its lease", "Failed", "lease-ws", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ib := terminalBuild()
+			flash := resultTask(pipelineTaskFlash, tc.flash, map[string]string{"lease-id": tc.leaseID})
+			flash.Spec.Params = tekton.Params{{Name: tasks.FlashWorkspaceLeaseParam, Value: *tekton.NewStructuredValues(tc.workspaceLease)}}
+			r := newTestReconciler(ib, resultPipeline(ib, tc.flash, flash), flash)
+
+			if _, err := r.checkBuildProgress(context.Background(), ib); err != nil {
+				t.Fatal(err)
+			}
+			if ib.Status.TerminalResult == nil || ib.Status.TerminalResult.Flash == nil {
+				t.Fatalf("no terminal flash result: %+v", ib.Status.TerminalResult)
+			}
+			if got := ib.Status.TerminalResult.Flash.ReplacedWorkspaceLease; got != tc.want {
+				t.Errorf("replaced workspace lease = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

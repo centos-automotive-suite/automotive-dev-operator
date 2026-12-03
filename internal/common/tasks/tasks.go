@@ -255,6 +255,10 @@ const (
 // Exported so the controller can detect divergence when using bundle-resolved tasks.
 const DefaultTrustedCABundleConfigMap = "rhivos-ca-bundle"
 
+// FlashWorkspaceLeaseParam is the flash task's parameter carrying the lease of
+// the build's workspace, which the task reuses while it fits the target.
+const FlashWorkspaceLeaseParam = "workspace-lease-name"
+
 func trustedCABundleVolumeSource(buildConfig *BuildConfig) corev1.VolumeSource {
 	kind := "ConfigMap"
 	name := DefaultTrustedCABundleConfigMap
@@ -1959,7 +1963,7 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 							},
 						},
 						{
-							Name: "workspace-lease-name",
+							Name: FlashWorkspaceLeaseParam,
 							Value: tektonv1.ParamValue{
 								Type:      tektonv1.ParamTypeString,
 								StringVal: "$(params.flash-workspace-lease)",
@@ -2350,7 +2354,7 @@ func GenerateFlashTask(namespace string, buildConfig *BuildConfig) *tektonv1.Tas
 					},
 				},
 				{
-					Name:        "workspace-lease-name",
+					Name:        FlashWorkspaceLeaseParam,
 					Type:        tektonv1.ParamTypeString,
 					Description: "Workspace lease to reuse while it is active and matches the exporter selector",
 					Default: &tektonv1.ParamValue{

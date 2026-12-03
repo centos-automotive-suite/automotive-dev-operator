@@ -279,7 +279,7 @@ func TestFlashWorkspaceLeasePlumbing(t *testing.T) {
 	binding, found := "", false
 	for i := range pipeline.Spec.Tasks {
 		if pipeline.Spec.Tasks[i].Name == "flash-image" {
-			binding, found = taskParamBinding(&pipeline.Spec.Tasks[i], "workspace-lease-name")
+			binding, found = taskParamBinding(&pipeline.Spec.Tasks[i], FlashWorkspaceLeaseParam)
 		}
 	}
 	if !found || binding != "$(params.flash-workspace-lease)" {
@@ -287,12 +287,12 @@ func TestFlashWorkspaceLeasePlumbing(t *testing.T) {
 	}
 
 	task := GenerateFlashTask("test-ns", nil)
-	if !declaresEmptyDefault(task.Spec.Params, "workspace-lease-name") {
-		t.Error("flash task must declare workspace-lease-name with an empty default")
+	if !declaresEmptyDefault(task.Spec.Params, FlashWorkspaceLeaseParam) {
+		t.Error("flash task must declare " + FlashWorkspaceLeaseParam + " with an empty default")
 	}
 	for _, env := range task.Spec.Steps[0].Env {
 		if env.Name == "WORKSPACE_LEASE" {
-			if env.Value != "$(params.workspace-lease-name)" {
+			if env.Value != "$(params."+FlashWorkspaceLeaseParam+")" {
 				t.Errorf("WORKSPACE_LEASE = %q", env.Value)
 			}
 			return

@@ -26,6 +26,12 @@ type FlashOutcomeStatus struct {
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	Message string `json:"message,omitempty"`
+	// ReplacedWorkspaceLease is the lease the build's workspace held when the
+	// build started, set when the flash ran on another lease. A completed build
+	// moves the workspace to LeaseID and leaves this lease as it was.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	ReplacedWorkspaceLease string `json:"replacedWorkspaceLease,omitempty"`
 }
 
 // BuildTerminalResult remains unchanged when the display phase later becomes Expired.

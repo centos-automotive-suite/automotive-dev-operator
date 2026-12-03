@@ -115,7 +115,7 @@ func (h *Handler) waitForBuildCompletion(ctx context.Context, api *buildapiclien
 
 				if !clilog.IsQuiet() && !h.isStructuredOutput() {
 					if flashWasExecuted {
-						h.displayFlashCompletionBanner(leaseID)
+						h.displayFlashCompletionBanner(st.Flash)
 					} else {
 						fmt.Println("Build completed successfully!")
 						if h.opts.Flash.AfterBuild {
@@ -228,7 +228,7 @@ func (h *Handler) buildLogURL(buildName string, startTime time.Time) string {
 	return logURL
 }
 
-func (h *Handler) displayFlashCompletionBanner(leaseID string) {
+func (h *Handler) displayFlashCompletionBanner(flash *buildcontract.FlashOutcomeStatus) {
 	bannerColor := func(a ...any) string { return fmt.Sprint(a...) }
 	infoColor := func(a ...any) string { return fmt.Sprint(a...) }
 	commandColor := func(a ...any) string { return fmt.Sprint(a...) }
@@ -244,11 +244,15 @@ func (h *Handler) displayFlashCompletionBanner(leaseID string) {
 	fmt.Println(bannerColor(divider))
 	fmt.Println("\n" + infoColor("The device has been flashed successfully."))
 
-	fmt.Printf("\n%s %s\n", infoColor("Lease ID:"), commandColor(leaseID))
+	fmt.Printf("\n%s %s\n", infoColor("Lease ID:"), commandColor(flash.LeaseID))
 	fmt.Printf("\n%s\n", infoColor("To access the device:"))
-	fmt.Printf("  %s\n", commandColor("jmp shell --lease "+leaseID))
+	fmt.Printf("  %s\n", commandColor("jmp shell --lease "+flash.LeaseID))
 	fmt.Printf("\n%s\n", infoColor("To release the lease when done:"))
-	fmt.Printf("  %s\n", commandColor("jmp delete leases "+leaseID))
+	fmt.Printf("  %s\n", commandColor("jmp delete leases "+flash.LeaseID))
+	if old := flash.ReplacedWorkspaceLease; old != "" {
+		fmt.Printf("\n%s\n", infoColor("The workspace now uses this lease instead of "+old+". If "+old+" is still active, release it:"))
+		fmt.Printf("  %s\n", commandColor("jmp delete leases "+old))
+	}
 }
 
 // RunLogs handles `caib image logs`.
