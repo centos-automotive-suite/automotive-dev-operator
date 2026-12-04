@@ -114,7 +114,8 @@ fi
 ###############################################################################
 # Install Go (needed by deploy-catalog.sh for controller-gen / kustomize)
 ###############################################################################
-GO_VERSION="1.24.4"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+GO_VERSION="$(awk '$1 == "go" {print $2}' "$SCRIPT_DIR/../../go.mod")"
 step "Checking Go installation..."
 if command -v go &>/dev/null; then
     ok "Go already installed: $(go version)"

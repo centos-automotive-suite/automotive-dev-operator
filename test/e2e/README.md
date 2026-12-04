@@ -90,10 +90,19 @@ Tests are split into independently-runnable lanes, each deployed into its own na
 | `auth` | `auth` | `e2e-auth` | OIDC authentication (OpenShift or Kind+Dex), including `caib login` reuse of a Jumpstarter token |
 | `bootc` | `bootc` | `e2e-bootc` | Bootc container build via caib CLI |
 | `internal-registry` | `internal-registry` | `e2e-internal-registry` | Internal-registry build path via `--internal-registry`, and a hybrid build that pushes the container with `--push` and the disk to the internal registry (OpenShift only; the hybrid spec also needs `REGISTRY_HOST`) |
-| `package-mode` | `package-mode`, `smoke` | `e2e-package-mode` | Package mode disk image build (OpenShift only) |
-| `container-build` | `container-build` | `e2e-container-build` | Shipwright container builds via `caib container build` (OpenShift only) |
+| `package-mode` | `package-mode`, `smoke` | `e2e-package-mode` | Package mode disk image build (needs `REGISTRY_HOST`; runs on Kind) |
+| `container-build` | `container-build` | `e2e-container-build` | Shipwright container builds via `caib container build` (OpenShift Builds, or Kind + `hack/e2e/setup-shipwright.sh`) |
 | `manifest-validation` | `manifest-validation` | `e2e-manifest-validation` | AIB manifest schema/unknown-field validation behavior |
 | `catalog` | `catalog` | `e2e-catalog` | Catalog discovery listing, sorting, latest filtering, and detail output |
+
+On Kind, two lanes need an extra install before the tests. CI does this only for the lanes that use them:
+
+- `auth` (and a full run): `hack/e2e/setup-dex.sh`
+- `container-build` (and a full run): `hack/e2e/setup-shipwright.sh`. `make test-e2e` and `make test-e2e-container-build` run it first through `make e2e-setup-shipwright`.
+  - On Kind it installs upstream Shipwright and a `buildah` ClusterBuildStrategy that honors `registries-insecure`, which the push to Kind's HTTP registry needs. It replaces an existing `buildah` strategy that ignores that parameter, and fails if the upstream sample it applies ignores it.
+  - On OpenShift it ensures OpenShift Builds is installed, `shipwright-build-controller` is ready, and the `buildah` strategy exists.
+
+Without Shipwright or the `buildah` ClusterBuildStrategy, the `container-build` specs fail before the operator is deployed; they do not skip.
 
 ### Running individual lanes
 
@@ -158,7 +167,7 @@ Run `make e2e-spec-index` (or `test/e2e/scripts/gen-spec-index.sh`) to print an 
 - `package_build_test.go`: Package mode disk image build (`Label("package-mode", "smoke")`)
 - `features_e2e_test.go`: TTL expiry, image propagation, Build API log streaming (`Label("features")`)
 - `manifest_validation_test.go`: caib manifest validation (`Label("manifest-validation")`)
-- `container_build_test.go`: Shipwright container builds (`Label("container-build")`)
+- `container_build_test.go`: Shipwright container builds (`Label("container-build")`). On Kind the image must show up in the local registry (`127.0.0.1:$REGISTRY_PORT`, default `5001`) with a manifest digest equal to the ContainerBuild `status.imageDigest`, and the `--build-arg` image must carry the `version` label
 - `catalog_discovery_test.go`: Catalog list/get output behavior (`Label("catalog")`)
 - `../utils/`: Utility functions for running commands and managing processes
 

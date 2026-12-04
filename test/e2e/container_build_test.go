@@ -18,8 +18,15 @@ package e2e
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2" //nolint:revive // Dot import is standard for Ginkgo
@@ -31,6 +38,8 @@ import (
 const (
 	containerBuildTimeout = 15 * time.Minute
 	containerBuildContext = "test/config/container-build-context"
+	containerBuildName    = "e2e-container-build"
+	containerBuildArgName = "e2e-container-buildarg"
 )
 
 func dumpContainerBuildLogs(buildName string) {
@@ -76,32 +85,109 @@ func isShipwrightInstalled() bool {
 	return err == nil && len(out) > 0
 }
 
+func isBuildahStrategyInstalled() bool {
+	_, err := utils.Run(exec.Command("kubectl", "get", "clusterbuildstrategy", "buildah"))
+	return err == nil
+}
+
+func verifyContainerBuild(buildName, wantVersionLabel string) {
+	phaseOut, err := utils.Run(exec.Command("kubectl", "get", "containerbuild", buildName,
+		"-n", testNamespace, "-o", "jsonpath={.status.phase}"))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(strings.TrimSpace(string(phaseOut))).To(Equal("Completed"))
+
+	digestOut, err := utils.Run(exec.Command("kubectl", "get", "containerbuild", buildName,
+		"-n", testNamespace, "-o", "jsonpath={.status.imageDigest}"))
+	Expect(err).NotTo(HaveOccurred())
+	imageDigest := strings.TrimSpace(string(digestOut))
+	Expect(imageDigest).To(HavePrefix("sha256:"))
+
+	// Kind's registry is the OpenShift registry hostname spoofed onto localhost.
+	// OpenShift pushes to the real internal registry, which is not on this port.
+	if openShiftCluster {
+		return
+	}
+
+	repo := testNamespace + "/" + buildName
+	var tags struct {
+		Tags []string `json:"tags"`
+	}
+	Expect(json.Unmarshal(kindRegistryGet("/v2/"+repo+"/tags/list", ""), &tags)).To(Succeed())
+	Expect(tags.Tags).To(ContainElement("latest"))
+
+	manifest := kindRegistryGet("/v2/"+repo+"/manifests/latest",
+		"application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
+	sum := sha256.Sum256(manifest)
+	Expect("sha256:"+hex.EncodeToString(sum[:])).To(Equal(imageDigest),
+		"registry manifest of %s:latest does not match status.imageDigest", repo)
+
+	if wantVersionLabel == "" {
+		return
+	}
+	var parsed struct {
+		Config struct {
+			Digest string `json:"digest"`
+		} `json:"config"`
+	}
+	Expect(json.Unmarshal(manifest, &parsed)).To(Succeed())
+	Expect(parsed.Config.Digest).NotTo(BeEmpty(), "manifest config digest missing: %s", manifest)
+	var cfg struct {
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+		} `json:"config"`
+	}
+	blob := kindRegistryGet("/v2/"+repo+"/blobs/"+parsed.Config.Digest, "")
+	Expect(json.Unmarshal(blob, &cfg)).To(Succeed())
+	Expect(cfg.Config.Labels["version"]).To(Equal(wantVersionLabel))
+}
+
+func kindRegistryGet(path, accept string) []byte {
+	port := os.Getenv("REGISTRY_PORT")
+	if port == "" {
+		port = "5001"
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+path, nil)
+	Expect(err).NotTo(HaveOccurred())
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	Expect(err).NotTo(HaveOccurred())
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(resp.StatusCode).To(Equal(http.StatusOK), string(body))
+	return body
+}
+
 var _ = Describe("Container Build (Shipwright)", Label("container-build"), Ordered, func() {
 
 	BeforeAll(func() {
+		Expect(isShipwrightInstalled()).To(BeTrue(),
+			"container build tests require Shipwright (OpenShift Builds, or hack/e2e/setup-shipwright.sh on Kind)")
+		Expect(isBuildahStrategyInstalled()).To(BeTrue(),
+			"container build tests require ClusterBuildStrategy buildah")
 		ensureOperatorDeployed()
-		if !openShiftCluster {
-			Skip("container build tests require OpenShift")
-		}
-		if !isShipwrightInstalled() {
-			Skip("container build tests require Shipwright (OpenShift Builds)")
-		}
 		ensureRegistryConfigured()
 		ensureBuildAPIAccess()
 		ensureCaibCredentials()
 	})
 
 	It("should build and push to internal registry", func() {
-		buildName := "e2e-container-build"
-
 		ctx, cancel := context.WithTimeout(context.Background(), containerBuildTimeout)
 		defer cancel()
+		DeferCleanup(func() {
+			if CurrentSpecReport().Failed() {
+				dumpContainerBuildLogs(containerBuildName)
+			}
+		})
 
 		By("launching container build with --internal-registry")
 		output, err := runCaibCommand(ctx,
 			"container", "build",
 			"--containerfile", containerBuildContext+"/Containerfile",
-			"--name", buildName,
+			"--name", containerBuildName,
 			"--internal-registry",
 			"--arch", arch,
 			containerBuildContext,
@@ -109,25 +195,26 @@ var _ = Describe("Container Build (Shipwright)", Label("container-build"), Order
 
 		By("verifying container build completed successfully")
 		_, _ = fmt.Fprintf(GinkgoWriter, "\n--- caib container build (%s) ---\n%s\n",
-			buildName, string(output))
-		if err != nil {
-			dumpContainerBuildLogs(buildName)
-		}
+			containerBuildName, string(output))
 		ExpectWithOffset(1, err).NotTo(HaveOccurred(),
 			fmt.Sprintf("container build failed:\n%sError: %v\n", string(output), err))
+		verifyContainerBuild(containerBuildName, "")
 	})
 
 	It("should build with --build-arg", func() {
-		buildName := "e2e-container-buildarg"
-
 		ctx, cancel := context.WithTimeout(context.Background(), containerBuildTimeout)
 		defer cancel()
+		DeferCleanup(func() {
+			if CurrentSpecReport().Failed() {
+				dumpContainerBuildLogs(containerBuildArgName)
+			}
+		})
 
 		By("launching container build with --build-arg and --internal-registry")
 		output, err := runCaibCommand(ctx,
 			"container", "build",
 			"--containerfile", containerBuildContext+"/Containerfile",
-			"--name", buildName,
+			"--name", containerBuildArgName,
 			"--internal-registry",
 			"--build-arg", "VERSION=1.0-e2e",
 			"--arch", arch,
@@ -136,8 +223,9 @@ var _ = Describe("Container Build (Shipwright)", Label("container-build"), Order
 
 		By("verifying build-arg container build completed successfully")
 		_, _ = fmt.Fprintf(GinkgoWriter, "\n--- caib container build with build-arg (%s) ---\n%s\n",
-			buildName, string(output))
+			containerBuildArgName, string(output))
 		ExpectWithOffset(1, err).NotTo(HaveOccurred(),
 			fmt.Sprintf("build-arg container build failed:\n%sError: %v\n", string(output), err))
+		verifyContainerBuild(containerBuildArgName, "1.0-e2e")
 	})
 })
