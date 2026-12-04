@@ -91,3 +91,20 @@ func TestFlashState(t *testing.T) {
 		}
 	}
 }
+
+// Status is copied to API responses and webhooks, so endpoint credentials are stripped.
+func TestNormalizeResultsStripsEndpointCredentials(t *testing.T) {
+	for endpoint, want := range map[string]string{
+		"https://key:secret@minio.local:9000/path": "https://minio.local:9000/path",
+		"https://key@minio.local":                  "https://minio.local",
+		"https://minio.local":                      "https://minio.local",
+		"http://[::1":                              "",
+		"":                                         "",
+	} {
+		status := &api.ImageBuildStatus{Artifacts: []api.ArtifactStatus{{Kind: "s3", URL: "s3://bucket/x", Endpoint: endpoint}}}
+		NormalizeResults(status)
+		if got := status.Artifacts[0].Endpoint; got != want {
+			t.Errorf("endpoint %q normalized to %q, want %q", endpoint, got, want)
+		}
+	}
+}

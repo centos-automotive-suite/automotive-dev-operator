@@ -473,3 +473,105 @@ func TestOCIRepoProvenanceFromBuildPod(t *testing.T) {
 		})
 	}
 }
+
+// Each uploaded S3 object is its own artifact with its checksum, and carries the
+// custom endpoint so consumers outside the build can reach it.
+func TestS3ArtifactsPerObject(t *testing.T) {
+	sumA := "sha256:" + strings.Repeat("a", 64)
+	sumB := "sha256:" + strings.Repeat("b", 64)
+	const endpoint = "https://s3.example.com"
+
+	status := &api.ImageBuildStatus{}
+	observeTask(status, resultTask("push-disk-artifact-s3", "Succeeded", map[string]string{
+		"S3_URL":     "s3://bucket/ws/",
+		"S3_OBJECTS": "boot_a.simg.xz\t" + strings.Repeat("a", 64) + "\nsystem_a.simg.xz\t" + strings.Repeat("b", 64) + "\n",
+	}), "push-disk-artifact-s3", endpoint)
+	want := []api.ArtifactStatus{
+		{Kind: "s3", URL: "s3://bucket/ws/boot_a.simg.xz", Digest: sumA, Endpoint: endpoint},
+		{Kind: "s3", URL: "s3://bucket/ws/system_a.simg.xz", Digest: sumB, Endpoint: endpoint},
+	}
+	if !reflect.DeepEqual(status.Artifacts, want) {
+		t.Fatalf("artifacts = %+v, want %+v", status.Artifacts, want)
+	}
+
+	// Tasks from before S3_OBJECTS existed still report their URL.
+	legacy := &api.ImageBuildStatus{}
+	observeTask(legacy, resultTask("push-disk-artifact-s3", "Succeeded", map[string]string{
+		"S3_URL": "s3://bucket/disk.raw.xz",
+	}), "push-disk-artifact-s3", "")
+	if want := []api.ArtifactStatus{{Kind: "s3", URL: "s3://bucket/disk.raw.xz"}}; !reflect.DeepEqual(legacy.Artifacts, want) {
+		t.Fatalf("legacy artifacts = %+v, want %+v", legacy.Artifacts, want)
+	}
+}
+
+// Keys with spaces must survive the S3_OBJECTS round trip intact.
+func TestS3ArtifactsKeysWithSpaces(t *testing.T) {
+	status := &api.ImageBuildStatus{}
+	observeTask(status, resultTask("push-disk-artifact-s3", "Succeeded", map[string]string{
+		"S3_URL":     "s3://bucket/my builds/b1/disk image.raw.xz",
+		"S3_OBJECTS": "disk image.raw.xz\t" + strings.Repeat("c", 64) + "\n",
+	}), "push-disk-artifact-s3", "")
+	want := []api.ArtifactStatus{{Kind: "s3", URL: "s3://bucket/my builds/b1/disk image.raw.xz", Digest: "sha256:" + strings.Repeat("c", 64)}}
+	if !reflect.DeepEqual(status.Artifacts, want) {
+		t.Fatalf("artifacts = %+v, want %+v", status.Artifacts, want)
+	}
+}
+
+// The endpoint comes from the TaskRun's params, not the spec at collect time.
+func TestS3ArtifactEndpointFromTaskRun(t *testing.T) {
+	tr := resultTask("push-disk-artifact-s3", "Succeeded", map[string]string{"S3_URL": "s3://bucket/disk.raw.xz"})
+	tr.Spec.Params = tekton.Params{{Name: "s3-endpoint", Value: *tekton.NewStructuredValues("https://used.example.com")}}
+	status := &api.ImageBuildStatus{}
+	observeTask(status, tr, "push-disk-artifact-s3", "https://edited.example.com")
+	if len(status.Artifacts) != 1 || status.Artifacts[0].Endpoint != "https://used.example.com" {
+		t.Fatalf("artifacts = %+v", status.Artifacts)
+	}
+}
+
+// A multi-part upload reports its objects; the pipeline's s3-artifact-url is
+// only their prefix and must not become an artifact. If the S3 TaskRun is gone,
+// the pipeline URL is all there is and is kept, with the endpoint.
+func TestPipelineS3PrefixNotAnArtifact(t *testing.T) {
+	const endpoint = "https://s3.example.com"
+	for _, tc := range []struct {
+		name      string
+		withChild bool
+		want      []string
+	}{
+		{"child reports objects", true, []string{"s3://bucket/ws/boot_a.simg.xz", "s3://bucket/ws/system_a.simg.xz"}},
+		{"child pruned", false, []string{"s3://bucket/ws/"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ib := terminalBuild()
+			ib.Spec.Flash = nil
+			ib.Spec.Export = &api.ExportSpec{Disk: &api.DiskExport{S3: &api.S3Export{Endpoint: endpoint}}}
+			child := resultTask("push-disk-artifact-s3", "Succeeded", map[string]string{
+				"S3_URL":     "s3://bucket/ws/",
+				"S3_OBJECTS": "boot_a.simg.xz\t" + strings.Repeat("a", 64) + "\nsystem_a.simg.xz\t" + strings.Repeat("b", 64) + "\n",
+			})
+			pr := resultPipeline(ib, "Succeeded", child)
+			pr.Status.Results = []tekton.PipelineRunResult{{Name: "s3-artifact-url", Value: *tekton.NewStructuredValues("s3://bucket/ws/")}}
+			objects := []client.Object{ib, pr}
+			if tc.withChild {
+				objects = append(objects, child)
+			}
+			r := newTestReconciler(objects...)
+			if err := r.collectResults(t.Context(), ib, false); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, a := range ib.Status.Artifacts {
+				if a.Kind != "s3" {
+					continue
+				}
+				got = append(got, a.URL)
+				if a.Endpoint != endpoint {
+					t.Errorf("%s endpoint = %q, want %q", a.URL, a.Endpoint, endpoint)
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("s3 artifacts = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

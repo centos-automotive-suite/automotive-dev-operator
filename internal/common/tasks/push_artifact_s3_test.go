@@ -3,6 +3,7 @@ package tasks
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,7 @@ esac
 type s3PushResult struct {
 	objects map[string]string // key -> content
 	url     string
+	listing string   // S3_OBJECTS result: "<name>\t<hex>" per line
 	shared  []string // files left in the shared workspace
 }
 
@@ -110,12 +112,22 @@ func runPushArtifactS3(t *testing.T, prefix, artifact string, files map[string]s
 		t.Fatal(err)
 	}
 	res.url = string(url)
+	listing, err := os.ReadFile(filepath.Join(results, "S3_OBJECTS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.listing = string(listing)
 	return res
 }
 
 func sha256Line(content, name string) string {
 	sum := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(sum[:]) + "  " + name + "\n"
+}
+
+func objectLine(name, content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return name + "\t" + hex.EncodeToString(sum[:]) + "\n"
 }
 
 func objectKeys(objects map[string]string) []string {
@@ -149,6 +161,9 @@ func TestPushArtifactS3UploadsChecksumSidecars(t *testing.T) {
 		if res.url != "s3://bucket/builds/b1/autosd-qemu.raw.xz" {
 			t.Errorf("S3_URL = %q", res.url)
 		}
+		if want := objectLine("autosd-qemu.raw.xz", "disk"); res.listing != want {
+			t.Errorf("S3_OBJECTS = %q, want %q", res.listing, want)
+		}
 		if strings.Join(res.shared, ",") != "autosd-qemu.raw.xz" {
 			t.Errorf("shared workspace gained files: %v", res.shared)
 		}
@@ -180,8 +195,72 @@ func TestPushArtifactS3UploadsChecksumSidecars(t *testing.T) {
 		if res.url != "s3://bucket/ws/RideSX4/key.aboot/" {
 			t.Errorf("S3_URL = %q", res.url)
 		}
+		if listing := objectLine("boot_a.simg.xz", "boot") +
+			objectLine("system_a.simg.xz", "system"); res.listing != listing {
+			t.Errorf("S3_OBJECTS = %q, want %q", res.listing, listing)
+		}
 		if len(res.shared) != 5 {
 			t.Errorf("shared workspace changed: %v", res.shared)
+		}
+	})
+}
+
+// S3_OBJECTS must parse back to the uploaded objects whatever the key looks
+// like, and must stay within Tekton's 4096-byte result limit.
+func TestPushArtifactS3ObjectListing(t *testing.T) {
+	t.Run("prefix with spaces", func(t *testing.T) {
+		res := runPushArtifactS3(t, "my builds/b1", "disk image.raw.xz", map[string]string{
+			"disk image.raw.xz": "disk",
+		})
+		if res.url != "s3://bucket/my builds/b1/disk image.raw.xz" {
+			t.Errorf("S3_URL = %q", res.url)
+		}
+		if want := objectLine("disk image.raw.xz", "disk"); res.listing != want {
+			t.Errorf("S3_OBJECTS = %q, want %q", res.listing, want)
+		}
+	})
+
+	// sha256sum escapes such names and prefixes its output with "\".
+	t.Run("backslash in file name", func(t *testing.T) {
+		parts := "img.simg.tar.xz-parts/"
+		res := runPushArtifactS3(t, "p", "img.simg.tar.xz", map[string]string{
+			parts + `a\b.img`: "part",
+		})
+		if want := objectLine(`a\b.img`, "part"); res.listing != want {
+			t.Errorf("S3_OBJECTS = %q, want %q", res.listing, want)
+		}
+	})
+
+	t.Run("too many parts for the result limit", func(t *testing.T) {
+		parts := "img.simg.tar.xz-parts/"
+		files := map[string]string{}
+		for i := range 40 {
+			files[parts+fmt.Sprintf("partition_%02d_with_a_long_name.simg.xz", i)] = "x"
+		}
+		res := runPushArtifactS3(t, "ws/RideSX4/key.aboot", "img.simg.tar.xz", files)
+		if len(res.objects) != 80 {
+			t.Errorf("uploaded %d objects, want 80", len(res.objects))
+		}
+		if res.url != "s3://bucket/ws/RideSX4/key.aboot/" {
+			t.Errorf("S3_URL = %q", res.url)
+		}
+		if res.listing != "" {
+			t.Errorf("S3_OBJECTS should be empty past the size budget, got %d bytes", len(res.listing))
+		}
+	})
+
+	t.Run("listing under the budget", func(t *testing.T) {
+		parts := "img.simg.tar.xz-parts/"
+		files := map[string]string{}
+		for i := range 20 {
+			files[parts+fmt.Sprintf("partition_%02d.simg.xz", i)] = "x"
+		}
+		res := runPushArtifactS3(t, "ws/RideSX4/key.aboot", "img.simg.tar.xz", files)
+		if n := strings.Count(res.listing, "\n"); n != 20 {
+			t.Errorf("S3_OBJECTS has %d lines, want 20", n)
+		}
+		if size := len(res.url) + len(res.listing); size > 3072 {
+			t.Errorf("results are %d bytes", size)
 		}
 	})
 }
