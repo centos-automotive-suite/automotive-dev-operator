@@ -42,11 +42,35 @@ builder_local_digest() {
   printf '%s' "$digest"
 }
 
-# Prepares and pins BUILDER_IMAGE in the registry; callers pull it when needed.
+# Prints the registry host for builder cache I/O against the cluster registry
+# reachable at route. A load balancer in front of the route can reset large
+# uploads from build pods, so use the internal service when the service CA
+# verifies it; elsewhere (e.g. Kind) the route is the only registry.
+builder_registry_host() {
+  local route="$1" ca="${SERVICE_CA_FILE:-}" code
+  if [ -z "$route" ] || [ "$route" = "$INTERNAL_REGISTRY" ]; then
+    printf '%s' "$INTERNAL_REGISTRY"
+    return 0
+  fi
+  if [ -n "$ca" ] && [ -f "$ca" ]; then
+    code=$(curl --silent --output /dev/null --write-out '%{http_code}' --connect-timeout 3 --max-time 5 \
+      --cacert "$ca" "https://$INTERNAL_REGISTRY/v2/" 2>/dev/null) || true
+    case "$code" in
+      200|401) printf '%s' "$INTERNAL_REGISTRY"; return 0 ;;
+    esac
+    echo "WARNING: internal registry is unavailable (HTTP ${code:-none}); using the route: $route" >&2
+  fi
+  printf '%s' "$route"
+}
+
+# Prepares and pins the builder at target, then sets BUILDER_IMAGE to the pinned
+# digest in published_repo. Both name the same registry repository; target is
+# used for all registry I/O, published_repo for the reference handed on.
+# Callers pull BUILDER_IMAGE when needed.
 # Compare local digests separately: registry copies may convert manifest formats.
 refresh_builder_image() {
-  local target="$1" local_image="$2" auth_file="$3"
-  shift 3
+  local target="$1" published_repo="$2" local_image="$3" auth_file="$4"
+  shift 4
   local cached_digest="" old_local_digest="" new_local_digest pinned_ref digest_file
   local cache_policy="${BUILDER_CACHE_POLICY:-validate}"
   local -a freshness_args=(--if-needed)
@@ -81,7 +105,7 @@ refresh_builder_image() {
     fi
     if [ "$cache_policy" = reuse ] && [ -n "$cached_digest" ]; then
       echo "Reusing cached builder without checking package freshness: $pinned_ref"
-      BUILDER_IMAGE="$pinned_ref"
+      BUILDER_IMAGE=$(builder_digest_ref "$published_repo" "$cached_digest") || return 1
       return 0
     fi
   else
@@ -97,7 +121,7 @@ refresh_builder_image() {
 
   if [ -n "$cached_digest" ] && [ "$old_local_digest" = "$new_local_digest" ]; then
     echo "Builder is up to date"
-    BUILDER_IMAGE=$(builder_digest_ref "$target" "$cached_digest") || return 1
+    BUILDER_IMAGE=$(builder_digest_ref "$published_repo" "$cached_digest") || return 1
     return 0
   fi
 
@@ -119,7 +143,7 @@ refresh_builder_image() {
   pin_builder_image "$pinned_ref" "$auth_file" || return 1
   # Consumed by the task script prepended alongside this helper.
   # shellcheck disable=SC2034
-  BUILDER_IMAGE="$pinned_ref"
+  BUILDER_IMAGE=$(builder_digest_ref "$published_repo" "$cached_digest") || return 1
 }
 
 # Keep the recorded digest pullable after its cache tag changes or expires.

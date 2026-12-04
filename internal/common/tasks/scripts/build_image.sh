@@ -597,25 +597,33 @@ LOCAL_BUILDER_IMAGE="localhost/aib-build:${BUILDER_CACHE_TAG}"
 declare -a BUILD_CONTAINER_ARGS=()
 
 prepare_builder_if_needed() {
-  local target_builder_image route_host
+  local target_builder_image registry_host builder_repo published_repo pull_ref
   local -a builder_args=(--build-dir "$BUILD_DIR" --cache "$BUILD_DIR/dnf-cache"
     --distro "$DISTRO" "${CUSTOM_DEFS_ARGS[@]}")
   if [ "$PREPARES_BUILDER" = "true" ]; then
-    target_builder_image="${CLUSTER_REGISTRY_ROUTE}/${NAMESPACE}/aib-build:${BUILDER_CACHE_TAG}"
-    route_host="${CLUSTER_REGISTRY_ROUTE%%/*}"
+    # Registry I/O goes through builder_repo; BUILDER_IMAGE keeps the route host.
+    registry_host=$(builder_registry_host "$CLUSTER_REGISTRY_ROUTE")
+    builder_repo="${registry_host}/${NAMESPACE}/aib-build"
+    published_repo="${CLUSTER_REGISTRY_ROUTE}/${NAMESPACE}/aib-build"
+    target_builder_image="${builder_repo}:${BUILDER_CACHE_TAG}"
+    echo "Builder cache registry: $registry_host"
     BUILDER_AUTH_FILE=$(mktemp /tmp/builder-registry-auth.XXXXXX)
-    create_service_account_auth "$route_host" "$BUILDER_AUTH_FILE"
+    create_service_account_auth "$registry_host" "$BUILDER_AUTH_FILE"
 
     emit_progress "Preparing builder" 2 "$PROGRESS_TOTAL"
     if [ "$SECURE_BUILD" = "true" ]; then
       echo "WARNING: bootc helper builder preparation is not covered by the application lockfile; only final AIB assembly is network-isolated"
     fi
-    refresh_builder_image "$target_builder_image" "$LOCAL_BUILDER_IMAGE" "$BUILDER_AUTH_FILE" "${builder_args[@]}"
+    refresh_builder_image "$target_builder_image" "$published_repo" "$LOCAL_BUILDER_IMAGE" "$BUILDER_AUTH_FILE" "${builder_args[@]}"
   fi
 
   if [ "$PULLS_BUILDER" = "true" ]; then
     emit_progress "Pulling builder image" $((STEP_BUILD - 1)) "$PROGRESS_TOTAL"
-    echo "Pulling builder image: $BUILDER_IMAGE"
+    pull_ref="$BUILDER_IMAGE"
+    if [ "$PREPARES_BUILDER" = "true" ]; then
+      pull_ref=$(builder_digest_ref "$builder_repo" "${BUILDER_IMAGE##*@}")
+    fi
+    echo "Pulling builder image: $pull_ref"
     if [ "$PREPARES_BUILDER" != "true" ]; then
       case "$BUILDER_IMAGE" in
         "$CLUSTER_REGISTRY_ROUTE/$NAMESPACE/aib-build@sha256:"*|"$INTERNAL_REGISTRY/$NAMESPACE/aib-build@sha256:"*|\
@@ -636,13 +644,14 @@ prepare_builder_if_needed() {
     fi
     # Pull the pinned registry manifest even after preparing locally: pushing may
     # convert the manifest, and the consumed helper must match its recorded digest.
-    if ! pull_registry_image "$BUILDER_IMAGE" "containers-storage:$LOCAL_BUILDER_IMAGE"; then
+    if ! pull_registry_image "$pull_ref" "containers-storage:$LOCAL_BUILDER_IMAGE"; then
       if [ "$PREPARES_BUILDER" != "true" ]; then
-        fail "could not pull builder: $BUILDER_IMAGE"
+        fail "could not pull builder: $pull_ref"
       fi
-      echo "WARNING: could not pull prepared builder; rebuilding: $BUILDER_IMAGE" >&2
-      REBUILD_BUILDER=true refresh_builder_image "$target_builder_image" "$LOCAL_BUILDER_IMAGE" "$BUILDER_AUTH_FILE" "${builder_args[@]}"
-      pull_registry_image "$BUILDER_IMAGE" "containers-storage:$LOCAL_BUILDER_IMAGE" || fail "could not pull rebuilt builder: $BUILDER_IMAGE"
+      echo "WARNING: could not pull prepared builder; rebuilding: $pull_ref" >&2
+      REBUILD_BUILDER=true refresh_builder_image "$target_builder_image" "$published_repo" "$LOCAL_BUILDER_IMAGE" "$BUILDER_AUTH_FILE" "${builder_args[@]}"
+      pull_ref=$(builder_digest_ref "$builder_repo" "${BUILDER_IMAGE##*@}")
+      pull_registry_image "$pull_ref" "containers-storage:$LOCAL_BUILDER_IMAGE" || fail "could not pull rebuilt builder: $pull_ref"
     fi
     BUILD_CONTAINER_ARGS=(--build-container "$LOCAL_BUILDER_IMAGE")
   fi
