@@ -27,21 +27,71 @@ const (
 var errTerminalResultsPending = stderrors.New("terminal execution results are not settled")
 
 func addArtifact(status *api.ImageBuildStatus, kind, url, digest string) {
-	if url == "" {
+	addArtifactStatus(status, api.ArtifactStatus{Kind: kind, URL: url, Digest: digest})
+}
+
+func addArtifactStatus(status *api.ImageBuildStatus, artifact api.ArtifactStatus) {
+	if artifact.URL == "" {
 		return
 	}
 	for i, existing := range status.Artifacts {
-		if existing.Kind == kind && existing.URL == url {
-			if digest != "" {
-				status.Artifacts[i].Digest = digest
+		if existing.Kind == artifact.Kind && existing.URL == artifact.URL {
+			if artifact.Digest != "" {
+				status.Artifacts[i].Digest = artifact.Digest
+			}
+			if artifact.Endpoint != "" {
+				status.Artifacts[i].Endpoint = artifact.Endpoint
 			}
 			return
 		}
 	}
-	status.Artifacts = append(status.Artifacts, api.ArtifactStatus{Kind: kind, URL: url, Digest: digest})
+	status.Artifacts = append(status.Artifacts, artifact)
 }
 
-func observeTask(status *api.ImageBuildStatus, tr *tekton.TaskRun, stage string) {
+func hasArtifactKind(status *api.ImageBuildStatus, kind string) bool {
+	for _, artifact := range status.Artifacts {
+		if artifact.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// addS3Artifacts records each object from the S3_OBJECTS listing, falling back
+// to S3_URL for tasks that predate the listing or whose listing did not fit.
+// Each line is "<name>\t<sha256 hex>", name relative to S3_URL up to its last "/".
+func addS3Artifacts(status *api.ImageBuildStatus, tr *tekton.TaskRun, endpoint string) {
+	s3URL := terminal.TaskResult(tr, "S3_URL")
+	listing := terminal.TaskResult(tr, "S3_OBJECTS")
+	if strings.TrimSpace(listing) == "" || !strings.Contains(s3URL, "/") {
+		addArtifactStatus(status, api.ArtifactStatus{Kind: "s3", URL: s3URL, Endpoint: endpoint})
+		return
+	}
+	base := s3URL[:strings.LastIndex(s3URL, "/")+1]
+	for line := range strings.Lines(listing) {
+		line = strings.TrimSuffix(line, "\n")
+		tab := strings.LastIndexByte(line, '\t')
+		if tab <= 0 {
+			continue
+		}
+		addArtifactStatus(status, api.ArtifactStatus{
+			Kind: "s3", URL: base + line[:tab], Digest: "sha256:" + line[tab+1:], Endpoint: endpoint,
+		})
+	}
+}
+
+// taskParam returns the value a TaskRun was started with, so status reports
+// what the task used even if the ImageBuild spec changed afterwards.
+func taskParam(tr *tekton.TaskRun, name string) (string, bool) {
+	for _, param := range tr.Spec.Params {
+		if param.Name == name {
+			return param.Value.StringVal, true
+		}
+	}
+	return "", false
+}
+
+func observeTask(status *api.ImageBuildStatus, tr *tekton.TaskRun, stage, s3Endpoint string) {
 	switch stage {
 	case tasks.PipelineTaskBuildImage:
 		addArtifact(status, "container", terminal.TaskResult(tr, "IMAGE_URL"), terminal.TaskResult(tr, "IMAGE_DIGEST"))
@@ -57,7 +107,10 @@ func observeTask(status *api.ImageBuildStatus, tr *tekton.TaskRun, stage string)
 	case pipelineTaskPushDisk:
 		addArtifact(status, "disk", terminal.TaskResult(tr, "IMAGE_URL"), terminal.TaskResult(tr, "IMAGE_DIGEST"))
 	case "push-disk-artifact-s3":
-		addArtifact(status, "s3", terminal.TaskResult(tr, "S3_URL"), "")
+		if endpoint, ok := taskParam(tr, "s3-endpoint"); ok {
+			s3Endpoint = endpoint
+		}
+		addS3Artifacts(status, tr, s3Endpoint)
 	case pipelineTaskFlash:
 		phase, message := terminal.TaskPhase(tr)
 		status.Flash = &api.FlashOutcomeStatus{Enabled: true, State: terminal.FlashState(phase), Message: message, LeaseID: terminal.TaskResult(tr, "lease-id")}
@@ -105,7 +158,6 @@ func (r *ImageBuildReconciler) collectResults(ctx context.Context, ib *api.Image
 			}
 			addArtifact(&ib.Status, "container", results["container-image-url"], results["container-image-digest"])
 			addArtifact(&ib.Status, "disk", results["disk-artifact-url"], results["disk-artifact-digest"])
-			addArtifact(&ib.Status, "s3", results["s3-artifact-url"], "")
 			if results["builder-image"] != "" {
 				ib.Status.BuilderImageUsed = results["builder-image"]
 			}
@@ -116,6 +168,13 @@ func (r *ImageBuildReconciler) collectResults(ctx context.Context, ib *api.Image
 				if err := collectPipelineChild(ctx, reader, ib, child, requireSettled); err != nil {
 					return err
 				}
+			}
+			// For multi-part uploads s3-artifact-url is only the prefix; use it
+			// only when no S3 task reported its objects (e.g. it was pruned).
+			if !hasArtifactKind(&ib.Status, "s3") {
+				addArtifactStatus(&ib.Status, api.ArtifactStatus{
+					Kind: "s3", URL: results["s3-artifact-url"], Endpoint: ib.Spec.GetS3Endpoint(),
+				})
 			}
 			if ib.Status.Phase == phaseBuilding || ib.Status.Phase == phaseCancelled {
 				setCompletion(&ib.Status, pr.Status.CompletionTime)
@@ -143,7 +202,7 @@ func collectPipelineChild(
 		}
 		return nil
 	}
-	observeTask(&ib.Status, tr, child.PipelineTaskName)
+	observeTask(&ib.Status, tr, child.PipelineTaskName, ib.Spec.GetS3Endpoint())
 	if child.PipelineTaskName == tasks.PipelineTaskBuildImage && tr.Status.PodName != "" {
 		pod := &corev1.Pod{}
 		if err := reader.Get(ctx, types.NamespacedName{Namespace: ib.Namespace, Name: tr.Status.PodName}, pod); err != nil {
