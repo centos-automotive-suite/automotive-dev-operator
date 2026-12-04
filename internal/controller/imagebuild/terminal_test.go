@@ -167,6 +167,7 @@ func TestFlashReportsReplacedWorkspaceLease(t *testing.T) {
 		{"workspace lease replaced", "Succeeded", "lease-ws", "lease-new", "lease-ws"},
 		{"no workspace lease", "Succeeded", "", "lease-new", ""},
 		{"failed flash released its lease", "Failed", "lease-ws", "", ""},
+		{"replaced workspace lease is cut to the schema bound", "Succeeded", strings.Repeat("w", 300), "lease-new", strings.Repeat("w", 253)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ib := terminalBuild()
