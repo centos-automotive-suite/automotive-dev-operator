@@ -133,5 +133,6 @@ func NormalizeResults(status *api.ImageBuildStatus) {
 		status.Flash = status.Flash.DeepCopy()
 		status.Flash.Message = Bound(status.Flash.Message, 1024)
 		status.Flash.LeaseID = Bound(status.Flash.LeaseID, 253)
+		status.Flash.ReplacedWorkspaceLease = Bound(status.Flash.ReplacedWorkspaceLease, 253)
 	}
 }

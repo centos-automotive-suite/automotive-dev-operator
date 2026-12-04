@@ -334,7 +334,7 @@ caib image build-dev <manifest.aib.yml> [flags]
 | `--extra-args` | | Extra arguments to pass to AIB (repeatable) |
 | `--extra-repo` | | Supplementary RPM repo at DNF's default priority, so distro packages win (`<workspace>:/workspace/export/<dir>` or `oci:<ref>`, repeatable) |
 | `--local-repo` | | Primary RPM repo at DNF priority 1, so its packages win over the distro's (`<workspace>:/workspace/export/<dir>` or an OCI image ref) |
-| `--workspace` | | Workspace name for build caching and lease forwarding |
+| `--workspace` | | Workspace name for build caching; with `--flash` and no `--lease`, reuses the workspace's lease while it is active and for the build's target |
 | `--timeout` | `60` | Timeout in minutes |
 | `-w`, `--wait` | `true` | Wait for build to complete |
 | `-f`, `--follow` | `false` | Follow build logs instead of showing progress |

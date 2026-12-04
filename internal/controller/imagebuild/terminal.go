@@ -61,8 +61,22 @@ func observeTask(status *api.ImageBuildStatus, tr *tekton.TaskRun, stage string)
 	case pipelineTaskFlash:
 		phase, message := terminal.TaskPhase(tr)
 		status.Flash = &api.FlashOutcomeStatus{Enabled: true, State: terminal.FlashState(phase), Message: message, LeaseID: terminal.TaskResult(tr, "lease-id")}
+		// The flash task reuses the workspace's lease only when it fits the
+		// target; a flash that holds another lease replaced it.
+		if workspaceLease := taskParam(tr, tasks.FlashWorkspaceLeaseParam); workspaceLease != "" && status.Flash.LeaseID != "" && workspaceLease != status.Flash.LeaseID {
+			status.Flash.ReplacedWorkspaceLease = workspaceLease
+		}
 		status.LeaseID = status.Flash.LeaseID
 	}
+}
+
+func taskParam(tr *tekton.TaskRun, name string) string {
+	for _, param := range tr.Spec.Params {
+		if param.Name == name {
+			return param.Value.StringVal
+		}
+	}
+	return ""
 }
 
 // Child results remain usable when aggregate pipeline results are absent because

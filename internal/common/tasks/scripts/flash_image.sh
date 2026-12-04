@@ -37,6 +37,7 @@ FLASH_CMD=$(echo "${FLASH_CMD}" | sed "s|{image_uri}|${IMAGE_REF}|g")
 
 LEASE_DURATION="${LEASE_DURATION:-03:00:00}"
 EXISTING_LEASE="${EXISTING_LEASE:-}"
+WORKSPACE_LEASE="${WORKSPACE_LEASE:-}"
 LEASE_TAGS="${LEASE_TAGS:-}"
 
 TAG_ARGS=()
@@ -50,13 +51,71 @@ fi
 
 echo "Flash command: ${FLASH_CMD}"
 
-USER_PROVIDED_LEASE=false
+# Only a lease this script creates is released when the flash fails.
+CREATED_LEASE=false
+LEASE_NAME=""
 
 if [[ -n "${EXISTING_LEASE}" ]]; then
     echo "Using existing lease: ${EXISTING_LEASE}"
     LEASE_NAME="${EXISTING_LEASE}"
-    USER_PROVIDED_LEASE=true
-else
+elif [[ -n "${WORKSPACE_LEASE}" ]]; then
+    # The workspace lease fits when it holds, or waits for, a board for the
+    # target. jmp lists only the active leases this client can use, so a lease
+    # that is not listed has ended. Lists are read as JSON because jmp folds
+    # -o name output at 80 columns.
+    if ! WORKSPACE_LEASE_STATE=$(jmp get leases --client-config "${JMP_CLIENT_CONFIG}" -o json | python3 -c 'import json, sys
+lease = next((lease for lease in json.load(sys.stdin)["leases"] if lease["name"] == sys.argv[1]), None)
+if lease is None:
+    print("ended")
+elif lease["exporter"] or lease["exporter_name"]:
+    print("board", lease["exporter"] or lease["exporter_name"])
+else:
+    print("waiting")' "${WORKSPACE_LEASE}"); then
+        echo "ERROR: Failed to look up workspace lease ${WORKSPACE_LEASE}"
+        exit 1
+    fi
+    case "${WORKSPACE_LEASE_STATE}" in
+        ended)
+            echo "Workspace lease ${WORKSPACE_LEASE} has ended"
+            ;;
+        board\ *)
+            # The board the lease holds, or the one it asked for by name. The
+            # lease's selector is not consulted: a board may have been
+            # relabelled since the lease got it.
+            LEASED_EXPORTER="${WORKSPACE_LEASE_STATE#board }"
+            if ! TARGET_EXPORTERS=$(jmp get exporters --client-config "${JMP_CLIENT_CONFIG}" -l "${EXPORTER_SELECTOR}" -o json | python3 -c 'import json, sys
+for exporter in json.load(sys.stdin)["exporters"]:
+    print(exporter["name"])'); then
+                echo "ERROR: Failed to list the exporters matching ${EXPORTER_SELECTOR}"
+                exit 1
+            fi
+            if grep -qxF "${LEASED_EXPORTER}" <<< "${TARGET_EXPORTERS}"; then
+                echo "Reusing workspace lease: ${WORKSPACE_LEASE}"
+                LEASE_NAME="${WORKSPACE_LEASE}"
+            else
+                echo "Workspace lease ${WORKSPACE_LEASE} was not reused because its board ${LEASED_EXPORTER} does not match ${EXPORTER_SELECTOR}; release it with: jmp delete leases ${WORKSPACE_LEASE}"
+            fi
+            ;;
+        waiting)
+            # A waiting lease's selector is matched against the boards' labels
+            # when it gets one, so the lease fits when its selector requires
+            # the target's labels, which is what jmp get leases -l lists.
+            if ! WAITS_FOR_TARGET=$(jmp get leases --client-config "${JMP_CLIENT_CONFIG}" -l "${EXPORTER_SELECTOR}" -o json | python3 -c 'import json, sys
+print(any(lease["name"] == sys.argv[1] for lease in json.load(sys.stdin)["leases"]))' "${WORKSPACE_LEASE}"); then
+                echo "ERROR: Failed to list the leases for ${EXPORTER_SELECTOR}"
+                exit 1
+            fi
+            if [[ "${WAITS_FOR_TARGET}" == True ]]; then
+                echo "Reusing workspace lease: ${WORKSPACE_LEASE}, which is still waiting for a board"
+                LEASE_NAME="${WORKSPACE_LEASE}"
+            else
+                echo "Workspace lease ${WORKSPACE_LEASE} was not reused because the board it is waiting for may not match ${EXPORTER_SELECTOR}; release it with: jmp delete leases ${WORKSPACE_LEASE}"
+            fi
+            ;;
+    esac
+fi
+
+if [[ -z "${LEASE_NAME}" ]]; then
     echo "Lease duration: ${LEASE_DURATION}"
     if [[ -n "${LEASE_TAGS}" ]]; then
         echo "Lease tags: ${LEASE_TAGS}"
@@ -71,6 +130,7 @@ else
         echo "ERROR: Failed to create lease"
         exit 1
     fi
+    CREATED_LEASE=true
 
     echo ""
     echo "Lease acquired: ${LEASE_NAME}"
@@ -86,7 +146,7 @@ fi
 FLASH_SUCCESS=false
 
 cleanup() {
-    if [[ "${FLASH_SUCCESS}" != "true" ]] && [[ "${USER_PROVIDED_LEASE}" != "true" ]]; then
+    if [[ "${FLASH_SUCCESS}" != "true" ]] && [[ "${CREATED_LEASE}" == "true" ]]; then
         echo ""
         echo "Releasing lease ${LEASE_NAME} due to failure..."
         if jmp delete leases --client-config "${JMP_CLIENT_CONFIG}" "${LEASE_NAME}"; then

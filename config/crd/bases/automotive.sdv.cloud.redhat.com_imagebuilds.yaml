@@ -560,6 +560,13 @@ spec:
                   message:
                     maxLength: 1024
                     type: string
+                  replacedWorkspaceLease:
+                    description: |-
+                      ReplacedWorkspaceLease is the lease the build's workspace held when the
+                      build started, set when the flash ran on another lease. A completed build
+                      moves the workspace to LeaseID and leaves this lease as it was.
+                    maxLength: 253
+                    type: string
                   state:
                     enum:
                     - NotStarted
@@ -675,6 +682,13 @@ spec:
                         type: string
                       message:
                         maxLength: 1024
+                        type: string
+                      replacedWorkspaceLease:
+                        description: |-
+                          ReplacedWorkspaceLease is the lease the build's workspace held when the
+                          build started, set when the flash ran on another lease. A completed build
+                          moves the workspace to LeaseID and leaves this lease as it was.
+                        maxLength: 253
                         type: string
                       state:
                         enum:
