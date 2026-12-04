@@ -112,6 +112,7 @@ type BuildResult struct {
 	Message                 string                            `json:"message,omitempty" yaml:"message,omitempty"`
 	ContainerImage          string                            `json:"containerImage,omitempty" yaml:"containerImage,omitempty"`
 	DiskImage               string                            `json:"diskImage,omitempty" yaml:"diskImage,omitempty"`
+	Artifacts               []buildcontract.ArtifactStatus    `json:"artifacts,omitempty" yaml:"artifacts,omitempty"`
 	LeaseID                 string                            `json:"leaseId,omitempty" yaml:"leaseId,omitempty"`
 	RegistryCredentialsFile string                            `json:"registryCredentialsFile,omitempty" yaml:"registryCredentialsFile,omitempty"`
 	RegistryUsername        string                            `json:"registryUsername,omitempty" yaml:"registryUsername,omitempty"`
@@ -396,6 +397,7 @@ func (h *Handler) displayBuildResults(ctx context.Context, api *buildapiclient.C
 			Message:                 st.Message,
 			ContainerImage:          st.ContainerImage,
 			DiskImage:               st.DiskImage,
+			Artifacts:               st.Artifacts,
 			RegistryCredentialsFile: credsFile,
 		}
 		if st.Flash != nil {
@@ -481,7 +483,23 @@ func (h *Handler) displayBuildResultsText(st *buildcontract.BuildResponse, creds
 		valueColor = color.New(color.FgHiGreen).SprintFunc()
 	}
 
+	// Server-reported artifacts are authoritative. For external registries a
+	// push-destination line below prints only when no artifact of its kind was
+	// reported; internal-registry image lines always print.
+	reported := map[string]bool{}
+	for _, a := range st.Artifacts {
+		reported[a.Kind] = true
+		clilog.Infof("%s %s\n", labelColor(fmt.Sprintf("Artifact (%s):", a.Kind)), valueColor(a.URL))
+		if a.Endpoint != "" {
+			clilog.Infof("  %s %s\n", labelColor("Endpoint:"), valueColor(a.Endpoint))
+		}
+		if a.Digest != "" {
+			clilog.Infof("  %s %s\n", labelColor("Digest:"), valueColor(a.Digest))
+		}
+	}
+
 	if h.opts.Registry.UseInternalRegistry {
+		// Artifacts hold cluster-local URLs; these lines carry the external route.
 		if st.ContainerImage != "" {
 			clilog.Infof("%s %s\n", labelColor("Container image:"), valueColor(st.ContainerImage))
 		}
@@ -501,10 +519,10 @@ func (h *Handler) displayBuildResultsText(st *buildcontract.BuildResponse, creds
 		return
 	}
 
-	if st.ContainerImage != "" && h.opts.Registry.ContainerPush != "" {
+	if st.ContainerImage != "" && h.opts.Registry.ContainerPush != "" && !reported["container"] {
 		clilog.Infof("%s %s\n", labelColor("Container image pushed to:"), valueColor(h.opts.Registry.ContainerPush))
 	}
-	if st.DiskImage != "" && h.opts.Registry.ExportOCI != "" {
+	if st.DiskImage != "" && h.opts.Registry.ExportOCI != "" && !reported["disk"] {
 		clilog.Infof("%s %s\n", labelColor("Disk image pushed to:"), valueColor(h.opts.Registry.ExportOCI))
 	}
 }
