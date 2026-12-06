@@ -274,7 +274,17 @@ spec:
             export BUNDLE_IMG="${IMAGE_REF}"
             export VERSION="$(tr -d '[:space:]' < VERSION)"
             echo "Generating catalog from ${BUNDLE_IMG} (OLM version ${VERSION})..."
+            # Konflux build pods cannot download opm from github.com (the release
+            # fetch returns a 504), so extract it from its quay.io image instead.
+            # make catalog-update then reuses bin/opm.
+            bash hack/konflux/install-tool-from-image.sh \
+              quay.io/operator-framework/opm:v1.60.0 \
+              opm \
+              "$(pwd)/bin/opm"
             make catalog-update
+            # Drop the downloaded tools: the image only copies catalog/, so they
+            # would otherwise be uploaded with the source artifact.
+            rm -rf "$(pwd)/bin"
         - name: create-trusted-artifact
           image: quay.io/konflux-ci/build-trusted-artifacts:latest@sha256:d4155ab6553b406bd5ab96b98bb10ab97a38a6f9dcb7c39dd18678428e8b2e64
           env:
