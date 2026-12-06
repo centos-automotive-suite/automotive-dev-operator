@@ -154,28 +154,74 @@ func TestLoadAuthFileForRegistry_UsesXDGAuthJSONBeforeHome(t *testing.T) {
 	}
 }
 
-func TestLoadAuthFileForRegistry_DoesNotUseDockerConfigPath(t *testing.T) {
-	baseDir := t.TempDir()
-	dockerConfigDir := filepath.Join(baseDir, "docker-config")
-	dockerConfigPath := filepath.Join(dockerConfigDir, "config.json")
-	homeDir := filepath.Join(baseDir, "home")
-	xdgRuntime := filepath.Join(baseDir, "runtime")
+func TestLoadAuthFileForRegistry_DockerConfig(t *testing.T) {
+	const registry = "docker-config.test.local"
+	podmanAuth := filepath.Join("home", ".config", "containers", "auth.json")
+	homeDockerConfig := filepath.Join("home", ".docker", "config.json")
+	dockerConfigDir := "docker"
+	dockerConfig := filepath.Join(dockerConfigDir, "config.json")
 
-	writeAuthFile(t, dockerConfigPath, map[string]map[string]string{
-		"authjson-only.test.local": {"auth": "docker-config-token"},
-	})
-
-	t.Setenv("DOCKER_CONFIG", dockerConfigDir)
-	t.Setenv("HOME", homeDir)
-	t.Setenv("XDG_RUNTIME_DIR", xdgRuntime)
-	t.Setenv("REGISTRY_AUTH_FILE", "")
-
-	content, source, err := LoadAuthFileForRegistry("authjson-only.test.local", "")
-	if err != nil {
-		t.Fatalf("LoadAuthFileForRegistry() unexpected error = %v", err)
+	tests := []struct {
+		name         string
+		dockerConfig string // DOCKER_CONFIG, relative to the test directory
+		files        map[string]string
+		want         string // the file chosen, or "" for none
+	}{
+		{
+			name:  "falls back to ~/.docker/config.json",
+			files: map[string]string{podmanAuth: "other.test.local", homeDockerConfig: registry},
+			want:  homeDockerConfig,
+		},
+		{
+			name:  "prefers podman's auth.json",
+			files: map[string]string{podmanAuth: registry, homeDockerConfig: registry},
+			want:  podmanAuth,
+		},
+		{
+			name:         "reads config.json in DOCKER_CONFIG",
+			dockerConfig: dockerConfigDir,
+			files:        map[string]string{dockerConfig: registry},
+			want:         dockerConfig,
+		},
+		{
+			name:         "DOCKER_CONFIG replaces ~/.docker",
+			dockerConfig: dockerConfigDir,
+			files:        map[string]string{dockerConfig: "other.test.local", homeDockerConfig: registry},
+		},
 	}
-	if content != "" || source != "" {
-		t.Fatalf("expected no auth match from DOCKER_CONFIG/config.json, got source=%q content=%q", source, content)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			baseDir := t.TempDir()
+			for path, authKey := range tt.files {
+				writeAuthFile(t, filepath.Join(baseDir, path), map[string]map[string]string{
+					authKey: {"auth": "token-from-" + path},
+				})
+			}
+			t.Setenv("REGISTRY_AUTH_FILE", "")
+			t.Setenv("XDG_RUNTIME_DIR", filepath.Join(baseDir, "runtime"))
+			t.Setenv("HOME", filepath.Join(baseDir, "home"))
+			t.Setenv("DOCKER_CONFIG", "")
+			if tt.dockerConfig != "" {
+				t.Setenv("DOCKER_CONFIG", filepath.Join(baseDir, tt.dockerConfig))
+			}
+
+			content, source, err := LoadAuthFileForRegistry(registry, "")
+			if err != nil {
+				t.Fatalf("LoadAuthFileForRegistry() error = %v", err)
+			}
+			if tt.want == "" {
+				if source != "" || content != "" {
+					t.Fatalf("expected no match, got source=%q content=%q", source, content)
+				}
+				return
+			}
+			if want := filepath.Join(baseDir, tt.want); source != want {
+				t.Fatalf("source = %q, want %q", source, want)
+			}
+			if !strings.Contains(content, "token-from-"+tt.want) {
+				t.Fatalf("content does not come from %s: %s", tt.want, content)
+			}
+		})
 	}
 }
 

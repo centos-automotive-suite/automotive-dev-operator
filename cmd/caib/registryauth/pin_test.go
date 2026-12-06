@@ -170,6 +170,50 @@ func writePinTestAuthFile(t *testing.T, path, registry string) {
 	}
 }
 
+func TestPinImageUsesCredentialHelpers(t *testing.T) {
+	raw, err := empty.Image.RawManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := empty.Image.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := &pinTestRegistry{tc: pinImageTestCase{auth: "file"}, raw: raw, digest: digest.String()}
+	server := httptest.NewServer(registry)
+	t.Cleanup(server.Close)
+	host := strings.TrimPrefix(server.URL, "http://")
+
+	// Pinning runs where the helper exists: it wins over the stale inline entry, as in Docker.
+	helperDir := t.TempDir()
+	helper := "#!/bin/sh\n[ \"$1\" = get ] || exit 1\ncat >/dev/null\necho '{\"Username\":\"user\",\"Secret\":\"secret\"}'\n"
+	if err := os.WriteFile(filepath.Join(helperDir, "docker-credential-caibtest"), []byte(helper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", helperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	authFile := filepath.Join(t.TempDir(), "config.json")
+	content, err := json.Marshal(map[string]any{
+		"auths":       map[string]any{host: map[string]string{"username": "user", "password": "stale"}},
+		"credHelpers": map[string]string{host: "caibtest"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(authFile, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REGISTRY_USERNAME", "")
+	t.Setenv("REGISTRY_PASSWORD", "")
+	t.Setenv("REGISTRY_AUTH_FILE", "")
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+
+	ref := host + "/rpms:v1"
+	got, err := PinImage(t.Context(), ref, authFile, "")
+	if err != nil || got != ref+"@"+digest.String() {
+		t.Fatalf("pinned = %q, %v", got, err)
+	}
+}
+
 func TestPinImageInvalidAuthFile(t *testing.T) {
 	t.Setenv("REGISTRY_USERNAME", "user")
 	t.Setenv("REGISTRY_PASSWORD", "secret")

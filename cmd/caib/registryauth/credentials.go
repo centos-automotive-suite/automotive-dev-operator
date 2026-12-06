@@ -1,6 +1,7 @@
 package registryauth
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -44,7 +45,39 @@ func ValidateRegistryCredentials(registryURL, username, password string) error {
 }
 
 // ResolveRegistryCredentials resolves env or auth-file credentials into API payload format.
+// An auth file goes with only its "auths" object: the credential helpers it may name
+// (credsStore, credHelpers) don't exist in the build pod, where skopeo and oras would
+// try, and fail, to run them.
 func ResolveRegistryCredentials(
+	registryURL, username, password, explicitAuthFile string,
+) (*buildcontract.RegistryCredentials, error) {
+	creds, err := resolveRegistryCredentials(registryURL, username, password, explicitAuthFile)
+	if err != nil || creds == nil || creds.DockerConfig == "" {
+		return creds, err
+	}
+	auths, err := authsOnly(creds.DockerConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the auths entries of the registry auth file: %w", err)
+	}
+	creds.DockerConfig = auths
+	return creds, nil
+}
+
+// authsOnly returns an auth file's "auths" object alone, its entries as written.
+func authsOnly(content string) (string, error) {
+	var authFile struct {
+		Auths json.RawMessage `json:"auths"`
+	}
+	if err := json.Unmarshal([]byte(content), &authFile); err != nil {
+		return "", err
+	}
+	out, err := json.Marshal(authFile)
+	return string(out), err
+}
+
+// resolveRegistryCredentials resolves env or auth-file credentials, with an auth
+// file as written.
+func resolveRegistryCredentials(
 	registryURL, username, password, explicitAuthFile string,
 ) (*buildcontract.RegistryCredentials, error) {
 	explicitAuthFile = strings.TrimSpace(explicitAuthFile)
