@@ -63,9 +63,23 @@ func isTerminalPhase(phase string) bool {
 // Reconciler reconciles an ImageReseal object
 type Reconciler struct {
 	client.Client
-	Scheme   *runtime.Scheme
-	Log      logr.Logger
-	Recorder events.EventRecorder
+	// APIReader reads without the manager cache. The orphan sweep must confirm
+	// an ImageReseal exists before deleting its Secret: a cached read can miss a
+	// job whose Secret already reached the cache, and delete a live request's
+	// Secret. Falls back to the cached client when nil.
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
+	Log       logr.Logger
+	Recorder  events.EventRecorder
+}
+
+// sweepReader returns the uncached reader the orphan sweep uses for its
+// ImageReseal existence check.
+func (r *Reconciler) sweepReader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
 }
 
 // +kubebuilder:rbac:groups=automotive.sdv.cloud.redhat.com,namespace=system,resources=imagereseals,verbs=get;list;watch;create;update;patch;delete
@@ -73,7 +87,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=automotive.sdv.cloud.redhat.com,namespace=system,resources=imagereseals/finalizers,verbs=update
 // +kubebuilder:rbac:groups=image.openshift.io,namespace=system,resources=imagestreams,verbs=get;create;update;delete
 // +kubebuilder:rbac:groups=tekton.dev,namespace=system,resources=tasks;taskruns;pipelineruns,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",namespace=system,resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",namespace=system,resources=secrets,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups="",namespace=system,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,namespace=system,resources=events,verbs=create;patch
 
@@ -84,6 +98,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	sealed := &automotivev1alpha1.ImageReseal{}
 	if err := r.Get(ctx, req.NamespacedName, sealed); err != nil {
 		if k8serrors.IsNotFound(err) {
+			// A withdrawn or deleted job can leave transient Secrets behind
+			// when the API server could not delete them. Sweep now; the
+			// periodic sweep retries anything that is not cleanable yet.
+			if sweepErr := r.sweepOrphanedTransientSecrets(ctx); sweepErr != nil {
+				logger.Error(sweepErr, "Failed to sweep orphaned transient Secrets")
+			}
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -132,6 +152,40 @@ func (r *Reconciler) handlePending(ctx context.Context, sealed *automotivev1alph
 	if err := validateStages(stages); err != nil {
 		return r.updateStatus(ctx, sealed, phaseFailed, err.Error())
 	}
+	// The API creates the job before its transient Secrets, so a just-admitted
+	// job can be reconciled before they land; starting the run without them
+	// would only fail at mounting the workspaces. Wait a little for them, but
+	// not forever: a Secret that never arrives (the API died, or a user's ref
+	// was deleted) must fail the job with a reason instead of leaving it Pending,
+	// where it would also block cleanup in the namespace. A Secret under a
+	// needed name that this request did not create — a leftover from a deleted
+	// job of the same name, say — is never mounted: the run would read another
+	// request's credentials.
+	//
+	// Only jobs the API admitted are gated: those carry the requester. A job
+	// applied directly may name any Secret it likes, as the CRD documents, and
+	// fails at the mount if the Secret is absent, as it always has. Checking
+	// first also keeps a job that will never start from announcing itself and
+	// claiming its output stream.
+	if sealed.Annotations[labels.RequestedBy] != "" {
+		missing, err := r.missingSetupSecret(ctx, sealed)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if missing != "" {
+			created := sealed.CreationTimestamp.Time
+			if created.IsZero() {
+				// A direct apply can lack a creation time in tests; treat it as new.
+				created = time.Now()
+			}
+			if time.Since(created) < setupSecretWait {
+				return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+			}
+			return r.updateStatus(ctx, sealed, phaseFailed,
+				fmt.Sprintf("setup secret %s is missing or not this job's", missing))
+		}
+	}
+
 	logger.Info("Starting reseal operation", "name", sealed.Name, "stages", stages)
 	r.emitEventf(
 		sealed,
@@ -758,10 +812,6 @@ func (r *Reconciler) emitEventf(
 	r.Recorder.Eventf(sealed, nil, eventType, reason, reason, messageFmt, args...)
 }
 
-// transientLabel is the label used to mark secrets that were created by the API server
-// and should be cleaned up after the sealed operation completes.
-const transientLabel = "automotive.sdv.cloud.redhat.com/transient"
-
 // outputStreamDeleteGrace is how long after a reseal job fails the controller
 // waits before deleting its output stream. The internal registry records a push
 // in status.tags only after it processes the push, so an image uploaded just
@@ -842,6 +892,61 @@ func (r *Reconciler) markOutputStreamClaim(ctx context.Context, sealed *automoti
 	return nil
 }
 
+// setupSecretWait is how long a job waits for its setup Secrets before failing.
+// The API creates the transient ones right after the job, so this only elapses
+// when they will never arrive.
+const setupSecretWait = 2 * time.Minute
+
+// missingSetupSecret returns the name of the first setup Secret the job cannot
+// use, or "" when all are ready. A Secret the job may not mount counts as
+// unusable: the registry-auth Secret is always one the API creates for the job
+// (the request cannot supply it), and any transient Secret labelled for a
+// different job is another request's, whatever name it sits under.
+func (r *Reconciler) missingSetupSecret(ctx context.Context, sealed *automotivev1alpha1.ImageReseal) (string, error) {
+	for _, ref := range []struct {
+		name       string
+		mustBeOurs bool
+	}{
+		{sealed.Spec.SecretRef, true},
+		{sealed.Spec.KeySecretRef, false},
+		{sealed.Spec.KeyPasswordSecretRef, false},
+	} {
+		if ref.name == "" {
+			continue
+		}
+		secret := &corev1.Secret{}
+		if err := r.Get(ctx, client.ObjectKey{Name: ref.name, Namespace: sealed.Namespace}, secret); err != nil {
+			if k8serrors.IsNotFound(err) {
+				return ref.name, nil
+			}
+			return "", err
+		}
+		if !setupSecretUsable(secret, sealed, ref.mustBeOurs) {
+			return ref.name, nil
+		}
+	}
+	return "", nil
+}
+
+// setupSecretUsable reports whether the job may mount the Secret. A transient
+// Secret belongs to the job its owner reference names, and only that job may
+// use it: the label carries just the job's name, which an earlier job of the
+// same name would share, but the owner reference carries the UID. With
+// mustBeOurs the Secret has to be this job's transient Secret, since the API
+// always creates the registry-auth one. A Secret without the transient label
+// was supplied by the requester and is used as-is.
+func setupSecretUsable(secret *corev1.Secret, sealed *automotivev1alpha1.ImageReseal, mustBeOurs bool) bool {
+	if secret.Labels[labels.Transient] != labels.ValueTrue {
+		return !mustBeOurs
+	}
+	for _, ref := range secret.OwnerReferences {
+		if ref.UID == sealed.UID {
+			return true
+		}
+	}
+	return false
+}
+
 // releaseOutputStream releases a failed job's output ImageStream: it drops the
 // job's owner reference and, once no other job owns the stream and nothing was
 // published, deletes it; a shared stream (another owner) or a published one is
@@ -874,8 +979,8 @@ func (r *Reconciler) releaseOutputStream(ctx context.Context, sealed *automotive
 }
 
 // cleanupTransientSecrets attempts to delete all transient secrets for a
-// sealed operation. Returns an error if any deletion failed so the caller
-// can schedule a retry.
+// sealed operation. Returns an error if any read or deletion failed so the
+// caller can schedule a retry.
 func (r *Reconciler) cleanupTransientSecrets(ctx context.Context, sealed *automotivev1alpha1.ImageReseal, log logr.Logger) error {
 	var firstErr error
 	for _, ref := range []struct {
@@ -889,23 +994,62 @@ func (r *Reconciler) cleanupTransientSecrets(ctx context.Context, sealed *automo
 		if ref.name == "" {
 			continue
 		}
-		if r.isTransientSecret(ctx, sealed.Namespace, ref.name) {
-			if err := r.deleteSecret(ctx, sealed.Namespace, ref.name, ref.secretType, log); err != nil && firstErr == nil {
+		secret, err := r.transientSecret(ctx, sealed.Namespace, ref.name)
+		if err != nil {
+			log.Error(err, "Failed to read "+ref.secretType+" secret (will retry)", "secret", ref.name)
+			if firstErr == nil {
 				firstErr = err
 			}
-		} else {
+			continue
+		}
+		if secret == nil {
 			log.V(1).Info("Skipping deletion of user-provided secret", "secret", ref.name, "type", ref.secretType)
+			continue
+		}
+		if !transientSecretOwnedBy(secret, sealed) {
+			// Another job's transient Secret, named by this job's spec (a
+			// keySecretRef pointing at it, say). Its own job cleans it up.
+			log.Info("Skipping deletion of another job's transient secret", "secret", ref.name, "type", ref.secretType)
+			continue
+		}
+		if err := r.deleteSecret(ctx, secret, ref.secretType, log); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
 	return firstErr
 }
 
-func (r *Reconciler) isTransientSecret(ctx context.Context, namespace, name string) bool {
+// transientSecretOwnedBy reports whether a transient Secret belongs to the job,
+// so the job's cleanup may delete it. An owner reference is authoritative: only
+// the job whose UID it names owns the Secret. A Secret without one (the API
+// could not set it) belongs to the job its label names; no other job of that
+// name can exist while this one does.
+func transientSecretOwnedBy(secret *corev1.Secret, sealed *automotivev1alpha1.ImageReseal) bool {
+	if len(secret.OwnerReferences) == 0 {
+		return secret.Labels[labels.ImageReseal] == sealed.Name
+	}
+	for _, ref := range secret.OwnerReferences {
+		if ref.UID == sealed.UID {
+			return true
+		}
+	}
+	return false
+}
+
+// transientSecret returns the named Secret if the API server created it for a
+// sealed operation. It returns nil, nil for an absent or user-provided Secret.
+func (r *Reconciler) transientSecret(ctx context.Context, namespace, name string) (*corev1.Secret, error) {
 	secret := &corev1.Secret{}
 	if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, secret); err != nil {
-		return false
+		if k8serrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
-	return secret.Labels[transientLabel] == "true"
+	if secret.Labels[labels.Transient] != labels.ValueTrue {
+		return nil, nil
+	}
+	return secret, nil
 }
 
 func (r *Reconciler) resolveBuildConfig(ctx context.Context) (*tasks.BuildConfig, error) {
@@ -925,25 +1069,24 @@ func (r *Reconciler) resolveBuildConfig(ctx context.Context) (*tasks.BuildConfig
 	return bc, nil
 }
 
-// deleteSecret attempts to delete a secret. Returns nil on success or if
-// the secret is already gone (NotFound). Returns the error on transient
-// failure so the caller can schedule a retry.
-func (r *Reconciler) deleteSecret(ctx context.Context, namespace, secretName, secretType string, log logr.Logger) error {
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: namespace,
-		},
-	}
-	err := r.Delete(ctx, secret)
+// deleteSecret deletes the given Secret, pinned to the UID it was read with so
+// a Secret recreated under the same name by a new request is left alone.
+func (r *Reconciler) deleteSecret(ctx context.Context, secret *corev1.Secret, secretType string, log logr.Logger) error {
+	err := r.Delete(ctx, secret, client.Preconditions{UID: &secret.UID})
 	if err == nil {
-		log.Info("Deleted "+secretType+" secret", "secret", secretName)
+		log.Info("Deleted "+secretType+" secret", "secret", secret.Name)
 		return nil
 	}
 	if k8serrors.IsNotFound(err) {
 		return nil
 	}
-	log.Error(err, "Failed to delete "+secretType+" secret (will retry)", "secret", secretName)
+	if k8serrors.IsConflict(err) {
+		// The name was reused by a newer request between the read and the
+		// delete; the replacement is not this job's to remove.
+		log.V(1).Info(secretType+" secret was replaced before the delete; leaving it", "secret", secret.Name)
+		return nil
+	}
+	log.Error(err, "Failed to delete "+secretType+" secret (will retry)", "secret", secret.Name)
 	return err
 }
 
@@ -995,9 +1138,13 @@ func (r *Reconciler) readRegistryAuth(ctx context.Context, namespace, secretName
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	if err := ctrl.NewControllerManagedBy(mgr).
 		For(&automotivev1alpha1.ImageReseal{}).
 		Owns(&tektonv1.TaskRun{}).
 		Owns(&tektonv1.PipelineRun{}).
-		Complete(r)
+		Complete(r); err != nil {
+		return err
+	}
+	// Also run as a manager Runnable to sweep orphaned transient Secrets.
+	return mgr.Add(r)
 }
