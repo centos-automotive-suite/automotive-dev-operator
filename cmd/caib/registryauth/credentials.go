@@ -97,7 +97,7 @@ func resolveRegistryCredentials(
 	if registryURL == "" {
 		if username != "" || password != "" {
 			fmt.Fprintln(os.Stderr, "Warning: REGISTRY_USERNAME/REGISTRY_PASSWORD set but no registry URL could be determined.")
-			fmt.Fprintln(os.Stderr, "Use --registry-auth-file for authenticated pulls, or set REGISTRY_URL for a single registry.")
+			fmt.Fprintln(os.Stderr, "Name the registry in the image reference, set REGISTRY_URL when there is no image reference, or use --registry-auth-file.")
 		}
 		return nil, nil
 	}

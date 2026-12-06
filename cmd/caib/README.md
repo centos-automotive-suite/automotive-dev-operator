@@ -783,7 +783,7 @@ For registry authentication (`--push`, `--push-disk`, sealed operations):
    - `~/.config/containers/auth.json`
    - `$DOCKER_CONFIG/config.json`, or `~/.docker/config.json` when `DOCKER_CONFIG` is unset (where `docker login` writes)
 
-caib uses the first file with credentials for the registry and sends only its `auths` entries. The build cannot use credentials kept by a credential helper (`credsStore` or `credHelpers`, which Docker Desktop and `gcloud auth configure-docker` set up); log in with `podman login`, which writes them into its auth file, or set `REGISTRY_USERNAME`/`REGISTRY_PASSWORD`.
+caib uses the first file with credentials for the registry and sends only its `auths` entries. When it finds none for a push by `caib image build`, `disk` or `build-dev`, it stops before submitting and lists where it looked. Builds that use the internal registry are exempt, as on the server: that includes a hybrid `--push`, and an `--output` without a disk push destination, which turns `--internal-registry` on. The build cannot use credentials kept by a credential helper (`credsStore` or `credHelpers`, which Docker Desktop and `gcloud auth configure-docker` set up); log in with `podman login`, which writes them into its auth file, or set `REGISTRY_USERNAME`/`REGISTRY_PASSWORD`.
 
 For the OpenShift internal registry (`--internal-registry`):
 
