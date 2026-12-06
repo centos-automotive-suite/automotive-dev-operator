@@ -249,6 +249,13 @@ const (
 	OCIRepoMountPath = "/extra-repos/oci-repo"
 	// PipelineTaskBuildImage is the pipeline task name for the build step.
 	PipelineTaskBuildImage = "build-image"
+
+	// VolumeNameBuildCache is the build step's cache volume. The Task only
+	// mounts it: the PipelineRun gives the volume to the build task alone,
+	// backed by the workspace's build-cache PVC or an emptyDir.
+	VolumeNameBuildCache = "build-cache"
+	// BuildCacheMountPath is where the build step sees its cache volume.
+	BuildCacheMountPath = "/var/cache/ado"
 )
 
 // DefaultTrustedCABundleConfigMap is the default ConfigMap name for trusted CA bundles.
@@ -811,7 +818,7 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 				{
 					Name:        "use-persistent-cache",
 					Type:        tektonv1.ParamTypeString,
-					Description: "Use persistent build cache on the shared workspace PVC (true/false)",
+					Description: "Keep osbuild's store on the build-cache volume, which the workspace's PVC backs (true/false)",
 					Default: &tektonv1.ParamValue{
 						Type:      tektonv1.ParamTypeString,
 						StringVal: "false",
@@ -988,6 +995,7 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 						taskParamEnvVar("REBUILD_BUILDER", "rebuild-builder"),
 						taskParamEnvVar("BUILDER_CACHE_POLICY", "builder-cache-policy"),
 						taskParamEnvVar("USE_PERSISTENT_CACHE", "use-persistent-cache"),
+						{Name: "CACHE_PATH", Value: BuildCacheMountPath},
 						taskParamEnvVar("REPRODUCIBLE", "reproducible"),
 						taskParamEnvVar("SECURE_BUILD", "secure-build"),
 						taskParamEnvVar("RESTORE_SOURCES_REF", "restore-sources-ref"),
@@ -1035,6 +1043,10 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 						{
 							Name:      "sysfs",
 							MountPath: "/sys",
+						},
+						{
+							Name:      VolumeNameBuildCache,
+							MountPath: BuildCacheMountPath,
 						},
 					},
 				},
@@ -1540,7 +1552,7 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 				{
 					Name:        "use-persistent-cache",
 					Type:        tektonv1.ParamTypeString,
-					Description: "Use persistent build cache on the shared workspace PVC (true/false)",
+					Description: "Keep osbuild's store on the build-cache volume, which the workspace's PVC backs (true/false)",
 					Default: &tektonv1.ParamValue{
 						Type:      tektonv1.ParamTypeString,
 						StringVal: "false",

@@ -43,15 +43,8 @@ func TestPipelinePlanWorkspaceAndRun(t *testing.T) {
 	if buildConfigFromOperatorConfig(nil) != nil {
 		t.Fatal("missing OperatorConfig must not produce build configuration")
 	}
+	// The cache PVC goes to the build task alone, never as the shared workspace.
 	shared, err := sharedWorkspace(build, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if shared.PersistentVolumeClaim == nil || shared.PersistentVolumeClaim.ClaimName != "cache" {
-		t.Fatalf("cache PVC was not selected: %+v", shared)
-	}
-	build.Spec.BuildCachePVC = ""
-	shared, err = sharedWorkspace(build, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +59,7 @@ func TestPipelinePlanWorkspaceAndRun(t *testing.T) {
 		t.Fatalf("unexpected workspace bindings: %+v", workspaces)
 	}
 	params := []tektonv1.Param{{Name: "arch", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: "amd64"}}}
-	run := pipelineRunObject(build, config, buildConfig, params, workspaces)
+	run := pipelineRunObject(build, config, buildConfig, params, workspaces, config.Spec.OSBuilds.NodeSelector)
 	if run.GenerateName != "demo-build-" || run.Namespace != "builds" ||
 		run.Spec.PipelineRef.Name != "automotive-build-pipeline" ||
 		*run.Spec.TaskRunTemplate.PodTemplate.RuntimeClassName != "kata" ||
@@ -298,17 +291,13 @@ func TestSharedWorkspaceSelectionAndPVCSize(t *testing.T) {
 		t.Fatalf("default PVC size = %s", got)
 	}
 	build.Spec.BuildCachePVC = "cache"
-	shared, err = sharedWorkspace(build, config)
-	if err != nil || shared.PersistentVolumeClaim.ClaimName != "cache" {
-		t.Fatalf("cache PVC = %+v, %v", shared, err)
-	}
-	build.Spec.BuildCachePVC = ""
 	build.Spec.AIB.InputFilesServer = true
 	build.Status.PVCName = "uploads"
 	shared, err = sharedWorkspace(build, config)
 	if err != nil || shared.PersistentVolumeClaim.ClaimName != "uploads" {
 		t.Fatalf("uploads PVC = %+v, %v", shared, err)
 	}
+	build.Spec.BuildCachePVC = ""
 	build.Spec.AIB.InputFilesServer = false
 	build.Spec.AIB.GitSource = &automotivev1alpha1.GitSource{URL: "https://example.com/repo.git"}
 	shared, err = sharedWorkspace(build, config)

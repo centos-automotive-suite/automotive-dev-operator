@@ -264,7 +264,7 @@ func TestPVCScratchVolumes_BuildStepRewritten(t *testing.T) {
 
 // Tests for GetUsePVCScratchVolumes are in the api package
 // but we verify the BuildConfig bool integration here
-func TestPVCScratchSubPaths_PresentInBuildImageCleanupSkipList(t *testing.T) {
+func TestPVCScratchSubPaths_SkippedWhenCopyingUploads(t *testing.T) {
 	task := GenerateBuildAutomotiveImageTask("test-ns", &BuildConfig{
 		UsePVCScratchVolumes: true,
 	}, "")
@@ -279,9 +279,6 @@ func TestPVCScratchSubPaths_PresentInBuildImageCleanupSkipList(t *testing.T) {
 	}
 
 	for sp := range subPaths {
-		if !strings.Contains(BuildImageScript, sp) {
-			t.Fatalf("scratch subPath %q used in task volume mounts but not referenced in BuildImageScript; the persistent-cache cleanup will destroy it", sp)
-		}
 		if !strings.Contains(FindManifestScript, sp) {
 			t.Fatalf("scratch subPath %q used in task volume mounts but not referenced in FindManifestScript; it will be unnecessarily copied", sp)
 		}

@@ -231,6 +231,9 @@ func (r *ImageBuildReconciler) startGitSourceDiscovery(ctx context.Context, ib *
 	}
 	podTemplate, err := r.gitSourcePodTemplate(ctx, ib, config)
 	if err != nil {
+		if failed, statusErr := r.failOnTerminalConfig(ctx, ib, err); failed {
+			return ctrl.Result{}, statusErr
+		}
 		return ctrl.Result{}, err
 	}
 	timeout := 10 * time.Minute
@@ -295,13 +298,16 @@ func (r *ImageBuildReconciler) startGitSource(ctx context.Context, ib *api.Image
 	if configErr != nil {
 		return ctrl.Result{}, r.updateStatus(ctx, ib, phaseFailed, "Git source preparation failed: "+configErr.Error())
 	}
+	podTemplate, err := r.gitSourcePodTemplate(ctx, ib, config)
+	if err != nil {
+		if failed, statusErr := r.failOnTerminalConfig(ctx, ib, err); failed {
+			return ctrl.Result{}, statusErr
+		}
+		return ctrl.Result{}, err
+	}
 	pvc, pvcErr := r.getOrCreateWorkspacePVC(ctx, ib)
 	if pvcErr != nil {
 		return ctrl.Result{}, pvcErr
-	}
-	podTemplate, err := r.gitSourcePodTemplate(ctx, ib, config)
-	if err != nil {
-		return ctrl.Result{}, err
 	}
 	sourceTimeout := 10 * time.Minute
 	if config != nil && config.BuildTimeoutMinutes > 0 {
@@ -349,8 +355,14 @@ func (r *ImageBuildReconciler) gitSourcePodTemplate(ctx context.Context, ib *api
 	if err := r.Get(ctx, types.NamespacedName{Name: "config", Namespace: controllerutils.OperatorNamespace()}, op); err != nil && !errors.IsNotFound(err) {
 		return nil, fmt.Errorf("load source scheduling configuration: %w", err)
 	}
+	// The checkout is the first pod to mount the build's PVC, which binds where
+	// it runs, so Git pods run where the build can also mount the cache.
+	nodeSelector, err := r.buildNodeSelector(ctx, ib, op, "")
+	if err != nil {
+		return nil, err
+	}
+	template.NodeSelector = nodeSelector
 	if op.Spec.OSBuilds != nil {
-		template.NodeSelector = op.Spec.OSBuilds.NodeSelector
 		template.Tolerations = op.Spec.OSBuilds.Tolerations
 	}
 	if config != nil && config.RuntimeClassName != "" {
