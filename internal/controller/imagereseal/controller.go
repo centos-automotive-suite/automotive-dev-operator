@@ -19,10 +19,16 @@ package imagereseal
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,6 +62,23 @@ const (
 	phaseRunning   = "Running"
 	phaseCompleted = "Completed"
 	phaseFailed    = "Failed"
+)
+
+// imageArchInspectTimeout bounds the registry call used to auto-detect an
+// image's architecture. The reseal controller runs a single worker, so a
+// registry that never answers would otherwise block every other reseal job.
+const imageArchInspectTimeout = 30 * time.Second
+
+// Registry credential keys written by the build API, plus the generic keys
+// commonly found in operator-managed registry secrets.
+const (
+	registryUsernameKey = "REGISTRY_USERNAME"
+	registryPasswordKey = "REGISTRY_PASSWORD"
+	registryURLKey      = "REGISTRY_URL"
+	registryTokenKey    = "REGISTRY_TOKEN"
+	registryAuthFileKey = "REGISTRY_AUTH_FILE_CONTENT"
+	// dockerHubRegistry is the canonical host for Docker Hub references.
+	dockerHubRegistry = "docker.io"
 )
 
 // isTerminalPhase reports whether phase is a terminal (finished) phase, after
@@ -220,7 +243,7 @@ func (r *Reconciler) handlePending(ctx context.Context, sealed *automotivev1alph
 	// re-inspect the image; a failed run create below still repeats it, since
 	// the detected value is not persisted and the run params need it.
 	if sealed.Spec.Architecture == "" && sealed.Spec.InputRef != "" {
-		arch, err := r.detectImageArch(ctx, sealed.Spec.InputRef, sealed.Namespace, sealed.Spec.SecretRef)
+		arch, err := r.detectImageArch(ctx, operatorConfig, sealed.Spec.InputRef, sealed.Namespace, sealed.Spec.SecretRef)
 		if err != nil {
 			logger.Info("Could not auto-detect architecture from source image, will rely on node detection", "error", err)
 		} else if arch != "" {
@@ -1241,16 +1264,45 @@ func (r *Reconciler) deleteSecret(ctx context.Context, secret *corev1.Secret, se
 }
 
 // detectImageArch inspects a container image and returns its architecture (e.g. "amd64", "arm64").
-// Uses registry credentials from SecretRef when available.
-func (r *Reconciler) detectImageArch(ctx context.Context, imageRef, namespace, secretRef string) (string, error) {
-	sysCtx := &containertypes.SystemContext{
-		DockerInsecureSkipTLSVerify: containertypes.OptionalBoolTrue,
-	}
+//
+// TLS verification is skipped only when OperatorConfig enables insecureRegistry,
+// the configured trusted CA bundle is added to the trust store, and credentials
+// are taken from SecretRef when available. The inspection is bounded by
+// imageArchInspectTimeout so a hanging registry cannot block the controller's
+// single worker.
+func (r *Reconciler) detectImageArch(
+	ctx context.Context,
+	operatorConfig *automotivev1alpha1.OperatorConfig,
+	imageRef, namespace, secretRef string,
+) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, imageArchInspectTimeout)
+	defer cancel()
 
+	insecure := operatorConfig != nil && operatorConfig.Spec.OSBuilds != nil && operatorConfig.Spec.OSBuilds.InsecureRegistry
+
+	// Mirror the CA trust the reseal tasks mount, so a registry trusted by a
+	// build is also reachable from detection.
+	certDir, cleanupCA, err := r.trustedCABundleDir(ctx, namespace, operatorConfig)
+	if err != nil {
+		log.FromContext(ctx).Info(
+			"Could not load trusted CA bundle for architecture detection, using the system trust store",
+			"error", err,
+		)
+		certDir = ""
+	}
+	defer cleanupCA()
+
+	var auth *containertypes.DockerAuthConfig
 	if secretRef != "" {
-		auth, err := r.readRegistryAuth(ctx, namespace, secretRef)
-		if err == nil && auth != nil {
-			sysCtx.DockerAuthConfig = auth
+		auth, err = r.readRegistryAuth(ctx, namespace, secretRef, imageRef)
+		if err != nil {
+			// Detection can still work for public images; log and try anonymously.
+			log.FromContext(ctx).Info(
+				"Could not read registry credentials for architecture detection, trying anonymous access",
+				"secret", secretRef,
+				"error", err,
+			)
+			auth = nil
 		}
 	}
 
@@ -1259,7 +1311,7 @@ func (r *Reconciler) detectImageArch(ctx context.Context, imageRef, namespace, s
 		return "", fmt.Errorf("parse image ref %q: %w", imageRef, err)
 	}
 
-	img, err := ref.NewImage(ctx, sysCtx)
+	img, err := ref.NewImage(ctx, newDetectionSystemContext(insecure, auth, certDir))
 	if err != nil {
 		return "", fmt.Errorf("open image %q: %w", imageRef, err)
 	}
@@ -1272,18 +1324,323 @@ func (r *Reconciler) detectImageArch(ctx context.Context, imageRef, namespace, s
 	return info.Architecture, nil
 }
 
-// readRegistryAuth reads registry credentials (REGISTRY_USERNAME / REGISTRY_PASSWORD) from a secret.
-func (r *Reconciler) readRegistryAuth(ctx context.Context, namespace, secretName string) (*containertypes.DockerAuthConfig, error) {
+// newDetectionSystemContext builds the containers/image context for architecture
+// detection. TLS verification is skipped only when the cluster opted in, and
+// certDir, when set, adds the configured CA to the trust store.
+func newDetectionSystemContext(insecure bool, auth *containertypes.DockerAuthConfig, certDir string) *containertypes.SystemContext {
+	sysCtx := &containertypes.SystemContext{
+		// Set explicitly so an insecure entry in registries.conf cannot
+		// override the cluster's choice: only insecureRegistry may skip TLS.
+		DockerInsecureSkipTLSVerify: containertypes.OptionalBoolFalse,
+	}
+	if insecure {
+		sysCtx.DockerInsecureSkipTLSVerify = containertypes.OptionalBoolTrue
+	}
+	if auth != nil {
+		sysCtx.DockerAuthConfig = auth
+	}
+	if certDir != "" {
+		sysCtx.DockerCertPath = certDir
+	}
+	return sysCtx
+}
+
+// serviceCABundlePath is where OpenShift mounts the service CA into pods. The
+// internal image registry's serving certificate is signed by it. It is a
+// variable so tests can substitute a file.
+var serviceCABundlePath = "/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"
+
+// trustedCABundleDir materializes the CAs used for detection — the trusted CA
+// bundle configured in OperatorConfig and the service CA the internal registry
+// is signed by — into a temporary directory containers/image can use. It falls
+// back to the default (optional) config map the tasks mount. The returned
+// cleanup must always be called.
+func (r *Reconciler) trustedCABundleDir(
+	ctx context.Context,
+	namespace string,
+	operatorConfig *automotivev1alpha1.OperatorConfig,
+) (string, func(), error) {
+	noop := func() {}
+
+	kind := "ConfigMap"
+	name := tasks.DefaultTrustedCABundleConfigMap
+	optional := true
+	if operatorConfig != nil && operatorConfig.Spec.OSBuilds != nil && operatorConfig.Spec.OSBuilds.Certificates != nil {
+		if ref := operatorConfig.Spec.OSBuilds.Certificates.TrustedCABundle; ref != nil {
+			kind = ref.Kind
+			name = ref.Name
+			optional = false
+		}
+	}
+
+	var bundle []byte
+	if name != "" {
+		configured, err := r.readCABundle(ctx, namespace, kind, name, optional)
+		if err != nil {
+			return "", noop, err
+		}
+		bundle = append(bundle, configured...)
+	}
+	bundle = append(bundle, serviceCABundle()...)
+	if len(bundle) == 0 {
+		return "", noop, nil
+	}
+
+	dir, err := os.MkdirTemp("", "imagereseal-ca-")
+	if err != nil {
+		return "", noop, fmt.Errorf("create CA directory: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ca.crt"), bundle, 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", noop, fmt.Errorf("write CA bundle: %w", err)
+	}
+	return dir, func() { _ = os.RemoveAll(dir) }, nil
+}
+
+// serviceCABundle returns the mounted service CA, or nil when it is absent (for
+// example outside OpenShift).
+func serviceCABundle() []byte {
+	bundle, err := os.ReadFile(serviceCABundlePath)
+	if err != nil {
+		return nil
+	}
+	return bundle
+}
+
+func (r *Reconciler) readCABundle(ctx context.Context, namespace, kind, name string, optional bool) ([]byte, error) {
+	key := client.ObjectKey{Name: name, Namespace: namespace}
+
+	var data map[string][]byte
+	if strings.EqualFold(kind, "Secret") {
+		secret := &corev1.Secret{}
+		if err := r.Get(ctx, key, secret); err != nil {
+			if optional && k8serrors.IsNotFound(err) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("read trusted CA secret %q: %w", name, err)
+		}
+		data = secret.Data
+	} else {
+		configMap := &corev1.ConfigMap{}
+		if err := r.Get(ctx, key, configMap); err != nil {
+			if optional && k8serrors.IsNotFound(err) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("read trusted CA configmap %q: %w", name, err)
+		}
+		data = make(map[string][]byte, len(configMap.Data)+len(configMap.BinaryData))
+		for k, v := range configMap.Data {
+			data[k] = []byte(v)
+		}
+		maps.Copy(data, configMap.BinaryData)
+	}
+
+	var bundle []byte
+	for _, value := range data {
+		bundle = append(bundle, value...)
+		bundle = append(bundle, '\n')
+	}
+	return bundle, nil
+}
+
+// readRegistryAuth reads registry credentials from a secret. It supports the
+// same shapes as the task scripts: REGISTRY_AUTH_FILE_CONTENT, then
+// .dockerconfigjson, then REGISTRY_USERNAME/REGISTRY_PASSWORD or
+// REGISTRY_TOKEN. Docker config entries are selected by the registry they name.
+func (r *Reconciler) readRegistryAuth(ctx context.Context, namespace, secretName, imageRef string) (*containertypes.DockerAuthConfig, error) {
 	secret := &corev1.Secret{}
 	if err := r.Get(ctx, client.ObjectKey{Name: secretName, Namespace: namespace}, secret); err != nil {
 		return nil, err
 	}
-	username := string(secret.Data["REGISTRY_USERNAME"])
-	password := string(secret.Data["REGISTRY_PASSWORD"])
-	if username != "" && password != "" {
-		return &containertypes.DockerAuthConfig{Username: username, Password: password}, nil
+
+	// Auth-file content takes precedence over plain credentials, matching
+	// read_registry_creds/setup_registry_auth in the task scripts.
+	dockerConfig := secret.Data[registryAuthFileKey]
+	if len(dockerConfig) == 0 {
+		dockerConfig = secret.Data[corev1.DockerConfigJsonKey]
 	}
-	return nil, nil
+	if len(dockerConfig) > 0 {
+		auth, err := authFromDockerConfig(dockerConfig, imageRef)
+		if err != nil {
+			return nil, err
+		}
+		if auth != nil {
+			return auth, nil
+		}
+	}
+
+	auth := authFromSecretData(secret.Data)
+	if auth == nil {
+		return nil, nil
+	}
+	// A secret's registry is what scopes its credentials. Without a binding
+	// there is no way to know the credentials belong to InputRef's registry,
+	// so refuse rather than present them to an arbitrary host.
+	secretRegistry := strings.TrimSpace(string(secret.Data[registryURLKey]))
+	if secretRegistry == "" {
+		return nil, fmt.Errorf("registry secret %q has no %s, cannot scope its credentials to %q", secretName, registryURLKey, imageRef)
+	}
+	if _, ok := registryAuthMatch(secretRegistry, imageRef); !ok {
+		return nil, fmt.Errorf("registry secret %q is configured for %q, refusing to use it for %q", secretName, secretRegistry, imageRef)
+	}
+	return auth, nil
+}
+
+// authFromSecretData extracts the plain credential shapes the task scripts
+// support: REGISTRY_USERNAME/REGISTRY_PASSWORD and REGISTRY_TOKEN.
+func authFromSecretData(data map[string][]byte) *containertypes.DockerAuthConfig {
+	if username, password := data[registryUsernameKey], data[registryPasswordKey]; len(username) > 0 && len(password) > 0 {
+		return &containertypes.DockerAuthConfig{Username: string(username), Password: string(password)}
+	}
+	if token := data[registryTokenKey]; len(token) > 0 {
+		// Match the task scripts, which use REGISTRY_TOKEN as a password with
+		// the literal username "token".
+		return &containertypes.DockerAuthConfig{Username: "token", Password: string(token)}
+	}
+	return nil
+}
+
+// dockerConfigEntry is one auths entry in a Docker config file.
+type dockerConfigEntry struct {
+	Username      string `json:"username"`
+	Password      string `json:"password"`
+	Auth          string `json:"auth"`
+	IdentityToken string `json:"identitytoken"`
+}
+
+// authFromDockerConfig parses a Docker config file and returns the credentials
+// for the registry hosting imageRef. Entries for other registries are ignored so
+// credentials are never sent to a host they were not configured for, and the
+// most specific entry with usable credentials wins.
+func authFromDockerConfig(data []byte, imageRef string) (*containertypes.DockerAuthConfig, error) {
+	var config struct {
+		Auths map[string]dockerConfigEntry `json:"auths"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return nil, fmt.Errorf("parse docker config: %w", err)
+	}
+
+	// Visit keys in a stable order so equal-specificity entries resolve to the
+	// same account on every reconcile, and skip entries without credentials.
+	bestSpecificity := -1
+	var best *containertypes.DockerAuthConfig
+	var entryErr error
+	for _, key := range slices.Sorted(maps.Keys(config.Auths)) {
+		specificity, ok := registryAuthMatch(key, imageRef)
+		if !ok || specificity < bestSpecificity {
+			continue
+		}
+		auth, err := authFromDockerConfigEntry(config.Auths[key])
+		if err != nil {
+			if entryErr == nil {
+				entryErr = err
+			}
+			continue
+		}
+		if auth == nil {
+			continue
+		}
+		if specificity > bestSpecificity || best == nil {
+			bestSpecificity, best = specificity, auth
+		}
+	}
+	if best != nil {
+		return best, nil
+	}
+	return nil, entryErr
+}
+
+// registryAuthMatch reports whether authKey applies to imageRef and how specific
+// the match is. A host-only key matches any repository on that host; a key with
+// a repository path matches that path and its subpaths, and a longer path wins.
+func registryAuthMatch(authKey, imageRef string) (int, bool) {
+	keyHost, keyRepo := splitRegistryKey(authKey)
+	refHost, refRepo := splitImageRef(imageRef)
+	if keyHost == "" || keyHost != refHost {
+		return 0, false
+	}
+	if keyRepo == "" {
+		return 0, true
+	}
+	if refRepo == keyRepo || strings.HasPrefix(refRepo, keyRepo+"/") {
+		return len(keyRepo), true
+	}
+	return 0, false
+}
+
+// splitRegistryKey returns the canonical host and optional repository path of an
+// auth-file key or registry URL. A key written as a URL names the registry
+// endpoint (often with a /v1/ suffix), not a repository, so only its host is
+// kept.
+func splitRegistryKey(raw string) (host, repo string) {
+	if strings.Contains(raw, "://") {
+		host, _, _ = strings.Cut(stripRegistryScheme(raw), "/")
+		return canonicalRegistryHost(host), ""
+	}
+
+	host, repo, _ = strings.Cut(stripRegistryScheme(raw), "/")
+	return canonicalRegistryHost(host), trimImageTag(repo)
+}
+
+// canonicalRegistryHost normalizes a registry host, folding Docker Hub aliases
+// into the canonical name.
+func canonicalRegistryHost(raw string) string {
+	host := strings.ToLower(strings.TrimSpace(raw))
+	switch host {
+	case "index.docker.io", "registry-1.docker.io":
+		return dockerHubRegistry
+	}
+	return host
+}
+
+// splitImageRef returns the canonical host and repository path of an image
+// reference. A first component without a dot or port is a Docker Hub namespace.
+func splitImageRef(raw string) (host, repo string) {
+	value := stripRegistryScheme(raw)
+	first, rest, hasSlash := strings.Cut(value, "/")
+	if !hasSlash || (!strings.ContainsAny(first, ".:") && first != "localhost") {
+		return dockerHubRegistry, trimImageTag(value)
+	}
+	return canonicalRegistryHost(first), trimImageTag(rest)
+}
+
+func stripRegistryScheme(raw string) string {
+	value := strings.TrimSpace(raw)
+	if i := strings.Index(value, "://"); i >= 0 {
+		value = value[i+len("://"):]
+	}
+	return strings.TrimPrefix(value, "//")
+}
+
+func trimImageTag(repo string) string {
+	if at := strings.IndexByte(repo, '@'); at >= 0 {
+		repo = repo[:at]
+	}
+	if colon := strings.LastIndexByte(repo, ':'); colon > strings.LastIndexByte(repo, '/') {
+		repo = repo[:colon]
+	}
+	return strings.Trim(repo, "/")
+}
+
+func authFromDockerConfigEntry(entry dockerConfigEntry) (*containertypes.DockerAuthConfig, error) {
+	if entry.Username != "" && entry.Password != "" {
+		return &containertypes.DockerAuthConfig{Username: entry.Username, Password: entry.Password}, nil
+	}
+	if entry.IdentityToken != "" {
+		return &containertypes.DockerAuthConfig{IdentityToken: entry.IdentityToken}, nil
+	}
+	if entry.Auth == "" {
+		return nil, nil
+	}
+	decoded, err := base64.StdEncoding.DecodeString(entry.Auth)
+	if err != nil {
+		return nil, fmt.Errorf("decode docker config auth: %w", err)
+	}
+	username, password, ok := strings.Cut(string(decoded), ":")
+	if !ok {
+		return nil, fmt.Errorf("docker config auth is not username:password")
+	}
+	return &containertypes.DockerAuthConfig{Username: username, Password: password}, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
