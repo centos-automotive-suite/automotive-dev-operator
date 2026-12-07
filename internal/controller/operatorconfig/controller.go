@@ -13,7 +13,6 @@ import (
 	"github.com/go-logr/logr"
 	imagev1 "github.com/openshift/api/image/v1"
 	routev1 "github.com/openshift/api/route/v1"
-	securityv1 "github.com/openshift/api/security/v1"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -27,11 +26,14 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/tasks"
@@ -39,7 +41,8 @@ import (
 )
 
 const (
-	finalizerName           = "operatorconfig.automotive.sdv.cloud.redhat.com/finalizer"
+	// operatorConfigName is the name of the one OperatorConfig per namespace.
+	operatorConfigName      = "config"
 	buildAPIName            = "ado-build-api"
 	phaseFailed             = "Failed"
 	internalJWTSecretName   = "ado-build-api-internal-jwt"
@@ -214,47 +217,18 @@ func (r *OperatorConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	config := &automotivev1alpha1.OperatorConfig{}
 	if err := r.Get(ctx, req.NamespacedName, config); err != nil {
 		if errors.IsNotFound(err) {
-			log.Info("OperatorConfig not found, skipping reconciliation")
-			return ctrl.Result{}, nil
+			if req.Name != operatorConfigName {
+				return ctrl.Result{}, nil
+			}
+			// No finalizer holds the OperatorConfig, so clean up once it is gone.
+			return ctrl.Result{}, r.cleanup(ctx, req.Namespace)
 		}
 		log.Error(err, "Failed to get OperatorConfig")
 		return ctrl.Result{}, err
 	}
 
-	// Add finalizer
-	if !controllerutil.ContainsFinalizer(config, finalizerName) {
-		log.Info("Adding finalizer")
-		controllerutil.AddFinalizer(config, finalizerName)
-		if err := r.Update(ctx, config); err != nil {
-			log.Error(err, "Failed to add finalizer")
-			return ctrl.Result{}, err
-		}
-		// GenerationChangedPredicate drops this Update; continue here.
-	}
-
-	// Handle deletion
 	if !config.DeletionTimestamp.IsZero() {
-		log.Info("Handling deletion")
-		if err := r.cleanupOSBuilds(ctx, config); err != nil {
-			log.Error(err, "Failed to cleanup OSBuilds")
-			return ctrl.Result{}, err
-		}
-		if err := r.cleanupServiceMonitor(ctx, config); err != nil {
-			log.Error(err, "Failed to cleanup ServiceMonitor")
-			return ctrl.Result{}, err
-		}
-		if err := r.cleanupWorkloadAccountsPolicy(ctx, config); err != nil {
-			log.Error(err, "Failed to cleanup workload accounts policy")
-			return ctrl.Result{}, err
-		}
-		log.Info("Removing finalizer")
-		controllerutil.RemoveFinalizer(config, finalizerName)
-		if err := r.Update(ctx, config); err != nil {
-			log.Error(err, "Failed to remove finalizer")
-			return ctrl.Result{}, err
-		}
-		log.Info("Deletion completed successfully")
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, nil // cleanup runs once the object is gone
 	}
 
 	r.setCondition(config, automotivev1alpha1.OperatorConfigConditionReconciling, metav1.ConditionTrue, "Reconciling", "Reconciliation in progress")
@@ -332,6 +306,27 @@ func (r *OperatorConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	log.Info("=== Reconciliation completed successfully ===")
 	return ctrl.Result{}, nil
+}
+
+// cleanup deletes what the OperatorConfig in namespace deployed, once it is gone.
+//
+// It is idempotent and may run several times after one deletion: deleting the
+// owned objects re-queues the owner.
+func (r *OperatorConfigReconciler) cleanup(ctx context.Context, namespace string) error {
+	r.Log.Info("OperatorConfig deleted, cleaning up", "namespace", namespace)
+
+	// The cleanup functions only read the namespace.
+	config := &automotivev1alpha1.OperatorConfig{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}}
+	if err := r.cleanupOSBuilds(ctx, config); err != nil {
+		return fmt.Errorf("failed to cleanup OSBuilds: %w", err)
+	}
+	if err := r.cleanupServiceMonitor(ctx, config); err != nil {
+		return fmt.Errorf("failed to cleanup ServiceMonitor: %w", err)
+	}
+	if err := r.cleanupWorkloadAccountsPolicy(ctx, config); err != nil {
+		return fmt.Errorf("failed to cleanup workload accounts policy: %w", err)
+	}
+	return nil
 }
 
 func (r *OperatorConfigReconciler) deployBuildAPI(ctx context.Context, owner *automotivev1alpha1.OperatorConfig) error {
@@ -538,8 +533,8 @@ func (r *OperatorConfigReconciler) createOrUpdate(
 		return nil
 	}
 
-	// Kubernetes makes roleRef immutable, so upgrades must replace the metrics binding.
-	if binding, ok := obj.(*rbacv1.ClusterRoleBinding); ok && binding.Name == metricsReaderBindingName {
+	// Kubernetes makes roleRef immutable, so a changed roleRef means replacing the binding.
+	if binding, ok := obj.(*rbacv1.ClusterRoleBinding); ok {
 		current := existing.(*rbacv1.ClusterRoleBinding)
 		if current.RoleRef != binding.RoleRef {
 			if err := r.Delete(ctx, current, client.Preconditions{
@@ -718,7 +713,8 @@ func (r *OperatorConfigReconciler) cleanupOSBuilds(ctx context.Context, config *
 	}
 	r.Log.Info("Target defaults ConfigMap deleted")
 
-	// Delete Tekton tasks
+	// Delete Tekton tasks. Without Tekton, the cluster serves no Task or
+	// Pipeline kind, so there is nothing to delete.
 	taskNames := []string{
 		"build-automotive-image", "push-artifact-registry", "push-artifact-s3", "prepare-builder", "flash-image",
 		tasks.GitSourceTaskName, tasks.GitSourceDiscoveryTaskName,
@@ -728,7 +724,7 @@ func (r *OperatorConfigReconciler) cleanupOSBuilds(ctx context.Context, config *
 		task := &tektonv1.Task{}
 		task.Name = taskName
 		task.Namespace = config.Namespace
-		if err := r.Delete(ctx, task); err != nil && !errors.IsNotFound(err) {
+		if err := r.Delete(ctx, task); err != nil && !errors.IsNotFound(err) && !isNoMatchError(err) {
 			return fmt.Errorf("failed to delete task %s: %w", taskName, err)
 		}
 		r.Log.Info("Task deleted", "name", taskName)
@@ -738,7 +734,7 @@ func (r *OperatorConfigReconciler) cleanupOSBuilds(ctx context.Context, config *
 	pipeline := &tektonv1.Pipeline{}
 	pipeline.Name = "automotive-build-pipeline"
 	pipeline.Namespace = config.Namespace
-	if err := r.Delete(ctx, pipeline); err != nil && !errors.IsNotFound(err) {
+	if err := r.Delete(ctx, pipeline); err != nil && !errors.IsNotFound(err) && !isNoMatchError(err) {
 		return fmt.Errorf("failed to delete pipeline: %w", err)
 	}
 	r.Log.Info("Pipeline deleted")
@@ -838,7 +834,10 @@ func (r *OperatorConfigReconciler) cleanupWorkloadAccountsPolicy(ctx context.Con
 
 // cleanupBuildIdentity deletes what deployBuildIdentity creates, including
 // the cluster-scoped policy objects that namespace deletion would not remove.
-// It keeps the builder cache ImageStream and the images cached in it.
+// It keeps the builder cache ImageStream and the images cached in it, and the
+// sccPrivilegedRoleName ClusterRole: installs in other namespaces bind to it.
+// The ClusterRole stays after the last install unless the README's manual
+// steps remove it; with no RoleBinding left, it grants nothing.
 func (r *OperatorConfigReconciler) cleanupBuildIdentity(ctx context.Context, config *automotivev1alpha1.OperatorConfig) error {
 	policyName := buildPodPatchPolicyName(config.Namespace)
 	for _, obj := range []client.Object{
@@ -847,7 +846,6 @@ func (r *OperatorConfigReconciler) cleanupBuildIdentity(ctx context.Context, con
 		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: automotivev1alpha1.RegistryPullServiceAccountName, Namespace: config.Namespace}},
 		&admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: policyName}},
 		&admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: policyName}},
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: sccPrivilegedRoleName}},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: pipelineSCCBindingName, Namespace: config.Namespace}},
 	} {
 		if err := r.Delete(ctx, obj); err != nil && !errors.IsNotFound(err) {
@@ -888,6 +886,10 @@ func (r *OperatorConfigReconciler) deployWorkspaceInfra(ctx context.Context, con
 	return nil
 }
 
+// cleanupWorkspaceInfra deletes the workspace objects in config's namespace.
+// It keeps the workspace SCC and its ClusterRole: installs in other namespaces
+// bind to them. They stay after the last install unless the README's manual
+// steps remove them; with no RoleBinding left, nothing can use them.
 func (r *OperatorConfigReconciler) cleanupWorkspaceInfra(ctx context.Context, config *automotivev1alpha1.OperatorConfig) error {
 	r.Log.Info("Cleaning up workspace infrastructure")
 
@@ -896,18 +898,6 @@ func (r *OperatorConfigReconciler) cleanupWorkspaceInfra(ctx context.Context, co
 	sa.Namespace = config.Namespace
 	if err := r.Delete(ctx, sa); err != nil && !errors.IsNotFound(err) {
 		return fmt.Errorf("failed to delete workspace service account: %w", err)
-	}
-
-	scc := &securityv1.SecurityContextConstraints{}
-	scc.Name = workspaceSCCName
-	if err := r.Delete(ctx, scc); err != nil && !errors.IsNotFound(err) && !isNoMatchError(err) {
-		return fmt.Errorf("failed to delete workspace SCC: %w", err)
-	}
-
-	clusterRole := &rbacv1.ClusterRole{}
-	clusterRole.Name = workspaceServiceAccountName + "-privileged"
-	if err := r.Delete(ctx, clusterRole); err != nil && !errors.IsNotFound(err) {
-		return fmt.Errorf("failed to delete workspace SCC cluster role: %w", err)
 	}
 
 	roleBinding := &rbacv1.RoleBinding{}
@@ -1018,7 +1008,7 @@ func (r *OperatorConfigReconciler) cleanupServiceMonitor(ctx context.Context, co
 	}
 
 	clusterBinding := &rbacv1.ClusterRoleBinding{}
-	clusterBinding.Name = metricsReaderBindingName
+	clusterBinding.Name = metricsReaderBindingName(config.Namespace)
 	if err := r.Delete(ctx, clusterBinding); err != nil && !errors.IsNotFound(err) {
 		return fmt.Errorf("failed to delete metrics reader cluster role binding: %w", err)
 	}
@@ -1060,5 +1050,17 @@ func (r *OperatorConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return err
 		}
 	}
+	b = b.WatchesRawSource(startupRequest(controllerutils.OperatorNamespace()))
 	return b.Complete(r)
+}
+
+// startupRequest requests one reconcile in namespace when the controller
+// starts. A reconcile that finds no OperatorConfig cleans up, but nothing else
+// requests one for an OperatorConfig deleted while the operator was down once
+// garbage collection has removed its owned objects.
+func startupRequest(namespace string) source.Source {
+	return source.Func(func(_ context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+		queue.Add(reconcile.Request{NamespacedName: client.ObjectKey{Namespace: namespace, Name: operatorConfigName}})
+		return nil
+	})
 }
