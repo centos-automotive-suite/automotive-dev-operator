@@ -324,7 +324,8 @@ const (
 
 // Finalizer for CatalogImage
 const (
-	// CatalogImageFinalizer is the finalizer for CatalogImage cleanup
+	// CatalogImageFinalizer is the finalizer earlier versions added. It cleaned
+	// nothing up, and the controller now only removes it.
 	CatalogImageFinalizer = "catalogimage.automotive.sdv.cloud.redhat.com/finalizer"
 )
 

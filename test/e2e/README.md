@@ -84,8 +84,8 @@ Tests are split into independently-runnable lanes, each deployed into its own na
 
 | Lane | Label | Namespace | What it covers |
 |------|-------|-----------|----------------|
-| `smoke` | `smoke` | `e2e-smoke` | CRDs, OperatorConfig, Build API endpoints, CR lifecycle, guard rails |
-| `operator` | `operator` | `e2e-operator` | Operator health, Tekton tasks/pipeline, Build API CRUD, ImageBuild lifecycle, error handling |
+| `smoke` | `smoke` | `e2e-smoke` | CRDs, OperatorConfig, Build API endpoints, CR lifecycle, guard rails, namespace cleanup |
+| `operator` | `operator` | `e2e-operator` | Operator health, Tekton tasks/pipeline, Build API CRUD, ImageBuild lifecycle, error handling, cluster objects shared between installs |
 | `features` | `features` | `e2e-features` | TTL expiry, image propagation in Tekton Tasks, Build API log streaming |
 | `auth` | `auth` | `e2e-auth` | OIDC authentication (OpenShift or Kind+Dex), including `caib login` reuse of a Jumpstarter token |
 | `bootc` | `bootc` | `e2e-bootc` | Bootc container build via caib CLI |
@@ -158,6 +158,8 @@ Run `make e2e-spec-index` (or `test/e2e/scripts/gen-spec-index.sh`) to print an 
 - `service_ca_test.go`: On Kind, stands in for OpenShift's service CA, which issues the serving certificates of the upload and workspace agents (Services annotated `service.beta.openshift.io/serving-cert-secret-name`) and fills the CA bundle ConfigMaps annotated `service.beta.openshift.io/inject-cabundle`
 - `operator_test.go`: Operator health checks (`Label("operator", "smoke")`)
 - `smoke_test.go`: CRD availability, OperatorConfig, Build API endpoints, CR lifecycle, negative/guard-rail tests (`Label("smoke")`)
+- `namespace_cleanup_test.go`: frees a namespace whose OperatorConfig and CatalogImage finalizers no controller will remove, and deletes the admission policies and metrics binding the operator created for it. It also checks that the running controllers reconcile the lane's OperatorConfig and a CatalogImage without adding a finalizer (`Label("smoke")`)
+- `multi_install_test.go`: the lane's install leaves alone another install's metrics binding and the ClusterRoles and SCC every install shares (`Label("operator")`). It stands in for the second install with a namespace holding that install's bindings, because `make deploy` gives the operator's ClusterRoleBindings fixed names and cannot deploy it twice. The shared-objects spec runs only on OpenShift
 - `buildapi_test.go`: Build API CRUD via caib CLI and ownership enforcement (`Label("operator")`)
 - `imagebuild_lifecycle_test.go`: Export/push phase and build cancellation (`Label("operator")`)
 - `operatorconfig_e2e_test.go`: OperatorConfig osBuilds toggle (`Label("operator")`)
@@ -209,6 +211,28 @@ If tests fail, check:
    kubectl get operatorconfig -n automotive-dev-operator-system -o yaml
    kubectl get imagebuilds -n automotive-dev-operator-system -o yaml
    ```
+
+## Stuck namespaces
+
+Earlier operator versions put a finalizer on `OperatorConfig` and `CatalogImage`. Only the controllers in that namespace removed it, and deleting a namespace removes its pods first, so an `e2e-test-*` namespace could stay `Terminating` forever. The operator no longer adds these finalizers, and removes them from existing objects.
+
+`CleanupNamespace` in `test/utils/utils.go` deletes the namespace without waiting, then strips finalizers every 5s until it is gone, so an interrupted `AfterSuite` still frees a namespace an earlier version left stuck.
+
+Once the namespace is gone, `CleanupNamespace` also deletes the cluster-scoped objects the operator created for it: `ado-build-pod-patch-<ns>`, `ado-workload-accounts-<ns>` (policies and bindings) and `ado-metrics-reader-<ns>`. Deleting the namespace removes the operator's pod before the operator can delete them. If an interrupted `AfterSuite` runs out of time first, the next run of the same lane deletes them before it deploys.
+
+To clear a stuck namespace by hand:
+
+```bash
+NS=e2e-test-all
+for obj in $(kubectl get operatorconfigs.automotive.sdv.cloud.redhat.com,catalogimages.automotive.sdv.cloud.redhat.com -n "$NS" -o name); do
+  kubectl patch "$obj" -n "$NS" --type=merge -p '{"metadata":{"finalizers":[]}}'
+done
+kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy \
+  "ado-build-pod-patch-$NS" "ado-workload-accounts-$NS" --ignore-not-found
+kubectl delete clusterrolebinding "ado-metrics-reader-$NS" --ignore-not-found
+```
+
+Stripping the finalizers skips the operator's cleanup, so the last two commands delete the cluster-scoped objects the operator created for that namespace.
 
 ## Writing New Tests
 

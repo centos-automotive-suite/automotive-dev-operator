@@ -98,6 +98,33 @@ For usage, build examples, Jumpstarter flashing, and the full command reference,
 ./hack/deploy-catalog.sh uninstall -y
 ```
 
+### Cluster-scoped objects
+
+Uninstalling the operator or deleting its namespace leaves some cluster-scoped objects behind. `deploy-catalog.sh uninstall` runs the first step below. After an OperatorHub uninstall, run it yourself.
+
+After every uninstall, delete the install's `OperatorConfig`, which OLM leaves in place, and the objects created for its namespace:
+
+```sh
+NS=automotive-dev-operator-system   # the install's namespace
+oc delete operatorconfigs.automotive.sdv.cloud.redhat.com --all -n "$NS" --ignore-not-found
+oc delete validatingadmissionpolicybinding,validatingadmissionpolicy \
+  "ado-build-pod-patch-$NS" "ado-workload-accounts-$NS" --ignore-not-found
+oc delete clusterrolebinding "ado-metrics-reader-$NS" --ignore-not-found
+```
+
+No uninstall deletes the objects all installs share. To delete them, wait until `oc get operatorconfigs.automotive.sdv.cloud.redhat.com -A` returns nothing and no install is being set up:
+
+```sh
+oc delete clusterrole ado-build-privileged ado-workspace-privileged --ignore-not-found
+oc delete scc ado-workspace-scc --ignore-not-found
+```
+
+Earlier versions also created a ClusterRoleBinding named `ado-metrics-reader`. Delete it too, unless you annotated it `automotive.sdv.cloud.redhat.com/unmanaged=true`:
+
+```sh
+oc delete clusterrolebinding ado-metrics-reader --ignore-not-found
+```
+
 ## Components
 
 ### CLI Tool

@@ -205,9 +205,24 @@ uninstall_operator() {
     oc delete serviceaccount ado-build-controller -n ${NAMESPACE} --ignore-not-found=true 2>/dev/null || true
 
     # Cluster-scoped, so neither OLM nor namespace deletion removes them, and the
-    # operator's own cleanup was skipped when the OperatorConfig finalizer was cleared.
-    echo "Deleting admission policies..."
+    # operator may be gone before its own cleanup runs.
+    echo "Deleting admission policies and metrics binding..."
     oc delete validatingadmissionpolicybinding,validatingadmissionpolicy "ado-build-pod-patch-${NAMESPACE}" "ado-workload-accounts-${NAMESPACE}" --ignore-not-found=true 2>/dev/null || true
+    oc delete clusterrolebinding "ado-metrics-reader-${NAMESPACE}" --ignore-not-found=true 2>/dev/null || true
+    # Earlier versions gave every install this one binding. As the operator does,
+    # delete it only if it binds this namespace's scraper and is not unmanaged.
+    # One read gives both, as "<unmanaged annotation>|<subject namespaces>".
+    legacy_binding=$(oc get clusterrolebinding ado-metrics-reader \
+        -o jsonpath='{.metadata.annotations.automotive\.sdv\.cloud\.redhat\.com/unmanaged}{"|"}{.subjects[*].namespace}' 2>/dev/null || true)
+    if [ "${legacy_binding#*|}" = "${NAMESPACE}" ] && [ "${legacy_binding%%|*}" != "true" ]; then
+        oc delete clusterrolebinding ado-metrics-reader --ignore-not-found=true 2>/dev/null || true
+    fi
+
+    # Every install shares these by name. Uninstall keeps them: an install
+    # starting while this runs could lose objects it has just created.
+    echo "Keeping cluster objects shared by all installs (ClusterRoles ado-build-privileged,"
+    echo "ado-workspace-privileged and SCC ado-workspace-scc). To delete them after the last"
+    echo "install, see \"Cluster-scoped objects\" in README.md."
 
     echo "Cleaning up legacy kustomize RBAC (pre-OLM)..."
     oc delete clusterrole ado-manager-role --ignore-not-found=true 2>/dev/null || true

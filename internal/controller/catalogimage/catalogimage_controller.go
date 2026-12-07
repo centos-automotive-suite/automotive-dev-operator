@@ -66,17 +66,16 @@ func (r *CatalogImageReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	// Handle deletion
-	if !catalogImage.DeletionTimestamp.IsZero() {
-		return r.handleDeletion(ctx, catalogImage)
-	}
-
-	// Add finalizer if not present
-	if !controllerutil.ContainsFinalizer(catalogImage, automotivev1alpha1.CatalogImageFinalizer) {
-		controllerutil.AddFinalizer(catalogImage, automotivev1alpha1.CatalogImageFinalizer)
+	// Remove the finalizer earlier versions added. It cleaned nothing up, and
+	// namespace deletion removes this pod first, so nothing removed it and the
+	// namespace stayed Terminating.
+	if controllerutil.RemoveFinalizer(catalogImage, automotivev1alpha1.CatalogImageFinalizer) {
 		if err := r.Update(ctx, catalogImage); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	if !catalogImage.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
 	}
 
 	log.Info("Reconciling CatalogImage", "phase", catalogImage.Status.Phase)
@@ -97,28 +96,6 @@ func (r *CatalogImageReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		log.Info("Unknown phase", "phase", catalogImage.Status.Phase)
 		return ctrl.Result{}, nil
 	}
-}
-
-// handleDeletion handles CatalogImage deletion with finalizer cleanup
-func (r *CatalogImageReconciler) handleDeletion(
-	ctx context.Context,
-	catalogImage *automotivev1alpha1.CatalogImage,
-) (ctrl.Result, error) {
-	log := r.Log.WithValues("catalogimage", catalogImage.Name, "namespace", catalogImage.Namespace)
-
-	if controllerutil.ContainsFinalizer(catalogImage, automotivev1alpha1.CatalogImageFinalizer) {
-		log.Info("Processing finalizer for CatalogImage")
-
-		// Perform cleanup tasks here (e.g., cleanup cache entries)
-		// For now, just remove the finalizer
-
-		controllerutil.RemoveFinalizer(catalogImage, automotivev1alpha1.CatalogImageFinalizer)
-		if err := r.Update(ctx, catalogImage); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-
-	return ctrl.Result{}, nil
 }
 
 // handlePendingPhase handles newly created CatalogImages
