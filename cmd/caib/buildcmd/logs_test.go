@@ -53,17 +53,23 @@ func fakeBuildServer(t *testing.T, responses []buildcontract.BuildResponse) *htt
 
 func TestWaitForBuildCompletion_FlashFeedback(t *testing.T) {
 	tests := []struct {
-		name        string
-		message     string
-		flash       *buildcontract.FlashOutcomeStatus
-		wantLease   string
-		wantFlashed bool
-		wantError   string
+		name         string
+		message      string
+		flash        *buildcontract.FlashOutcomeStatus
+		wantLease    string
+		wantReplaced string
+		wantFlashed  bool
+		wantError    string
 	}{
 		{
 			name: "successful flash", message: "Build completed",
 			flash:     &buildcontract.FlashOutcomeStatus{Enabled: true, State: "Succeeded", LeaseID: "flash-lease"},
 			wantLease: "flash-lease", wantFlashed: true,
+		},
+		{
+			name: "flash replaced the workspace lease", message: "Build and flash completed successfully",
+			flash:     &buildcontract.FlashOutcomeStatus{Enabled: true, State: "Succeeded", LeaseID: "flash-lease", ReplacedWorkspaceLease: "ws-lease"},
+			wantLease: "flash-lease", wantReplaced: "ws-lease", wantFlashed: true,
 		},
 		{
 			name: "missing lease", message: "Build and flash completed successfully",
@@ -113,6 +119,19 @@ func TestWaitForBuildCompletion_FlashFeedback(t *testing.T) {
 			for _, want := range []string{"Lease ID: " + tt.wantLease, "jmp shell --lease " + tt.wantLease, "jmp delete leases " + tt.wantLease} {
 				if !strings.Contains(output, want) {
 					t.Errorf("missing %q in completion output: %s", want, output)
+				}
+			}
+			// The build moved the workspace to the flash's lease; the lease it
+			// replaced may still hold a board.
+			moved := "The workspace now uses this lease instead of " + tt.wantReplaced
+			if got := strings.Contains(output, "The workspace now uses this lease"); got != (tt.wantReplaced != "") {
+				t.Errorf("workspace lease change reported = %t, want %t: %s", got, tt.wantReplaced != "", output)
+			}
+			if tt.wantReplaced != "" {
+				for _, want := range []string{moved, "jmp delete leases " + tt.wantReplaced} {
+					if !strings.Contains(output, want) {
+						t.Errorf("missing %q in completion output: %s", want, output)
+					}
 				}
 			}
 		})
