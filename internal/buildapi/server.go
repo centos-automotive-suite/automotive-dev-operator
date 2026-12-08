@@ -129,10 +129,12 @@ type APIServer struct {
 	limits              APILimits
 	internalJWT         *internalJWTConfig
 	externalJWT         authenticator.Token
+	externalJWTCancel   func() // Stops externalJWT's background issuer discovery
+	shuttingDown        bool   // Set once shutdown has started; rejects newly built authenticators
 	internalPrefix      string
 	authConfig          *AuthenticationConfiguration // Store raw config for API exposure
 	oidcClientID        string
-	authConfigMu        sync.RWMutex // Protects externalJWT, authConfig, internalPrefix, oidcClientID
+	authConfigMu        sync.RWMutex // Protects externalJWT, externalJWTCancel, shuttingDown, authConfig, internalPrefix, oidcClientID
 	lastAuthConfigCheck time.Time    // Last time we checked OperatorConfig
 	refreshMu           sync.Mutex   // Serializes auth config refreshes
 	progressCache       map[string]progressCacheEntry
@@ -177,7 +179,7 @@ func NewAPIServerWithLimits(addr string, logger logr.Logger, limits APILimits) *
 		// IMPORTANT: Use context.Background() without cancel - the OIDC authenticator does lazy
 		// initialization in the background and needs the context to remain valid after this function returns.
 		// Using a cancellable context would kill the background JWKS fetch.
-		cfg, authn, prefix, err := loadAuthenticationConfigurationFromOperatorConfig(context.Background(), k8sClient, namespace)
+		cfg, authn, stop, prefix, err := loadAuthenticationConfigurationFromOperatorConfig(context.Background(), k8sClient, namespace)
 		if err != nil {
 			// If OperatorConfig doesn't exist or can't be read, log and continue without OIDC
 			// This allows kubeconfig fallback to work
@@ -185,6 +187,7 @@ func NewAPIServerWithLimits(addr string, logger logr.Logger, limits APILimits) *
 		} else if cfg != nil {
 			a.authConfig = cfg
 			a.externalJWT = authn
+			a.externalJWTCancel = stop
 			a.internalPrefix = prefix
 			if cfg.ClientID != "" {
 				a.oidcClientID = cfg.ClientID
@@ -246,6 +249,7 @@ func (a *APIServer) Start(ctx context.Context) error {
 
 	<-ctx.Done()
 	a.log.Info("shutting down build-api server...")
+	defer a.stopExternalJWT()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -256,6 +260,20 @@ func (a *APIServer) Start(ctx context.Context) error {
 	}
 	a.log.Info("build-api server exited")
 	return nil
+}
+
+// stopExternalJWT ends the active OIDC authenticator's background issuer
+// discovery, so no goroutine outlives the server. It also refuses any
+// authenticator a refresh may still be building.
+func (a *APIServer) stopExternalJWT() {
+	a.authConfigMu.Lock()
+	a.shuttingDown = true
+	stop := a.externalJWTCancel
+	a.externalJWTCancel = nil
+	a.authConfigMu.Unlock()
+	if stop != nil {
+		stop()
+	}
 }
 
 func (a *APIServer) createRouter() *gin.Engine {
