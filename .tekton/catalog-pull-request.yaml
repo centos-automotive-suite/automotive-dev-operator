@@ -272,7 +272,7 @@ spec:
             # fetch returns a 504), so extract it from its quay.io image instead.
             # make catalog-update then reuses bin/opm.
             bash hack/konflux/install-tool-from-image.sh \
-              quay.io/operator-framework/opm:v1.60.0 \
+              quay.io/operator-framework/opm:v1.74.0 \
               opm \
               "$(pwd)/bin/opm"
             make catalog-update
