@@ -59,7 +59,7 @@ func TestPipelinePlanWorkspaceAndRun(t *testing.T) {
 		t.Fatalf("unexpected workspace bindings: %+v", workspaces)
 	}
 	params := []tektonv1.Param{{Name: "arch", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: "amd64"}}}
-	run := pipelineRunObject(build, config, buildConfig, params, workspaces, config.Spec.OSBuilds.NodeSelector)
+	run := pipelineRunObject(build, config, buildConfig, params, workspaces, nil)
 	if run.GenerateName != "demo-build-" || run.Namespace != "builds" ||
 		run.Spec.PipelineRef.Name != "automotive-build-pipeline" ||
 		*run.Spec.TaskRunTemplate.PodTemplate.RuntimeClassName != "kata" ||

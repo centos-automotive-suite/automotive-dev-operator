@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"testing"
 	"time"
 
@@ -75,19 +76,25 @@ func boundVolume(name string, affinity *corev1.VolumeNodeAffinity) *corev1.Persi
 	return &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: corev1.PersistentVolumeSpec{NodeAffinity: affinity}}
 }
 
-func requiredTerms(terms ...corev1.NodeSelectorTerm) *corev1.VolumeNodeAffinity {
-	return &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: terms}}
-}
-
 func labelIn(key string, values ...string) corev1.NodeSelectorRequirement {
 	return corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpIn, Values: values}
 }
 
+func term(requirements ...corev1.NodeSelectorRequirement) corev1.NodeSelectorTerm {
+	return corev1.NodeSelectorTerm{MatchExpressions: requirements}
+}
+
+func selector(terms ...corev1.NodeSelectorTerm) *corev1.NodeSelector {
+	return &corev1.NodeSelector{NodeSelectorTerms: terms}
+}
+
+func requiredAffinity(terms ...corev1.NodeSelectorTerm) *corev1.Affinity {
+	return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: selector(terms...)}}
+}
+
 // zonedVolume is a volume any of zones can mount, written as one term.
 func zonedVolume(name string, zones ...string) *corev1.PersistentVolume {
-	return boundVolume(name, requiredTerms(corev1.NodeSelectorTerm{
-		MatchExpressions: []corev1.NodeSelectorRequirement{labelIn(zone, zones...)},
-	}))
+	return boundVolume(name, &corev1.VolumeNodeAffinity{Required: selector(term(labelIn(zone, zones...)))})
 }
 
 // regionalVolume is a volume any of zones can mount, written as CSI
@@ -95,9 +102,21 @@ func zonedVolume(name string, zones ...string) *corev1.PersistentVolume {
 func regionalVolume(name string, zones ...string) *corev1.PersistentVolume {
 	terms := make([]corev1.NodeSelectorTerm, 0, len(zones))
 	for _, z := range zones {
-		terms = append(terms, corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{labelIn(zone, z)}})
+		terms = append(terms, term(labelIn(zone, z)))
 	}
-	return boundVolume(name, requiredTerms(terms...))
+	return boundVolume(name, &corev1.VolumeNodeAffinity{Required: selector(terms...)})
+}
+
+// awayFromA is affinity no node selector can express: an operator other than
+// In, and a node field.
+func awayFromA() corev1.NodeSelectorTerm {
+	return corev1.NodeSelectorTerm{
+		MatchExpressions: []corev1.NodeSelectorRequirement{
+			{Key: zone, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"a"}},
+			{Key: "disk", Operator: corev1.NodeSelectorOpExists},
+		},
+		MatchFields: []corev1.NodeSelectorRequirement{{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{"node-1"}}},
+	}
 }
 
 func testClaim(namespace, name, volumeName string) *corev1.PersistentVolumeClaim {
@@ -107,17 +126,6 @@ func testClaim(namespace, name, volumeName string) *corev1.PersistentVolumeClaim
 	}
 }
 
-func volumes(vs ...*corev1.PersistentVolume) []*corev1.PersistentVolume { return vs }
-
-func withZone(selector map[string]string, value string) map[string]string {
-	out := maps.Clone(selector)
-	if out == nil {
-		out = map[string]string{}
-	}
-	out[zone] = value
-	return out
-}
-
 func nodeSelectorConfig(selector map[string]string) *automotivev1alpha1.OperatorConfig {
 	return &automotivev1alpha1.OperatorConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: controllerutils.OperatorNamespace()},
@@ -125,92 +133,82 @@ func nodeSelectorConfig(selector map[string]string) *automotivev1alpha1.Operator
 	}
 }
 
-// Tekton's affinity assistant passes on only the node selector, so a build's
-// pods reach nodes that can mount its volumes through labels alone. Where a
-// volume allows a choice, such as either zone of a regional disk, the selector
-// takes one that the configured selector and the build's other volumes allow.
-func TestNodeSelectorFor(t *testing.T) {
-	builder := map[string]string{"node-role.kubernetes.io/builder": ""}
+// A selector allows a node that any one of its terms allows, so the nodes two
+// selectors both allow are those of every pairing of their terms. Every
+// requirement is kept as written, whatever its operator.
+func TestAndNodeSelectors(t *testing.T) {
+	arch := labelIn(corev1.LabelArchStable, "amd64")
 	for _, tc := range []struct {
 		name       string
-		configured map[string]string
-		volumes    []*corev1.PersistentVolume
-		want       map[string]string
-		wantErr    bool
+		a, b, want *corev1.NodeSelector
 	}{
-		{name: "no volumes", configured: builder, want: builder},
-		{name: "reachable from every node", configured: builder, volumes: volumes(boundVolume("pv", nil)), want: builder},
-		{name: "one zone", configured: builder, volumes: volumes(zonedVolume("pv", "a")), want: withZone(builder, "a")},
-		{name: "one node", volumes: volumes(boundVolume("pv", requiredTerms(corev1.NodeSelectorTerm{
-			MatchExpressions: []corev1.NodeSelectorRequirement{labelIn(corev1.LabelHostname, "node-1"), labelIn(zone, "a")},
-		}))), want: map[string]string{corev1.LabelHostname: "node-1", zone: "a"}},
-		{name: "either of two zones", volumes: volumes(zonedVolume("pv", "a", "b")), want: withZone(nil, "a")},
-		{name: "a regional disk", volumes: volumes(regionalVolume("pv", "a", "b")), want: withZone(nil, "a")},
-		{name: "the configured zone of a regional disk", configured: withZone(nil, "b"),
-			volumes: volumes(regionalVolume("pv", "a", "b")), want: withZone(nil, "b")},
-		{name: "the zone of the uploads in a regional cache",
-			volumes: volumes(regionalVolume("cache", "a", "b"), zonedVolume("uploads", "b")), want: withZone(nil, "b")},
-		{name: "uploads in another zone than the cache",
-			volumes: volumes(zonedVolume("cache", "a"), zonedVolume("uploads", "b")), wantErr: true},
-		{name: "configured zone excludes the volume", configured: withZone(builder, "b"),
-			volumes: volumes(zonedVolume("pv", "a")), wantErr: true},
-		{name: "not in a zone", volumes: volumes(boundVolume("pv", requiredTerms(corev1.NodeSelectorTerm{
-			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: zone, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"a"}}},
-		}))), wantErr: true},
-		{name: "node field", volumes: volumes(boundVolume("pv", requiredTerms(corev1.NodeSelectorTerm{
-			MatchFields: []corev1.NodeSelectorRequirement{{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{"node-1"}}},
-		}))), wantErr: true},
+		{name: "neither restricts"},
+		{name: "only the first restricts", a: selector(term(arch)), want: selector(term(arch))},
+		{name: "only the second restricts", b: selector(term(arch)), want: selector(term(arch))},
+		{name: "one term each", a: selector(term(arch)), b: selector(term(labelIn(zone, "a", "b"))),
+			want: selector(term(arch, labelIn(zone, "a", "b")))},
+		{name: "a regional disk keeps both zones", a: selector(term(arch)), b: selector(term(labelIn(zone, "a")), term(labelIn(zone, "b"))),
+			want: selector(term(arch, labelIn(zone, "a")), term(arch, labelIn(zone, "b")))},
+		{name: "two choices each",
+			a: selector(term(labelIn(zone, "a")), term(labelIn(zone, "b"))),
+			b: selector(term(labelIn("disk", "ssd")), term(labelIn("disk", "nvme"))),
+			want: selector(
+				term(labelIn(zone, "a"), labelIn("disk", "ssd")), term(labelIn(zone, "a"), labelIn("disk", "nvme")),
+				term(labelIn(zone, "b"), labelIn("disk", "ssd")), term(labelIn(zone, "b"), labelIn("disk", "nvme")),
+			)},
+		{name: "other operators and node fields", a: selector(term(arch)), b: selector(awayFromA()),
+			want: selector(corev1.NodeSelectorTerm{
+				MatchExpressions: append([]corev1.NodeSelectorRequirement{arch}, awayFromA().MatchExpressions...),
+				MatchFields:      awayFromA().MatchFields,
+			})},
+		{name: "node fields of both", a: selector(awayFromA()), b: selector(awayFromA()),
+			want: selector(corev1.NodeSelectorTerm{
+				MatchExpressions: append(awayFromA().MatchExpressions, awayFromA().MatchExpressions...),
+				MatchFields:      append(awayFromA().MatchFields, awayFromA().MatchFields...),
+			})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			configured := maps.Clone(tc.configured)
-			got, err := nodeSelectorFor(tc.configured, tc.volumes)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("err = %v, want error %t", err, tc.wantErr)
+			a, b := tc.a.DeepCopy(), tc.b.DeepCopy()
+			if got := andNodeSelectors(tc.a, tc.b); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("selector = %+v, want %+v", got, tc.want)
 			}
-			if err != nil && !errors.Is(err, errTerminalConfig) {
-				t.Errorf("err = %v, want a terminal error", err)
-			}
-			if !maps.Equal(got, tc.want) {
-				t.Errorf("selector = %v, want %v", got, tc.want)
-			}
-			if !maps.Equal(tc.configured, configured) {
-				t.Errorf("the configured selector was modified: %v", tc.configured)
+			if !reflect.DeepEqual(tc.a, a) || !reflect.DeepEqual(tc.b, b) {
+				t.Errorf("a selector was modified: %+v, %+v", tc.a, tc.b)
 			}
 		})
 	}
 }
 
-// A build's node selector follows the volumes the API server reports: the
-// build API creates a workspace's cache PVC just before the build, so the
-// manager's cache may not hold it yet. A volume that is gone fails the build,
-// since no retry brings it back.
-func TestBuildNodeSelector(t *testing.T) {
-	configured := map[string]string{"node-role.kubernetes.io/builder": ""}
+// A build's pods follow the cache volume the API server reports: the build API
+// creates a workspace's cache PVC just before the build, so the manager's cache
+// may not hold it yet. A volume that is gone fails the build, since no retry
+// brings it back.
+func TestBuildCacheNodeAffinity(t *testing.T) {
 	withCache := uploadTestBuild()
 	withCache.Spec.BuildCachePVC = "ws-cache"
 	deleting := testClaim("test-ns", "ws-cache", "pv-cache")
 	deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
 	deleting.Finalizers = []string{"kubernetes.io/pvc-protection"}
-	cache := []client.Object{testClaim("test-ns", "ws-cache", "pv-cache"), regionalVolume("pv-cache", "a", "b")}
+	bound := testClaim("test-ns", "ws-cache", "pv-cache")
 	for _, tc := range []struct {
 		name    string
 		build   *automotivev1alpha1.ImageBuild
-		shared  string
 		objects []client.Object
-		want    map[string]string
+		want    *corev1.NodeSelector
 		wantErr bool
 	}{
-		{name: "no cache", build: uploadTestBuild(), shared: "uploads", want: configured},
-		{name: "unbound cache", objects: []client.Object{testClaim("test-ns", "ws-cache", "")}, want: configured},
-		{name: "cache in one zone", objects: []client.Object{testClaim("test-ns", "ws-cache", "pv-cache"), zonedVolume("pv-cache", "b")},
-			want: withZone(configured, "b")},
-		{name: "uploads in a zone of a regional cache", shared: "uploads",
-			objects: append([]client.Object{testClaim("test-ns", "uploads", "pv-uploads"), zonedVolume("pv-uploads", "b")}, cache...),
-			want:    withZone(configured, "b")},
+		{name: "no cache", build: uploadTestBuild()},
+		{name: "unbound cache", objects: []client.Object{testClaim("test-ns", "ws-cache", "")}},
+		{name: "cache reachable from every node", objects: []client.Object{bound, boundVolume("pv-cache", nil)}},
+		{name: "cache in one zone", objects: []client.Object{bound, zonedVolume("pv-cache", "b")}, want: selector(term(labelIn(zone, "b")))},
+		{name: "regional cache", objects: []client.Object{bound, regionalVolume("pv-cache", "a", "b")},
+			want: selector(term(labelIn(zone, "a")), term(labelIn(zone, "b")))},
+		{name: "other operators and node fields",
+			objects: []client.Object{bound, boundVolume("pv-cache", &corev1.VolumeNodeAffinity{Required: selector(awayFromA())})},
+			want:    selector(awayFromA())},
 		{name: "cache PVC deleted", wantErr: true},
 		{name: "cache PVC being deleted", objects: []client.Object{deleting}, wantErr: true},
-		{name: "cache volume deleted", objects: []client.Object{testClaim("test-ns", "ws-cache", "pv-cache")}, wantErr: true},
-		{name: "uploads PVC deleted", shared: "uploads", objects: cache, wantErr: true},
+		{name: "cache volume deleted", objects: []client.Object{bound}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			build := tc.build
@@ -220,179 +218,185 @@ func TestBuildNodeSelector(t *testing.T) {
 			// The manager's cached client holds none of the volumes.
 			r := newTestReconciler(build)
 			r.APIReader = fake.NewClientBuilder().WithScheme(r.Scheme).WithObjects(tc.objects...).Build()
-			got, err := r.buildNodeSelector(context.Background(), build, nodeSelectorConfig(configured), tc.shared)
+			got, err := r.buildCacheNodeAffinity(context.Background(), build)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, want error %t", err, tc.wantErr)
 			}
 			if err != nil && !errors.Is(err, errTerminalConfig) {
 				t.Errorf("err = %v, want a terminal error", err)
 			}
-			if !maps.Equal(got, tc.want) {
-				t.Errorf("selector = %v, want %v", got, tc.want)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("affinity = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
 }
 
-// A build with a cache runs, with its whole PipelineRun, where it can mount
-// both the cache and the PVC its uploads are on.
+// Tekton's affinity assistant, which every task pod follows, copies the
+// affinity of the run's pod template alone, so that is where the cache's goes,
+// next to the architecture's. A task's own template would replace it. The
+// configured node selector is passed on as it is.
+func TestPipelineRunCarriesTheCacheAffinity(t *testing.T) {
+	builder := map[string]string{"node-role.kubernetes.io/builder": ""}
+	arch := labelIn(corev1.LabelArchStable, "amd64")
+	for _, tc := range []struct {
+		name  string
+		cache *corev1.NodeSelector
+		want  *corev1.Affinity
+	}{
+		{name: "no cache", want: requiredAffinity(term(arch))},
+		{name: "regional cache", cache: selector(term(labelIn(zone, "a")), term(labelIn(zone, "b"))),
+			want: requiredAffinity(term(arch, labelIn(zone, "a")), term(arch, labelIn(zone, "b")))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := nodeSelectorConfig(builder)
+			run, err := newPipelineRun(pipelineRunInputs{
+				build: planTestBuild(), operatorConfig: config, buildConfig: buildConfigFromOperatorConfig(config),
+				exportFormat: "qcow2", cacheAffinity: tc.cache,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			template := run.Spec.TaskRunTemplate.PodTemplate
+			if !reflect.DeepEqual(template.Affinity, tc.want) {
+				t.Errorf("affinity = %+v, want %+v", template.Affinity, tc.want)
+			}
+			if !maps.Equal(template.NodeSelector, builder) {
+				t.Errorf("node selector = %v, want %v", template.NodeSelector, builder)
+			}
+			for _, spec := range run.Spec.TaskRunSpecs {
+				if spec.PodTemplate.Affinity != nil {
+					t.Errorf("task %s replaces the run's affinity: %+v", spec.PipelineTaskName, spec.PodTemplate.Affinity)
+				}
+			}
+		})
+	}
+}
+
+// A build with a cache runs, with its whole PipelineRun, where it can mount the
+// cache. Its uploads' volume adds nothing: the affinity assistant mounts that
+// PVC, so the scheduler already places the run by it.
 func TestCreateBuildPipelineRunRunsNextToTheCache(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		uploads  bool
-		objects  func(namespace string) []client.Object
-		wantZone string
-	}{
-		{name: "cache in one zone", wantZone: "a", objects: func(ns string) []client.Object {
-			return []client.Object{testClaim(ns, "ws-cache", "pv-cache"), zonedVolume("pv-cache", "a")}
-		}},
-		{name: "uploads in a zone of a regional cache", uploads: true, wantZone: "b", objects: func(ns string) []client.Object {
-			return []client.Object{
-				testClaim(ns, "ws-cache", "pv-cache"), regionalVolume("pv-cache", "a", "b"),
-				testClaim(ns, "uploads", "pv-uploads"), zonedVolume("pv-uploads", "b"),
-			}
-		}},
+	build := flashPipelineTestBuild()
+	build.Spec.BuildCachePVC = "ws-cache"
+	build.Spec.AIB.InputFilesServer = true
+	build.Status.PVCName = "uploads"
+	r := flashPipelineTestReconciler(t, build, nil)
+	for _, obj := range []client.Object{
+		testClaim(build.Namespace, "ws-cache", "pv-cache"), regionalVolume("pv-cache", "a", "b"),
+		testClaim(build.Namespace, "uploads", "pv-uploads"), zonedVolume("pv-uploads", "b"),
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			build := flashPipelineTestBuild()
-			build.Spec.BuildCachePVC = "ws-cache"
-			if tc.uploads {
-				build.Spec.AIB.InputFilesServer = true
-				build.Status.PVCName = "uploads"
-			}
-			r := flashPipelineTestReconciler(t, build, nil)
-			for _, obj := range tc.objects(build.Namespace) {
-				if err := r.Create(t.Context(), obj); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := r.createBuildPipelineRun(t.Context(), build); err != nil {
-				t.Fatal(err)
-			}
-			runs := &tektonv1.PipelineRunList{}
-			if err := r.List(t.Context(), runs); err != nil || len(runs.Items) != 1 {
-				t.Fatalf("PipelineRuns = %d, %v", len(runs.Items), err)
-			}
-			template := runs.Items[0].Spec.TaskRunTemplate.PodTemplate
-			if template == nil || template.NodeSelector[zone] != tc.wantZone {
-				t.Fatalf("pod template = %+v, want zone %s in its node selector", template, tc.wantZone)
-			}
-		})
+		if err := r.Create(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.createBuildPipelineRun(t.Context(), build); err != nil {
+		t.Fatal(err)
+	}
+	runs := &tektonv1.PipelineRunList{}
+	if err := r.List(t.Context(), runs); err != nil || len(runs.Items) != 1 {
+		t.Fatalf("PipelineRuns = %d, %v", len(runs.Items), err)
+	}
+	arch := labelIn(corev1.LabelArchStable, "amd64")
+	want := requiredAffinity(term(arch, labelIn(zone, "a")), term(arch, labelIn(zone, "b")))
+	if template := runs.Items[0].Spec.TaskRunTemplate.PodTemplate; template == nil || !reflect.DeepEqual(template.Affinity, want) {
+		t.Fatalf("pod template = %+v, want affinity %+v", template, want)
 	}
 }
 
-// A build whose cache it can't run next to fails instead of retrying forever,
-// before it creates a PipelineRun.
-func TestStartNewBuildFailsWhenTheCacheCannotBePlaced(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		objects func(namespace string) []client.Object
-	}{
-		{name: "cache PVC deleted", objects: func(string) []client.Object { return nil }},
-		{name: "uploads in another zone than the cache", objects: func(ns string) []client.Object {
-			return []client.Object{
-				testClaim(ns, "ws-cache", "pv-cache"), zonedVolume("pv-cache", "a"),
-				testClaim(ns, "uploads", "pv-uploads"), zonedVolume("pv-uploads", "b"),
-			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			build := flashPipelineTestBuild()
-			build.Spec.BuildCachePVC = "ws-cache"
-			build.Spec.AIB.InputFilesServer = true
-			build.Status.PVCName = "uploads"
-			r := flashPipelineTestReconciler(t, build, nil)
-			for _, obj := range tc.objects(build.Namespace) {
-				if err := r.Create(t.Context(), obj); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, err := r.startNewBuild(t.Context(), build); err != nil {
-				t.Fatalf("a terminal config error was retried: %v", err)
-			}
-			stored := &automotivev1alpha1.ImageBuild{}
-			if err := r.Get(t.Context(), client.ObjectKeyFromObject(build), stored); err != nil {
-				t.Fatal(err)
-			}
-			if stored.Status.Phase != automotivev1alpha1.ImageBuildPhaseFailed {
-				t.Fatalf("phase = %q, want Failed", stored.Status.Phase)
-			}
-			runs := &tektonv1.PipelineRunList{}
-			if err := r.List(t.Context(), runs); err != nil || len(runs.Items) != 0 {
-				t.Fatalf("PipelineRuns = %d, %v; want none", len(runs.Items), err)
-			}
-		})
+// A build whose cache is gone fails instead of retrying forever, before it
+// creates a PipelineRun.
+func TestStartNewBuildFailsWhenTheCacheIsGone(t *testing.T) {
+	build := flashPipelineTestBuild()
+	build.Spec.BuildCachePVC = "ws-cache"
+	r := flashPipelineTestReconciler(t, build, nil)
+	if _, err := r.startNewBuild(t.Context(), build); err != nil {
+		t.Fatalf("a terminal config error was retried: %v", err)
+	}
+	stored := &automotivev1alpha1.ImageBuild{}
+	if err := r.Get(t.Context(), client.ObjectKeyFromObject(build), stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status.Phase != automotivev1alpha1.ImageBuildPhaseFailed {
+		t.Fatalf("phase = %q, want Failed", stored.Status.Phase)
+	}
+	runs := &tektonv1.PipelineRunList{}
+	if err := r.List(t.Context(), runs); err != nil || len(runs.Items) != 0 {
+		t.Fatalf("PipelineRuns = %d, %v; want none", len(runs.Items), err)
 	}
 }
 
 // Uploads go to a per-build PVC, not the workspace's cache, and the upload pod
-// runs where the cache's volume is, so the build pod can mount both.
+// runs where the cache's volume is, so the build pod can mount both. The
+// scheduler weighs the configured node selector against the cache's affinity,
+// which the pod carries whole.
 func TestCreateUploadPodKeepsUploadsOffTheCache(t *testing.T) {
-	build := uploadTestBuild()
-	build.Spec.BuildCachePVC = "ws-cache"
-	builder := map[string]string{"node-role.kubernetes.io/builder": ""}
-	r := newTestReconciler(build, nodeSelectorConfig(builder), testClaim("test-ns", "ws-cache", "pv-cache"), zonedVolume("pv-cache", "a"))
-	if err := r.createUploadPod(context.Background(), build); err != nil {
-		t.Fatal(err)
-	}
-	if build.Status.PVCName == "" || build.Status.PVCName == "ws-cache" {
-		t.Fatalf("uploads go to PVC %q, want a per-build PVC", build.Status.PVCName)
-	}
-	pod := &corev1.Pod{}
-	getObject(t, r, safeDerivedName("b", "-upload-pod"), pod)
-	for _, volume := range pod.Spec.Volumes {
-		if claim := volume.PersistentVolumeClaim; claim != nil && claim.ClaimName == "ws-cache" {
-			t.Fatalf("the upload pod mounts the workspace cache: %+v", volume)
-		}
-	}
-	if want := withZone(builder, "a"); !maps.Equal(pod.Spec.NodeSelector, want) {
-		t.Fatalf("node selector = %v, want %v", pod.Spec.NodeSelector, want)
-	}
-}
-
-// A build whose cache the upload pod can't run next to fails instead of
-// retrying forever, and before it creates the upload PVC, Secret or Service.
-func TestHandleInitialStateFailsWhenTheCacheCannotBePlaced(t *testing.T) {
-	notInA := boundVolume("pv-cache", requiredTerms(corev1.NodeSelectorTerm{
-		MatchExpressions: []corev1.NodeSelectorRequirement{{Key: zone, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"a"}}},
-	}))
+	builder := map[string]string{"node-role.kubernetes.io/builder": "", zone: "b"}
 	for _, tc := range []struct {
-		name    string
-		objects []client.Object
+		name string
+		arch string
+		want *corev1.Affinity
 	}{
-		{name: "cache PVC deleted"},
-		{name: "affinity a node selector cannot express", objects: []client.Object{testClaim("test-ns", "ws-cache", "pv-cache"), notInA}},
-		{name: "configured zone excludes the cache", objects: []client.Object{
-			nodeSelectorConfig(withZone(nil, "b")), testClaim("test-ns", "ws-cache", "pv-cache"), zonedVolume("pv-cache", "a"),
-		}},
+		{name: "any architecture", want: requiredAffinity(term(labelIn(zone, "a")), awayFromA())},
+		{name: "one architecture", arch: "aarch64", want: requiredAffinity(
+			term(labelIn(corev1.LabelArchStable, "arm64"), labelIn(zone, "a")),
+			corev1.NodeSelectorTerm{
+				MatchExpressions: append([]corev1.NodeSelectorRequirement{labelIn(corev1.LabelArchStable, "arm64")}, awayFromA().MatchExpressions...),
+				MatchFields:      awayFromA().MatchFields,
+			},
+		)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			build := uploadTestBuild()
-			build.Spec.AIB = &automotivev1alpha1.AIBSpec{InputFilesServer: true}
 			build.Spec.BuildCachePVC = "ws-cache"
-			r := newTestReconciler(append([]client.Object{build}, tc.objects...)...)
-			if _, err := r.handleInitialState(context.Background(), build); err != nil {
-				t.Fatalf("a terminal config error was retried: %v", err)
-			}
-			stored := &automotivev1alpha1.ImageBuild{}
-			getObject(t, r, "b", stored)
-			if stored.Status.Phase != automotivev1alpha1.ImageBuildPhaseFailed {
-				t.Fatalf("phase = %q, want Failed", stored.Status.Phase)
-			}
-			claims := &corev1.PersistentVolumeClaimList{}
-			if err := r.List(context.Background(), claims); err != nil {
+			build.Spec.Architecture = tc.arch
+			cache := boundVolume("pv-cache", &corev1.VolumeNodeAffinity{Required: selector(term(labelIn(zone, "a")), awayFromA())})
+			r := newTestReconciler(build, nodeSelectorConfig(builder), testClaim("test-ns", "ws-cache", "pv-cache"), cache)
+			if err := r.createUploadPod(context.Background(), build); err != nil {
 				t.Fatal(err)
 			}
-			for _, claim := range claims.Items {
-				if claim.Name != "ws-cache" {
-					t.Errorf("created PVC %s for a build that failed", claim.Name)
+			if build.Status.PVCName == "" || build.Status.PVCName == "ws-cache" {
+				t.Fatalf("uploads go to PVC %q, want a per-build PVC", build.Status.PVCName)
+			}
+			pod := &corev1.Pod{}
+			getObject(t, r, safeDerivedName("b", "-upload-pod"), pod)
+			for _, volume := range pod.Spec.Volumes {
+				if claim := volume.PersistentVolumeClaim; claim != nil && claim.ClaimName == "ws-cache" {
+					t.Fatalf("the upload pod mounts the workspace cache: %+v", volume)
 				}
 			}
-			services := &corev1.ServiceList{}
-			if err := r.List(context.Background(), services); err != nil || len(services.Items) > 0 {
-				t.Errorf("Services = %d, %v; want none", len(services.Items), err)
+			if !maps.Equal(pod.Spec.NodeSelector, builder) {
+				t.Errorf("node selector = %v, want %v", pod.Spec.NodeSelector, builder)
+			}
+			if !reflect.DeepEqual(pod.Spec.Affinity, tc.want) {
+				t.Errorf("affinity = %+v, want %+v", pod.Spec.Affinity, tc.want)
 			}
 		})
+	}
+}
+
+// A build whose cache is gone fails instead of retrying forever, and before it
+// creates the upload PVC, Secret or Service.
+func TestHandleInitialStateFailsWhenTheCacheIsGone(t *testing.T) {
+	build := uploadTestBuild()
+	build.Spec.AIB = &automotivev1alpha1.AIBSpec{InputFilesServer: true}
+	build.Spec.BuildCachePVC = "ws-cache"
+	r := newTestReconciler(build)
+	if _, err := r.handleInitialState(context.Background(), build); err != nil {
+		t.Fatalf("a terminal config error was retried: %v", err)
+	}
+	stored := &automotivev1alpha1.ImageBuild{}
+	getObject(t, r, "b", stored)
+	if stored.Status.Phase != automotivev1alpha1.ImageBuildPhaseFailed {
+		t.Fatalf("phase = %q, want Failed", stored.Status.Phase)
+	}
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := r.List(context.Background(), claims); err != nil || len(claims.Items) > 0 {
+		t.Errorf("PVCs = %d, %v; want none", len(claims.Items), err)
+	}
+	services := &corev1.ServiceList{}
+	if err := r.List(context.Background(), services); err != nil || len(services.Items) > 0 {
+		t.Errorf("Services = %d, %v; want none", len(services.Items), err)
 	}
 }
 
@@ -411,25 +415,43 @@ func TestGitSourceCheckoutRunsNextToTheCache(t *testing.T) {
 			Status: automotivev1alpha1.ImageBuildStatus{Phase: automotivev1alpha1.ImageBuildPhasePending},
 		}
 	}
-	t.Run("cache in one zone", func(t *testing.T) {
-		build := gitBuild()
-		r := newExpiryReconciler(*build)
-		for _, obj := range []client.Object{testClaim("test-ns", "ws-cache", "pv-cache"), zonedVolume("pv-cache", "a")} {
-			if err := r.Create(t.Context(), obj); err != nil {
+	for _, tc := range []struct {
+		name string
+		arch string
+		want *corev1.Affinity
+	}{
+		{name: "any architecture", want: requiredAffinity(term(labelIn(zone, "a")), term(labelIn(zone, "b")))},
+		{name: "one architecture", arch: "amd64", want: requiredAffinity(
+			term(labelIn(corev1.LabelArchStable, "amd64"), labelIn(zone, "a")),
+			term(labelIn(corev1.LabelArchStable, "amd64"), labelIn(zone, "b")),
+		)},
+	} {
+		t.Run("regional cache, "+tc.name, func(t *testing.T) {
+			build := gitBuild()
+			build.Spec.Architecture = tc.arch
+			builder := map[string]string{"node-role.kubernetes.io/builder": ""}
+			r := newExpiryReconciler(*build)
+			for _, obj := range []client.Object{nodeSelectorConfig(builder), testClaim("test-ns", "ws-cache", "pv-cache"), regionalVolume("pv-cache", "a", "b")} {
+				if err := r.Create(t.Context(), obj); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.startGitSource(t.Context(), build, "git-build-source", ""); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if _, err := r.startGitSource(t.Context(), build, "git-build-source", ""); err != nil {
-			t.Fatal(err)
-		}
-		tr := &tektonv1.TaskRun{}
-		if err := r.Get(t.Context(), client.ObjectKey{Namespace: "test-ns", Name: "git-build-source"}, tr); err != nil {
-			t.Fatal(err)
-		}
-		if tr.Spec.PodTemplate == nil || tr.Spec.PodTemplate.NodeSelector[zone] != "a" {
-			t.Fatalf("pod template = %+v, want zone a in its node selector", tr.Spec.PodTemplate)
-		}
-	})
+			tr := &tektonv1.TaskRun{}
+			if err := r.Get(t.Context(), client.ObjectKey{Namespace: "test-ns", Name: "git-build-source"}, tr); err != nil {
+				t.Fatal(err)
+			}
+			template := tr.Spec.PodTemplate
+			if template == nil || !reflect.DeepEqual(template.Affinity, tc.want) {
+				t.Fatalf("pod template = %+v, want affinity %+v", template, tc.want)
+			}
+			if !maps.Equal(template.NodeSelector, builder) {
+				t.Errorf("node selector = %v, want %v", template.NodeSelector, builder)
+			}
+		})
+	}
 	t.Run("cache PVC deleted", func(t *testing.T) {
 		build := gitBuild()
 		r := newExpiryReconciler(*build)

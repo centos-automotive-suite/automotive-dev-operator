@@ -43,8 +43,8 @@ type pipelineRunInputs struct {
 	flash             *flashTarget
 	manifestConfigMap string
 	flashAuthSecret   string
-	// nodeSelector is the build's resolved node selector (see buildNodeSelector).
-	nodeSelector map[string]string
+	// cacheAffinity is the nodes that can mount the build cache (see buildCacheNodeAffinity).
+	cacheAffinity *corev1.NodeSelector
 }
 
 func newPipelineRun(in pipelineRunInputs) (*tektonv1.PipelineRun, error) {
@@ -58,7 +58,7 @@ func newPipelineRun(in pipelineRunInputs) (*tektonv1.PipelineRun, error) {
 		return nil, err
 	}
 	workspaces := workspaceBindings(in.build, in.flash, shared, in.manifestConfigMap, in.flashAuthSecret)
-	run := pipelineRunObject(in.build, in.operatorConfig, in.buildConfig, params, workspaces, in.nodeSelector)
+	run := pipelineRunObject(in.build, in.operatorConfig, in.buildConfig, params, workspaces, in.cacheAffinity)
 	run.Spec.TaskRunSpecs = buildCacheTaskRunSpecs(in.build)
 	return run, nil
 }
@@ -308,9 +308,11 @@ func workspaceBindings(imageBuild *automotivev1alpha1.ImageBuild, flash *flashTa
 }
 
 // pipelineRunObject constructs the Tekton object from resolved inputs.
-func pipelineRunObject(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig *automotivev1alpha1.OperatorConfig, buildConfig *tasks.BuildConfig, params []tektonv1.Param, pipelineWorkspaces []tektonv1.WorkspaceBinding, nodeSelector map[string]string) *tektonv1.PipelineRun {
+func pipelineRunObject(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig *automotivev1alpha1.OperatorConfig, buildConfig *tasks.BuildConfig, params []tektonv1.Param, pipelineWorkspaces []tektonv1.WorkspaceBinding, cacheAffinity *corev1.NodeSelector) *tektonv1.PipelineRun {
+	// The cache's affinity goes in the run's pod template, not the build task's:
+	// the affinity assistant, which every task pod follows, copies only the run's.
 	nodeAffinity := &corev1.NodeAffinity{
-		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+		RequiredDuringSchedulingIgnoredDuringExecution: andNodeSelectors(&corev1.NodeSelector{
 			NodeSelectorTerms: []corev1.NodeSelectorTerm{
 				{
 					MatchExpressions: []corev1.NodeSelectorRequirement{
@@ -322,7 +324,7 @@ func pipelineRunObject(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig
 					},
 				},
 			},
-		},
+		}, cacheAffinity),
 	}
 
 	// prepare podTemplate with runtime class fallback
@@ -332,8 +334,8 @@ func pipelineRunObject(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig
 	if buildConfig != nil && buildConfig.RuntimeClassName != "" {
 		podTemplate.RuntimeClassName = new(buildConfig.RuntimeClassName)
 	}
-	if len(nodeSelector) > 0 {
-		podTemplate.NodeSelector = nodeSelector
+	if operatorConfig.Spec.OSBuilds != nil && len(operatorConfig.Spec.OSBuilds.NodeSelector) > 0 {
+		podTemplate.NodeSelector = operatorConfig.Spec.OSBuilds.NodeSelector
 	}
 	if operatorConfig.Spec.OSBuilds != nil && len(operatorConfig.Spec.OSBuilds.Tolerations) > 0 {
 		podTemplate.Tolerations = operatorConfig.Spec.OSBuilds.Tolerations

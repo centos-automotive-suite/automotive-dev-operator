@@ -3,7 +3,6 @@ package imagebuild
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
@@ -37,37 +36,45 @@ func buildCacheTaskRunSpecs(build *automotivev1alpha1.ImageBuild) []tektonv1.Pip
 	}}
 }
 
-// buildNodeSelector returns the node selector for a build's pods: the
-// configured one, narrowed to nodes that can mount the workspace's build-cache
-// volume and sharedClaim's. Tekton's affinity assistant follows the shared
-// workspace's volume by itself, but knows nothing of the cache volume, which
-// the build task alone mounts, and passes on only the node selector. A build
-// without a cache needs nothing more. sharedClaim names the per-build PVC once
-// it holds the build's inputs; the pod that first mounts it passes "", since
-// the PVC binds wherever that pod runs.
-func (r *ImageBuildReconciler) buildNodeSelector(ctx context.Context, build *automotivev1alpha1.ImageBuild, config *automotivev1alpha1.OperatorConfig, sharedClaim string) (map[string]string, error) {
-	var configured map[string]string
-	if config.Spec.OSBuilds != nil {
-		configured = config.Spec.OSBuilds.NodeSelector
-	}
+// buildCacheNodeAffinity returns the nodes that can mount the workspace's
+// build-cache volume, or nil when any can: the build keeps no cache, or its PVC
+// is unbound and binds where the build task first runs. The scheduler follows a
+// pod's own volumes, but only the build task mounts the cache, and its node is
+// chosen by pods that don't: the first to mount the per-build PVC, which binds
+// where that pod runs, and Tekton's affinity assistant, which every task pod
+// follows. Those carry this as node affinity. The assistant mounts the shared
+// workspace's PVC itself, so that volume needs none.
+func (r *ImageBuildReconciler) buildCacheNodeAffinity(ctx context.Context, build *automotivev1alpha1.ImageBuild) (*corev1.NodeSelector, error) {
 	if build.Spec.BuildCachePVC == "" {
-		return configured, nil
+		return nil, nil
 	}
-	claims := []string{build.Spec.BuildCachePVC}
-	if sharedClaim != "" {
-		claims = append(claims, sharedClaim)
+	volume, err := r.claimedVolume(ctx, build.Namespace, build.Spec.BuildCachePVC)
+	if err != nil || volume == nil || volume.Spec.NodeAffinity == nil {
+		return nil, err
 	}
-	volumes := make([]*corev1.PersistentVolume, 0, len(claims))
-	for _, claim := range claims {
-		volume, err := r.claimedVolume(ctx, build.Namespace, claim)
-		if err != nil {
-			return nil, err
+	return volume.Spec.NodeAffinity.Required, nil
+}
+
+// andNodeSelectors returns the selector of the nodes both a and b allow, where
+// nil allows every node. A selector allows a node that any one of its terms
+// allows, so the result pairs every term of a with every term of b.
+func andNodeSelectors(a, b *corev1.NodeSelector) *corev1.NodeSelector {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	terms := make([]corev1.NodeSelectorTerm, 0, len(a.NodeSelectorTerms)*len(b.NodeSelectorTerms))
+	for _, x := range a.NodeSelectorTerms {
+		for _, y := range b.NodeSelectorTerms {
+			terms = append(terms, corev1.NodeSelectorTerm{
+				MatchExpressions: slices.Concat(x.MatchExpressions, y.MatchExpressions),
+				MatchFields:      slices.Concat(x.MatchFields, y.MatchFields),
+			})
 		}
-		if volume != nil {
-			volumes = append(volumes, volume)
-		}
 	}
-	return nodeSelectorFor(configured, volumes)
+	return &corev1.NodeSelector{NodeSelectorTerms: terms}
 }
 
 // claimedVolume returns the volume a PVC is bound to, or nil while the PVC is
@@ -97,89 +104,4 @@ func (r *ImageBuildReconciler) claimedVolume(ctx context.Context, namespace, nam
 		return nil, fmt.Errorf("reading volume %s of PVC %s: %w", claim.Spec.VolumeName, name, err)
 	}
 	return volume, nil
-}
-
-// labelValues maps node labels to the values a node may have for each.
-type labelValues map[string][]string
-
-// and returns the labels a and b both allow, or false when they allow no node.
-func (a labelValues) and(b labelValues) (labelValues, bool) {
-	both := make(labelValues, len(a)+len(b))
-	maps.Copy(both, a)
-	for key, values := range b {
-		if have, ok := both[key]; ok {
-			values = slices.DeleteFunc(slices.Clone(have), func(value string) bool { return !slices.Contains(values, value) })
-		}
-		if len(values) == 0 {
-			return nil, false
-		}
-		both[key] = values
-	}
-	return both, true
-}
-
-// nodeSelectorFor narrows the configured node selector to nodes that can mount
-// every volume. A volume's required node affinity may offer a choice, such as
-// either zone of a regional disk, which a node selector cannot, so it takes the
-// first choice that the configured selector and the other volumes allow. A node
-// selector can only require label values, so affinity on node fields or with
-// operators other than In fails the build.
-func nodeSelectorFor(configured map[string]string, volumes []*corev1.PersistentVolume) (map[string]string, error) {
-	start := make(labelValues, len(configured))
-	for key, value := range configured {
-		start[key] = []string{value}
-	}
-	options := []labelValues{start}
-	for _, volume := range volumes {
-		terms, err := volumeTerms(volume)
-		if err != nil {
-			return nil, err
-		}
-		var narrowed []labelValues
-		for _, option := range options {
-			for _, term := range terms {
-				if both, ok := option.and(term); ok {
-					narrowed = append(narrowed, both)
-				}
-			}
-		}
-		if len(narrowed) == 0 {
-			return nil, fmt.Errorf("no node that osBuilds.nodeSelector %v allows can mount both volume %s and the build's other volumes: %w", configured, volume.Name, errTerminalConfig)
-		}
-		options = narrowed
-	}
-	selector := make(map[string]string, len(options[0]))
-	for key, values := range options[0] {
-		selector[key] = values[0]
-	}
-	return selector, nil
-}
-
-// volumeTerms returns the choices a volume's required node affinity offers, one
-// per term: a node with the labels of any one term can mount the volume.
-func volumeTerms(volume *corev1.PersistentVolume) ([]labelValues, error) {
-	affinity := volume.Spec.NodeAffinity
-	if affinity == nil || affinity.Required == nil {
-		return []labelValues{{}}, nil
-	}
-	unsupported := fmt.Errorf("volume %s has node affinity a node selector cannot express: %w", volume.Name, errTerminalConfig)
-	terms := make([]labelValues, 0, len(affinity.Required.NodeSelectorTerms))
-	for _, term := range affinity.Required.NodeSelectorTerms {
-		if len(term.MatchFields) > 0 {
-			return nil, unsupported
-		}
-		labels, satisfiable := labelValues{}, true
-		for _, requirement := range term.MatchExpressions {
-			if requirement.Operator != corev1.NodeSelectorOpIn {
-				return nil, unsupported
-			}
-			if satisfiable {
-				labels, satisfiable = labels.and(labelValues{requirement.Key: requirement.Values})
-			}
-		}
-		if satisfiable {
-			terms = append(terms, labels)
-		}
-	}
-	return terms, nil
 }

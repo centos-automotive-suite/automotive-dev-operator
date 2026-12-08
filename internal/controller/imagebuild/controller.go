@@ -1156,7 +1156,7 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 	if err != nil {
 		return err
 	}
-	nodeSelector, err := r.buildNodeSelector(ctx, imageBuild, operatorConfig, uploadsClaim(imageBuild))
+	cacheAffinity, err := r.buildCacheNodeAffinity(ctx, imageBuild)
 	if err != nil {
 		return err
 	}
@@ -1174,7 +1174,7 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 		flash:             flash,
 		manifestConfigMap: manifestConfigMapName(imageBuild),
 		flashAuthSecret:   flashAuthSecret,
-		nodeSelector:      nodeSelector,
+		cacheAffinity:     cacheAffinity,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to plan PipelineRun: %w", err)
@@ -1662,9 +1662,9 @@ func (r *ImageBuildReconciler) createUploadPod(ctx context.Context, imageBuild *
 	}
 	// The upload pod is the first consumer of the per-build PVC, which binds
 	// where the pod runs, so the pod runs where the build can also mount the
-	// workspace's build-cache PVC. Placing it first leaves nothing behind when
-	// the build can't be placed.
-	nodeSelector, err := r.buildNodeSelector(ctx, imageBuild, operatorConfig, "")
+	// workspace's build-cache PVC. Reading it first leaves nothing behind when
+	// the cache is gone.
+	cacheAffinity, err := r.buildCacheNodeAffinity(ctx, imageBuild)
 	if err != nil {
 		return err
 	}
@@ -1793,29 +1793,31 @@ func (r *ImageBuildReconciler) createUploadPod(ctx context.Context, imageBuild *
 	// Apply the same scheduling constraints used by build pods so the upload
 	// pod lands in the same AZ and architecture, ensuring the WaitForFirstConsumer
 	// PVC is provisioned on a topology reachable by the build pod.
-	if len(nodeSelector) > 0 {
-		pod.Spec.NodeSelector = nodeSelector
+	if operatorConfig.Spec.OSBuilds != nil && len(operatorConfig.Spec.OSBuilds.NodeSelector) > 0 {
+		pod.Spec.NodeSelector = operatorConfig.Spec.OSBuilds.NodeSelector
 	}
 	if operatorConfig.Spec.OSBuilds != nil && len(operatorConfig.Spec.OSBuilds.Tolerations) > 0 {
 		pod.Spec.Tolerations = operatorConfig.Spec.OSBuilds.Tolerations
 	}
+	required := cacheAffinity
 	if imageBuild.Spec.Architecture != "" {
-		pod.Spec.Affinity = &corev1.Affinity{
-			NodeAffinity: &corev1.NodeAffinity{
-				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
-					NodeSelectorTerms: []corev1.NodeSelectorTerm{
+		required = andNodeSelectors(&corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{
+				{
+					MatchExpressions: []corev1.NodeSelectorRequirement{
 						{
-							MatchExpressions: []corev1.NodeSelectorRequirement{
-								{
-									Key:      corev1.LabelArchStable,
-									Operator: corev1.NodeSelectorOpIn,
-									Values:   []string{controllerutils.NormalizeArchToK8s(imageBuild.Spec.Architecture)},
-								},
-							},
+							Key:      corev1.LabelArchStable,
+							Operator: corev1.NodeSelectorOpIn,
+							Values:   []string{controllerutils.NormalizeArchToK8s(imageBuild.Spec.Architecture)},
 						},
 					},
 				},
 			},
+		}, cacheAffinity)
+	}
+	if required != nil {
+		pod.Spec.Affinity = &corev1.Affinity{
+			NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: required},
 		}
 	}
 

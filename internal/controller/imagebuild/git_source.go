@@ -357,12 +357,12 @@ func (r *ImageBuildReconciler) gitSourcePodTemplate(ctx context.Context, ib *api
 	}
 	// The checkout is the first pod to mount the build's PVC, which binds where
 	// it runs, so Git pods run where the build can also mount the cache.
-	nodeSelector, err := r.buildNodeSelector(ctx, ib, op, "")
+	required, err := r.buildCacheNodeAffinity(ctx, ib)
 	if err != nil {
 		return nil, err
 	}
-	template.NodeSelector = nodeSelector
 	if op.Spec.OSBuilds != nil {
+		template.NodeSelector = op.Spec.OSBuilds.NodeSelector
 		template.Tolerations = op.Spec.OSBuilds.Tolerations
 	}
 	if config != nil && config.RuntimeClassName != "" {
@@ -372,11 +372,12 @@ func (r *ImageBuildReconciler) gitSourcePodTemplate(ctx context.Context, ib *api
 		template.RuntimeClassName = &ib.Spec.RuntimeClassName
 	}
 	if ib.Spec.Architecture != "" {
-		template.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
-				MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelArchStable, Operator: corev1.NodeSelectorOpIn, Values: []string{controllerutils.NormalizeArchToK8s(ib.Spec.Architecture)}}},
-			}}},
-		}}
+		required = andNodeSelectors(&corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelArchStable, Operator: corev1.NodeSelectorOpIn, Values: []string{controllerutils.NormalizeArchToK8s(ib.Spec.Architecture)}}},
+		}}}, required)
+	}
+	if required != nil {
+		template.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: required}}
 	}
 	return template, nil
 }
