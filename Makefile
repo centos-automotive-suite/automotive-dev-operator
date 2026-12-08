@@ -51,8 +51,10 @@ ifeq ($(USE_IMAGE_DIGESTS), true)
 	BUNDLE_GEN_FLAGS += --use-image-digests
 endif
 
-# Set the Operator SDK version to use. By default, what is installed on the system is used.
+# Set the Operator SDK version to use for local builds. By default, what is installed on the system is used.
 # This is useful for CI or a project to utilize a specific version of the operator-sdk toolkit.
+# CI does not use this: the Konflux bundle pipelines take operator-sdk from
+# quay.io/operator-framework/operator-sdk, which MintMaker keeps up to date.
 OPERATOR_SDK_VERSION ?= v1.42.0
 # Image URL to use all building/pushing image targets
 IMG ?= $(IMAGE_TAG_BASE):v$(VERSION)
@@ -326,6 +328,9 @@ bundle-push: ## Push the bundle image.
 .PHONY: opm
 OPM = $(LOCALBIN)/opm
 opm: ## Download opm locally if necessary.
+# The version below is for local builds. CI extracts opm from
+# quay.io/operator-framework/opm (see .tekton/catalog-*.yaml), which Renovate
+# tracks via a custom manager in renovate.json.
 ifeq (,$(wildcard $(OPM)))
 ifeq (,$(shell which opm 2>/dev/null))
 	@{ \

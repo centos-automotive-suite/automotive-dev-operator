@@ -10,6 +10,20 @@
       "gomodVendor"
     ]
   },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "opm is extracted from its image by hack/konflux/install-tool-from-image.sh rather than used as a step image, so its tag is not picked up by the docker manager; track it here",
+      "fileMatch": [
+        "^\\.tekton/catalog-(push|pull-request)\\.yaml$"
+      ],
+      "matchStrings": [
+        "quay\\.io/(?<depName>operator-framework/opm):(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "datasourceTemplate": "docker",
+      "registryUrlTemplate": "https://quay.io"
+    }
+  ],
   "packageRules": [
     {
       "description": "Disable Renovate for self-referential operator images",
