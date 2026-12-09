@@ -367,6 +367,26 @@ func TestResolveWorkspaceForBuild_GrantsExportToBuild(t *testing.T) {
 	}
 }
 
+// A workspace created for a build runs where the build runs. Without an
+// architecture of its own, its pod is pinned to the workspace default, which
+// leaves it Pending on a cluster with no node of that architecture.
+func TestResolveWorkspaceForBuild_AutoCreatedWorkspaceTakesBuildArchitecture(t *testing.T) {
+	a, _ := stubWorkspaceGrants(t)
+	k8sClient := newFakeClient()
+	req := &buildcontract.BuildRequest{Architecture: "amd64"}
+
+	if _, err := a.resolveWorkspaceForBuild(context.Background(), k8sClient, "default", "bob-ws", "bob", req); err != nil {
+		t.Fatal(err)
+	}
+	ws := &automotivev1alpha1.Workspace{}
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "bob-ws"}, ws); err != nil {
+		t.Fatal(err)
+	}
+	if ws.Spec.Architecture != "amd64" {
+		t.Fatalf("workspace architecture = %q, want the build's amd64", ws.Spec.Architecture)
+	}
+}
+
 // A workspace build passes on only an explicit --lease; the controller gives
 // the flash task the workspace's lease to reuse while it fits.
 func TestResolveWorkspaceForBuild_LeavesWorkspaceLeaseOutOfFlashLeaseName(t *testing.T) {

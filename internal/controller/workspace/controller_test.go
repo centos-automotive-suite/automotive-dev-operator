@@ -9,6 +9,7 @@ import (
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -873,6 +874,78 @@ func TestBuildPod_PreservesWorkspaceConfig(t *testing.T) {
 	}
 	if !foundTmpfs {
 		t.Error("expected tmpfs-build volume")
+	}
+}
+
+// A workspace without resources of its own, such as one created for a build,
+// gets the OperatorConfig's workspace defaults.
+func TestBuildPod_Resources(t *testing.T) {
+	configured := &corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("2"),
+			corev1.ResourceMemory: resource.MustParse("4Gi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceMemory: resource.MustParse("8Gi"),
+		},
+	}
+	own := &corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+	}
+	fixed := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("500m"),
+			corev1.ResourceMemory: resource.MustParse("512Mi"),
+		},
+	}
+
+	tests := []struct {
+		name      string
+		resources *corev1.ResourceRequirements
+		wsConfig  *automotivev1alpha1.WorkspacesConfig
+		want      corev1.ResourceRequirements
+	}{
+		{
+			name:     "configured defaults when the workspace sets none",
+			wsConfig: &automotivev1alpha1.WorkspacesConfig{Resources: configured},
+			want:     *configured,
+		},
+		{
+			name:      "workspace resources win over configured defaults",
+			resources: own,
+			wsConfig:  &automotivev1alpha1.WorkspacesConfig{Resources: configured},
+			want:      *own,
+		},
+		{
+			name: "fixed defaults without workspaces config",
+			want: fixed,
+		},
+		{
+			name:     "fixed defaults when workspaces config sets no resources",
+			wsConfig: &automotivev1alpha1.WorkspacesConfig{},
+			want:     fixed,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := &automotivev1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-ws", Namespace: "default"},
+				Spec: automotivev1alpha1.WorkspaceSpec{
+					Architecture: "amd64",
+					Resources:    tt.resources,
+				},
+				Status: automotivev1alpha1.WorkspaceStatus{PVCName: "test-ws-workspace"},
+			}
+			operatorConfig := &automotivev1alpha1.OperatorConfig{
+				Spec: automotivev1alpha1.OperatorConfigSpec{Workspaces: tt.wsConfig},
+			}
+			pod := (&Reconciler{Scheme: newTestScheme()}).buildPod(ws, operatorConfig)
+			if got := pod.Spec.Containers[0].Resources; !equality.Semantic.DeepEqual(got, tt.want) {
+				t.Errorf("workspace container resources = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

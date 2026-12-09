@@ -653,7 +653,7 @@ chown -R 1000:1000 /workspace/src /workspace/cache /workspace/.cache /workspace/
 				Command:         command,
 				WorkingDir:      workingDir,
 				Env:             env,
-				Resources:       resourcesOrDefaults(ws.Spec.Resources),
+				Resources:       resolveWorkspaceResources(ws, wsConfig),
 				SecurityContext: secCtx,
 				VolumeMounts:    volumeMounts,
 			},
@@ -841,8 +841,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-func resourcesOrDefaults(r *corev1.ResourceRequirements) corev1.ResourceRequirements {
-	if r != nil {
+func resolveWorkspaceResources(ws *automotivev1alpha1.Workspace, wsConfig *automotivev1alpha1.WorkspacesConfig) corev1.ResourceRequirements {
+	if ws.Spec.Resources != nil {
+		return *ws.Spec.Resources
+	}
+	if r := wsConfig.GetResources(); r != nil {
 		return *r
 	}
 	return corev1.ResourceRequirements{
