@@ -1004,6 +1004,7 @@ func (a *APIServer) resolveWorkspaceForBuild(ctx context.Context, k8sClient clie
 				Namespace: namespace,
 			},
 			Spec: automotivev1alpha1.WorkspaceSpec{
+				Architecture: string(req.Architecture),
 				Owner:        requester,
 				PVCSize:      wsConfig.GetPVCSize(),
 				StorageClass: wsConfig.GetStorageClass(),
