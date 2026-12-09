@@ -130,9 +130,84 @@ func assertBuilderCacheSuccess(t *testing.T, entrypoint string, tc builderCacheC
 	if tc.pushes > 0 {
 		digestChar = "b"
 	}
-	want := "registry.example:5000/test/aib-build@sha256:" + strings.Repeat(digestChar, 64)
+	want := testRouteRegistry + "/test/aib-build@sha256:" + strings.Repeat(digestChar, 64)
 	if !strings.Contains(out, "SUCCESS <"+want+">") {
 		t.Errorf("result does not pin the consumed builder\n%s", out)
+	}
+	assertBuilderRegistryIO(t, dir, out, testInternalRegistry)
+}
+
+const (
+	testRouteRegistry    = "registry.example:5000"
+	testInternalRegistry = "internal.example:5000"
+)
+
+// assertBuilderRegistryIO checks that every builder cache registry operation used host.
+func assertBuilderRegistryIO(t *testing.T, dir, out, host string) {
+	t.Helper()
+	ops := 0
+	for line := range strings.SplitSeq(out, "\n") {
+		for _, event := range []string{"PIN <", "PULL <", "PUSH <"} {
+			if !strings.HasPrefix(line, event) {
+				continue
+			}
+			ops++
+			ref := strings.TrimPrefix(strings.TrimPrefix(line, event), "docker://")
+			if !strings.HasPrefix(ref, host+"/") {
+				t.Errorf("registry operation does not use %s: %s\n%s", host, line, out)
+			}
+		}
+	}
+	if ops == 0 {
+		t.Errorf("no registry operations recorded\n%s", out)
+	}
+	if lookup, err := os.ReadFile(filepath.Join(dir, "lookup")); err == nil &&
+		!strings.HasPrefix(strings.TrimPrefix(string(lookup), "docker://"), host+"/") {
+		t.Errorf("cache inspect does not use %s: %s", host, lookup)
+	}
+}
+
+// Large builder pushes through the route can be reset by the ingress load
+// balancer (#866), so registry I/O uses the internal service when it is trusted
+// and reachable, while the recorded builder keeps the route host.
+func TestBuilderCacheRegistryIO(t *testing.T) {
+	for _, entrypoint := range []string{"build", "prepare"} {
+		for _, tc := range []struct {
+			mode, route, io, result string
+		}{
+			{mode: "internal", route: testRouteRegistry, io: testInternalRegistry, result: testRouteRegistry},
+			{mode: "no-ca", route: testRouteRegistry, io: testRouteRegistry, result: testRouteRegistry},
+			{mode: "unreachable", route: testRouteRegistry, io: testRouteRegistry, result: testRouteRegistry},
+			{mode: "internal", route: testInternalRegistry, io: testInternalRegistry, result: testInternalRegistry},
+		} {
+			t.Run(entrypoint+"/"+tc.mode+"/"+tc.route, func(t *testing.T) {
+				dir := t.TempDir()
+				body := strings.Replace(builderCacheTestScript(t, entrypoint, dir),
+					"CLUSTER_REGISTRY_ROUTE="+testRouteRegistry+"\n", "CLUSTER_REGISTRY_ROUTE="+tc.route+"\n", 1)
+				cmd := exec.Command("bash", "-c", body)
+				cmd.Env = append(os.Environ(), "TEST_DIR="+dir, "RESULT_PATH="+filepath.Join(dir, "result"),
+					"SCENARIO=changed", "REBUILD_BUILDER=false", "BUILDER_CACHE_POLICY=validate", "TEST_REGISTRY_IO="+tc.mode)
+				output, err := cmd.CombinedOutput()
+				out := string(output)
+				if err != nil {
+					t.Fatalf("%v\n%s", err, out)
+				}
+				if strings.Count(out, "PUSH <") != 1 {
+					t.Fatalf("expected one push\n%s", out)
+				}
+				assertBuilderRegistryIO(t, dir, out, tc.io)
+				want := tc.result + "/test/aib-build@sha256:" + strings.Repeat("b", 64)
+				if !strings.Contains(out, "SUCCESS <"+want+">") {
+					t.Errorf("result is not the route reference of the pushed digest, want %s\n%s", want, out)
+				}
+				if tc.mode == "unreachable" && !strings.Contains(out, "WARNING: internal registry") {
+					t.Errorf("fallback to the route is not reported\n%s", out)
+				}
+				if tc.route == testInternalRegistry && strings.Contains(out, "PROBE") {
+					t.Errorf("probed the internal registry although the route is the internal service\n%s", out)
+				}
+			})
+		}
 	}
 }
 
@@ -230,6 +305,38 @@ func TestBuilderCacheEmbeddedInBothTasks(t *testing.T) {
 	}
 }
 
+// A cluster builder given by tag is resolved to a digest once; the pull must use
+// that digest so a competing push that moves the tag cannot swap the helper.
+func TestClusterBuilderTagPullsResolvedDigest(t *testing.T) {
+	for _, registry := range []string{testRouteRegistry, testInternalRegistry} {
+		t.Run(registry, func(t *testing.T) {
+			dir := t.TempDir()
+			body := strings.Replace(builderCacheTestScript(t, "build", dir),
+				"PREPARES_BUILDER=true\n", "PREPARES_BUILDER=false\n", 1)
+			body = strings.Replace(body, "BUILDER_IMAGE=\n", "BUILDER_IMAGE="+registry+"/test/aib-build:chosen\n", 1)
+			// The pin removes its auth file; the harness pull then falls back to REGISTRY_AUTH_FILE.
+			if err := os.WriteFile(filepath.Join(dir, "auth"), []byte("auth"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", "-c", body)
+			cmd.Env = append(os.Environ(), "TEST_DIR="+dir, "RESULT_PATH="+filepath.Join(dir, "result"),
+				"SCENARIO=unchanged", "REBUILD_BUILDER=false", "BUILDER_CACHE_POLICY=validate")
+			output, err := cmd.CombinedOutput()
+			out := string(output)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			want := registry + "/test/aib-build@sha256:" + strings.Repeat("a", 64)
+			if !strings.Contains(out, "PULL <docker://"+want+">") {
+				t.Errorf("did not pull the resolved digest %s\n%s", want, out)
+			}
+			if !strings.Contains(out, "SUCCESS <"+want+">") {
+				t.Errorf("result does not pin the consumed builder\n%s", out)
+			}
+		})
+	}
+}
+
 func TestProvidedBuilderSkipsFreshnessCheck(t *testing.T) {
 	for _, entrypoint := range []string{"build", "prepare"} {
 		t.Run(entrypoint, func(t *testing.T) {
@@ -268,7 +375,10 @@ set -e
 PREPARES_BUILDER=true
 PULLS_BUILDER=true
 CLUSTER_REGISTRY_ROUTE=registry.example:5000
+INTERNAL_REGISTRY=internal.example:5000
 REGISTRY="$CLUSTER_REGISTRY_ROUTE"
+SERVICE_CA_FILE="$TEST_DIR/service-ca.crt"
+[ "${TEST_REGISTRY_IO:-internal}" = no-ca ] || printf ca > "$SERVICE_CA_FILE"
 REGISTRY_AUTH_FILE="$TEST_DIR/auth"
 NAMESPACE=test
 DISTRO=autosd
@@ -290,7 +400,12 @@ PUSH_DIGEST=sha256:$(printf 'b%.0s' {1..64})
 create_service_account_auth() { printf auth > "$2"; }
 mktemp() { command mktemp "$TEST_DIR/${1##*/}"; }
 emit_progress() { printf 'PROGRESS <%s> <%s> <%s>\n' "$@"; }
-setup_cluster_auth() { printf auth > "$REGISTRY_AUTH_FILE"; }
+setup_cluster_auth() { REGISTRY="${1:-$INTERNAL_REGISTRY}"; printf auth > "$REGISTRY_AUTH_FILE"; }
+curl() {
+  printf 'PROBE' >&2; printf ' <%s>' "$@" >&2; printf '\n' >&2
+  if [ "${TEST_REGISTRY_IO:-internal}" = unreachable ]; then printf 000; return 7; fi
+  printf 401
+}
 setup_container_config() { :; }
 setup_var_tmp() { :; }
 install_custom_ca_certs() { :; }

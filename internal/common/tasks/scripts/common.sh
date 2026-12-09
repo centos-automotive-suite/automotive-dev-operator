@@ -35,6 +35,9 @@ log_elapsed() {
 }
 
 INTERNAL_REGISTRY="image-registry.openshift-image-registry.svc:5000"
+# OpenShift projects the service CA, which signs INTERNAL_REGISTRY, into every pod.
+# shellcheck disable=SC2034 # used by builder_cache.sh, prepended alongside common.sh
+SERVICE_CA_FILE="/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"
 OSBUILD_PATH="/usr/bin/osbuild"
 OSBUILD_STORE="/_build"
 OSBUILD_RUN="/run/osbuild/"
