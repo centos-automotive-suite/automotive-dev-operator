@@ -16,6 +16,7 @@ import (
 type Options struct {
 	Connection *commandopts.Connection
 	Output     *commandopts.Output
+	List       *commandopts.List
 	Callback   *commandopts.Callback
 	Registry   *commandopts.Registry
 	S3         *commandopts.S3
@@ -168,6 +169,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 		&opts.Connection.AuthToken, "token", os.Getenv("CAIB_TOKEN"),
 		"Bearer token for authentication (e.g., OpenShift access token)",
 	)
+	listCmd.Flags().BoolVar(&opts.List.AllUsers, "all", false, "list builds from all users, not only your own")
 	showCmd.Flags().StringVar(
 		&opts.Connection.ServerURL, "server", defaultServer, "REST API server base URL (e.g. https://api.example)",
 	)
@@ -500,8 +502,16 @@ Examples:
 func newListCmd(opts Options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List existing ImageBuilds",
-		Run:   opts.RunList,
+		Short: "List your ImageBuilds",
+		Long: `List the ImageBuilds you created, newest first.
+
+Examples:
+  # List your builds
+  caib image list
+
+  # List builds from all users
+  caib image list --all`,
+		Run: opts.RunList,
 	}
 }
 

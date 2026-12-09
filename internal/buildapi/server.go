@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1533,6 +1534,15 @@ func (a *APIServer) createBuild(c *gin.Context) {
 func (a *APIServer) listBuilds(c *gin.Context) {
 	namespace := resolveNamespace()
 	limit, offset := parsePagination(c)
+	var allUsers bool
+	switch c.DefaultQuery("all", "false") {
+	case "true":
+		allUsers = true
+	case "false":
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "all must be true or false"})
+		return
+	}
 
 	k8sClient, err := a.getK8sClientOrFail(c)
 	if err != nil {
@@ -1544,6 +1554,15 @@ func (a *APIServer) listBuilds(c *gin.Context) {
 	if err := k8sClient.List(ctx, list, client.InNamespace(namespace)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("error listing builds: %v", err)})
 		return
+	}
+
+	// A user lists their own builds unless they ask for everyone's. Filter
+	// before paginating, so that other users' builds don't take up slots in a page.
+	if !allUsers {
+		requester := a.resolveRequester(c)
+		list.Items = slices.DeleteFunc(list.Items, func(b automotivev1alpha1.ImageBuild) bool {
+			return b.Annotations[labels.RequestedBy] != requester
+		})
 	}
 
 	// Sort by creation time, newest first

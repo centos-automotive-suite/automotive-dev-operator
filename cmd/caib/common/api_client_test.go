@@ -150,7 +150,7 @@ func TestExecuteWithReauth_DoesNotCacheRejectedToken(t *testing.T) {
 	token := rejected
 
 	err := ExecuteWithReauth(apiSrv.URL, &token, false, func(client *buildapiclient.Client) error {
-		_, listErr := client.ListBuilds(context.Background())
+		_, listErr := client.ListBuilds(context.Background(), false)
 		return listErr
 	})
 	if err == nil {

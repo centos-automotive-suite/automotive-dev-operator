@@ -17,6 +17,11 @@ type Output struct {
 	Dir        string
 }
 
+// List holds settings for commands that list builds.
+type List struct {
+	AllUsers bool
+}
+
 // Callback holds callback settings shared by commands.
 type Callback struct {
 	ExternalID string
