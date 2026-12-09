@@ -785,6 +785,9 @@ components:
           type: string
         flashEnabled:
           type: boolean
+        flashExporterName:
+          description: Target a specific Jumpstarter exporter by name (jmp create lease -n). Mutually exclusive with flashExporterSelector.
+          type: string
         flashExporterSelector:
           type: string
         flashLeaseDuration:
@@ -1137,6 +1140,9 @@ components:
         clientConfig:
           type: string
           writeOnly: true
+        exporterName:
+          description: Target a specific Jumpstarter exporter/device by name (jmp create lease -n). Mutually exclusive with exporterSelector.
+          type: string
         exporterSelector:
           type: string
         externalId:
@@ -1229,6 +1235,9 @@ components:
         available:
           description: Whether Jumpstarter is installed in the cluster
           type: boolean
+        exporterName:
+          description: Specific Jumpstarter exporter/device targeted for flash
+          type: string
         exporterSelector:
           description: Label selector for matching Jumpstarter exporters
           type: string

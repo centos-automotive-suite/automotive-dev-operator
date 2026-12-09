@@ -92,6 +92,28 @@ func TestValidateLeaseTags(t *testing.T) {
 	}
 }
 
+func TestValidateExporterTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, exporterName, selector string
+		valid                        bool
+	}{
+		{"neither", "", "", true},
+		{"name only", "rpi-5", "", true},
+		{"selector only", "", "board=rpi", true},
+		{"both", "rpi-5", "board=rpi", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateExporterTarget(tc.exporterName, tc.selector)
+			if (err == nil) != tc.valid {
+				t.Fatalf("error = %v, want valid=%t", err, tc.valid)
+			}
+			if err != nil && !strings.Contains(err.Error(), "mutually exclusive") {
+				t.Errorf("error %q does not explain the conflict", err)
+			}
+		})
+	}
+}
+
 func TestValidateAndJoinLeaseTags(t *testing.T) {
 	tests := []struct {
 		name    string

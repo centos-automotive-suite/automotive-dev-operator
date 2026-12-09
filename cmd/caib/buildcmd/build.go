@@ -539,6 +539,9 @@ func (h *Handler) applyNotificationOptions(req *buildcontract.BuildRequest) erro
 }
 
 func (h *Handler) validateFlashLeaseFlags(cmd *cobra.Command) error {
+	if err := common.ValidateExporterTarget(h.opts.Flash.ExporterName, h.opts.Flash.ExporterSelector); err != nil {
+		return err
+	}
 	if h.opts.Flash.AfterBuild && h.opts.Flash.LeaseName != "" && cmd.Flags().Changed("lease-duration") {
 		return common.NewActionableError(
 			fmt.Errorf("--lease and --lease-duration are mutually exclusive"),
@@ -574,6 +577,7 @@ func (h *Handler) applyFlashOptions(req *buildcontract.BuildRequest, pushRequire
 	}
 	req.FlashCmd = h.opts.Flash.Cmd
 	req.FlashExporterSelector = h.opts.Flash.ExporterSelector
+	req.FlashExporterName = h.opts.Flash.ExporterName
 	req.FlashLeaseTags, err = common.ValidateAndJoinLeaseTags(&h.opts.Flash.LeaseTags)
 	if err != nil {
 		return err
@@ -948,7 +952,7 @@ func (h *Handler) RunDisk(cmd *cobra.Command, args []string) {
 		return
 	}
 
-	validateFlash := h.opts.Flash.AfterBuild && h.opts.Flash.ExporterSelector == ""
+	validateFlash := h.opts.Flash.AfterBuild && h.opts.Flash.ExporterSelector == "" && h.opts.Flash.ExporterName == ""
 	operatorConfig, cfgErr := h.fetchTargetDefaults(ctx, api, h.opts.Build.Target, validateFlash)
 	if cfgErr != nil {
 		h.handleError(cfgErr)
@@ -1054,7 +1058,7 @@ func (h *Handler) runManifestBuild(ctx context.Context, cmd *cobra.Command, mani
 
 	h.resolveTarget(cmd, common.ManifestTarget(manifestBytes))
 
-	validateFlash := gitSource == nil && h.opts.Flash.AfterBuild && h.opts.Flash.ExporterSelector == ""
+	validateFlash := gitSource == nil && h.opts.Flash.AfterBuild && h.opts.Flash.ExporterSelector == "" && h.opts.Flash.ExporterName == ""
 	operatorConfig, cfgErr := h.fetchTargetDefaults(ctx, api, h.opts.Build.Target, validateFlash)
 	if cfgErr != nil {
 		h.handleError(cfgErr)

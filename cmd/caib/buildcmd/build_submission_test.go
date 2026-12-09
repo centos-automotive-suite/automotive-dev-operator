@@ -64,6 +64,7 @@ func TestManifestBuildSubmission(t *testing.T) {
 				opts.Callback.URL, opts.Callback.SecretFile, opts.Callback.ExternalID = "https://receiver.example/result", filepath.Join(root, "callback.secret"), "external-id"
 				opts.Flash.AfterBuild, opts.Flash.JumpstarterClient = true, filepath.Join(root, "client.yaml")
 				opts.Flash.LeaseName, opts.Flash.LeaseDuration = "existing-lease", "unused-duration"
+				opts.Flash.ExporterName = "rpi-5"
 				opts.S3.Bucket, opts.S3.CredentialsSecret = "artifacts", "s3-secret"
 				opts.Build.ArtifactName = "named-disk"
 				if git {
@@ -230,7 +231,7 @@ func assertManifestExports(t *testing.T, req *buildcontract.BuildRequest, opts O
 	if req.RegistryCredentials == nil || req.RegistryCredentials.Username != "test-user" || req.ExportOCI != opts.Registry.ExportOCI || req.S3Bucket != "artifacts" || req.S3CredentialsSecretName != "s3-secret" {
 		t.Fatalf("export options changed: %+v", req)
 	}
-	if !req.FlashEnabled || req.FlashLeaseName != "existing-lease" || req.FlashLeaseDuration != "" || req.FlashClientConfig != base64.StdEncoding.EncodeToString([]byte(clientConfig)) || req.ExternalID != "external-id" || req.Callback == nil || req.Callback.Secret != base64.StdEncoding.EncodeToString([]byte(callbackSecret)) {
+	if !req.FlashEnabled || req.FlashLeaseName != "existing-lease" || req.FlashLeaseDuration != "" || req.FlashExporterName != "rpi-5" || req.FlashClientConfig != base64.StdEncoding.EncodeToString([]byte(clientConfig)) || req.ExternalID != "external-id" || req.Callback == nil || req.Callback.Secret != base64.StdEncoding.EncodeToString([]byte(callbackSecret)) {
 		t.Fatalf("flash/notification options changed: %+v", req)
 	}
 }

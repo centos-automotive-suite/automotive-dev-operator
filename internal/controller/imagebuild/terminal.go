@@ -22,7 +22,21 @@ import (
 const (
 	pipelineTaskPushDisk = "push-disk-artifact"
 	pipelineTaskFlash    = "flash-image"
+	kindTaskRun          = "TaskRun"
 )
+
+// pipelineRanFlash reports whether the pipeline created its flash TaskRun. A
+// flash task skipped by a When expression has no child reference, which is
+// what a pipeline from before named-exporter support does when the selector
+// is empty.
+func pipelineRanFlash(pr *tekton.PipelineRun) bool {
+	for _, child := range pr.Status.ChildReferences {
+		if child.PipelineTaskName == pipelineTaskFlash && (child.Kind == "" || child.Kind == kindTaskRun) {
+			return true
+		}
+	}
+	return false
+}
 
 var errTerminalResultsPending = stderrors.New("terminal execution results are not settled")
 
@@ -110,7 +124,7 @@ func (r *ImageBuildReconciler) collectResults(ctx context.Context, ib *api.Image
 				ib.Status.BuilderImageUsed = results["builder-image"]
 			}
 			for _, child := range pr.Status.ChildReferences {
-				if child.Kind != "" && child.Kind != "TaskRun" {
+				if child.Kind != "" && child.Kind != kindTaskRun {
 					continue
 				}
 				if err := collectPipelineChild(ctx, reader, ib, child, requireSettled); err != nil {
@@ -230,7 +244,7 @@ func (r *ImageBuildReconciler) cancellationRuns(ctx context.Context, ib *api.Ima
 	}
 	for _, pr := range prs.Items {
 		for _, child := range pr.Status.ChildReferences {
-			if child.Kind != "" && child.Kind != "TaskRun" {
+			if child.Kind != "" && child.Kind != kindTaskRun {
 				continue
 			}
 			tr := &tekton.TaskRun{}

@@ -213,6 +213,7 @@ func printBuildDetails(st *buildcontract.BuildResponse) error {
 		rows = append(rows,
 			[2]string{"Jumpstarter Available", fmt.Sprintf("%t", st.Jumpstarter.Available)},
 			[2]string{"Jumpstarter Exporter", valueOrDash(st.Jumpstarter.ExporterSelector)},
+			[2]string{"Jumpstarter Exporter Name", valueOrDash(st.Jumpstarter.ExporterName)},
 			[2]string{"Jumpstarter Flash Cmd", valueOrDash(st.Jumpstarter.FlashCmd)},
 			[2]string{"Jumpstarter Lease ID", valueOrDash(st.Jumpstarter.LeaseID)},
 		)

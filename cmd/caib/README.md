@@ -158,6 +158,7 @@ caib image build <manifest.aib.yml> [flags]
 | `--flash` | `false` | Flash image to device after build completes (via Jumpstarter) |
 | `--client` | (auto-detected) | Path to Jumpstarter client config file |
 | `--exporter` | | Direct exporter selector (alternative to `--target` lookup) |
+| `--exporter-name` | | Target a specific exporter/device by name (`jmp create lease -n`; no target mapping needed; mutually exclusive with `--exporter`) |
 | `--flash-cmd` | | Override flash command (default: from OperatorConfig target mapping) |
 | `--lease-duration` | `03:00:00` | Device lease duration for flash (HH:MM:SS) |
 | `--lease` | | Existing Jumpstarter lease name (mutually exclusive with `--lease-duration`) |
@@ -274,6 +275,7 @@ caib image disk <container-ref> [flags]
 | `--flash` | `false` | Flash image to device after build completes (via Jumpstarter) |
 | `--client` | (auto-detected) | Path to Jumpstarter client config file |
 | `--exporter` | | Direct exporter selector (alternative to `--target` lookup) |
+| `--exporter-name` | | Target a specific exporter/device by name (`jmp create lease -n`; no target mapping needed; mutually exclusive with `--exporter`) |
 | `--flash-cmd` | | Override flash command (default: from OperatorConfig target mapping) |
 | `--lease-duration` | `03:00:00` | Device lease duration for flash (HH:MM:SS) |
 | `--lease` | | Existing Jumpstarter lease name (mutually exclusive with `--lease-duration`) |
@@ -341,6 +343,7 @@ caib image build-dev <manifest.aib.yml> [flags]
 | `--flash` | `false` | Flash image to device after build completes (via Jumpstarter) |
 | `--client` | (auto-detected) | Path to Jumpstarter client config file |
 | `--exporter` | | Direct exporter selector (alternative to `--target` lookup) |
+| `--exporter-name` | | Target a specific exporter/device by name (`jmp create lease -n`; no target mapping needed; mutually exclusive with `--exporter`) |
 | `--flash-cmd` | | Override flash command (default: from OperatorConfig target mapping) |
 | `--lease-duration` | `03:00:00` | Device lease duration for flash (HH:MM:SS) |
 | `--lease` | | Existing Jumpstarter lease name (mutually exclusive with `--lease-duration`) |
@@ -516,6 +519,7 @@ caib image flash <oci-registry-reference> [flags]
 | `-t`, `--target` | | Target platform for exporter lookup |
 | `--client` | (auto-detected) | Path to Jumpstarter client config file |
 | `--exporter` | | Direct exporter selector (alternative to `--target`) |
+| `--exporter-name` | | Target a specific exporter/device by name (`jmp create lease -n`; no target needed; mutually exclusive with `--exporter`) |
 | `--flash-cmd` | | Override flash command (default: from OperatorConfig target mapping) |
 | `--lease-duration` | `03:00:00` | Device lease duration (HH:MM:SS) |
 | `--lease` | | Existing Jumpstarter lease name (mutually exclusive with `--lease-duration`) |
@@ -534,6 +538,9 @@ caib image flash quay.io/org/disk:v1 --client ~/.jumpstarter/client.yaml --targe
 
 # Flash with explicit exporter selector
 caib image flash quay.io/org/disk:v1 --exporter "board-type=j784s4evm"
+
+# Flash to one named exporter/device (jmp create lease -n)
+caib image flash quay.io/org/disk:v1 --exporter-name rpi-5
 ```
 
 ### image logs

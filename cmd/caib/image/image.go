@@ -130,6 +130,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 	buildCmd.Flags().StringVar(&opts.Flash.LeaseName, "lease", "", "existing Jumpstarter lease name (mutually exclusive with --lease-duration)")
 	buildCmd.Flags().StringVar(&opts.Flash.Cmd, "flash-cmd", "", "override flash command (default: from OperatorConfig target mapping)")
 	buildCmd.Flags().StringVar(&opts.Flash.ExporterSelector, "exporter", "", "direct exporter selector for flash (alternative to --target lookup)")
+	buildCmd.Flags().StringVar(&opts.Flash.ExporterName, "exporter-name", "", "name of a specific Jumpstarter exporter/device to lease (jmp create lease -n; mutually exclusive with --exporter)")
 	buildCmd.Flags().StringArrayVar(&opts.Flash.LeaseTags, "lease-tag", []string{}, "tag for Jumpstarter lease (key=value, can be repeated)")
 	// Secure build
 	buildCmd.Flags().BoolVar(&opts.Build.SecureBuild, "secure", false, "use digest-pinned tasks and locked inputs for network-isolated AIB assembly (requires taskBundleRef; OCI output requires referrer support)")
@@ -213,6 +214,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 	diskCmd.Flags().StringVar(&opts.Flash.LeaseName, "lease", "", "existing Jumpstarter lease name (mutually exclusive with --lease-duration)")
 	diskCmd.Flags().StringVar(&opts.Flash.Cmd, "flash-cmd", "", "override flash command (default: from OperatorConfig target mapping)")
 	diskCmd.Flags().StringVar(&opts.Flash.ExporterSelector, "exporter", "", "direct exporter selector for flash (alternative to --target lookup)")
+	diskCmd.Flags().StringVar(&opts.Flash.ExporterName, "exporter-name", "", "name of a specific Jumpstarter exporter/device to lease (jmp create lease -n; mutually exclusive with --exporter)")
 	diskCmd.Flags().StringArrayVar(&opts.Flash.LeaseTags, "lease-tag", []string{}, "tag for Jumpstarter lease (key=value, can be repeated)")
 	// Secure build
 	diskCmd.Flags().BoolVar(&opts.Build.SecureBuild, "secure", false, "not supported for disk-only conversion; use image build or build-dev for secure builds")
@@ -267,6 +269,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 	buildDevCmd.Flags().StringVar(&opts.Flash.LeaseName, "lease", "", "existing Jumpstarter lease name (mutually exclusive with --lease-duration)")
 	buildDevCmd.Flags().StringVar(&opts.Flash.Cmd, "flash-cmd", "", "override flash command (default: from OperatorConfig target mapping)")
 	buildDevCmd.Flags().StringVar(&opts.Flash.ExporterSelector, "exporter", "", "direct exporter selector for flash (alternative to --target lookup)")
+	buildDevCmd.Flags().StringVar(&opts.Flash.ExporterName, "exporter-name", "", "name of a specific Jumpstarter exporter/device to lease (jmp create lease -n; mutually exclusive with --exporter)")
 	buildDevCmd.Flags().StringArrayVar(&opts.Flash.LeaseTags, "lease-tag", []string{}, "tag for Jumpstarter lease (key=value, can be repeated)")
 	// Secure build
 	buildDevCmd.Flags().BoolVar(&opts.Build.SecureBuild, "secure", false, "use digest-pinned tasks and locked inputs for network-isolated AIB assembly (requires taskBundleRef; OCI output requires referrer support)")
@@ -311,6 +314,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 	flashCmd.Flags().StringVarP(&opts.Flash.Name, "name", "n", "", "name for the flash job (auto-generated if omitted)")
 	flashCmd.Flags().StringVarP(&opts.Build.Target, "target", "t", "", "target platform for exporter lookup")
 	flashCmd.Flags().StringVar(&opts.Flash.ExporterSelector, "exporter", "", "direct exporter selector (alternative to --target)")
+	flashCmd.Flags().StringVar(&opts.Flash.ExporterName, "exporter-name", "", "name of a specific Jumpstarter exporter/device to lease (jmp create lease -n; mutually exclusive with --exporter)")
 	flashCmd.Flags().StringVar(&opts.Flash.LeaseDuration, "lease-duration", "03:00:00", "device lease duration (HH:MM:SS)")
 	flashCmd.Flags().StringVar(&opts.Flash.LeaseName, "lease", "", "existing Jumpstarter lease name (mutually exclusive with --lease-duration)")
 	flashCmd.Flags().StringVar(&opts.Flash.Cmd, "flash-cmd", "", "override flash command (default: from OperatorConfig target mapping)")
@@ -474,8 +478,11 @@ This command connects to a Jumpstarter exporter to flash the specified disk imag
 onto physical hardware. The Jumpstarter client config is auto-detected from
 ~/.config/jumpstarter/ (or $JMP_CLIENT_CONFIG_HOME), or can be specified with --client.
 
-If --target and --exporter are both omitted, the target is auto-detected from the
-OCI image manifest annotations (set by the operator during image push).
+If --target, --exporter and --exporter-name are all omitted, the target is
+auto-detected from the OCI image manifest annotations (set by the operator
+during image push). An exporter name leases that one device with
+'jmp create lease -n', needs no target mapping, and cannot be combined
+with --exporter.
 
 Examples:
   # Flash a catalog head by name
@@ -491,7 +498,10 @@ Examples:
   caib image flash quay.io/org/disk:v1 --client ~/.jumpstarter/client.yaml --target j784s4evm
 
   # Flash with explicit exporter selector
-  caib image flash quay.io/org/disk:v1 --exporter "board-type=j784s4evm"`,
+  caib image flash quay.io/org/disk:v1 --exporter "board-type=j784s4evm"
+
+  # Flash to one named exporter/device
+  caib image flash quay.io/org/disk:v1 --exporter-name rpi-5`,
 		Args: cobra.ExactArgs(1),
 		Run:  opts.RunFlash,
 	}

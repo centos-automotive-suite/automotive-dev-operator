@@ -988,6 +988,37 @@ func (r *ImageBuildReconciler) deleteExpiredImageStreams(
 	return failed
 }
 
+// skippedFlashMessage explains why a requested flash did not run. A pipeline
+// from before named-exporter support ignores flash-exporter-name and skips
+// its flash task on an empty selector; otherwise the pipeline was changed.
+func skippedFlashMessage(imageBuild *automotivev1alpha1.ImageBuild) string {
+	if imageBuild.Spec.GetFlashExporterName() != "" {
+		return "Flash was requested but its task did not run: the build's pipeline does not support a named exporter. " +
+			"Use a task bundle from this operator release, or flash by exporter selector instead"
+	}
+	return "Flash was requested but its task did not run: the build's pipeline skipped the flash-image task"
+}
+
+// failSkippedFlash fails a build whose flash was requested but never ran, so
+// a successful pipeline alone never reports a build and flash as completed.
+// The flash is recorded as failed, which counts it in the flash metrics and
+// lets caib show manual flash guidance.
+func (r *ImageBuildReconciler) failSkippedFlash(
+	ctx context.Context,
+	imageBuild *automotivev1alpha1.ImageBuild,
+) (ctrl.Result, error) {
+	message := skippedFlashMessage(imageBuild)
+	if err := r.updateStatus(ctx, imageBuild, phaseFailed, message, func(ib *automotivev1alpha1.ImageBuild) {
+		ib.Status.Flash = &automotivev1alpha1.FlashOutcomeStatus{Enabled: true, State: phaseFailed, Message: message}
+	}); err != nil {
+		return ctrl.Result{}, err
+	}
+	if cleanupErr := r.cleanupTransientSecrets(ctx, imageBuild, r.Log); cleanupErr != nil {
+		return ctrl.Result{RequeueAfter: secretCleanupRequeue}, nil
+	}
+	return ctrl.Result{}, nil
+}
+
 func (r *ImageBuildReconciler) checkBuildProgress(
 	ctx context.Context,
 	imageBuild *automotivev1alpha1.ImageBuild,
@@ -1015,6 +1046,12 @@ func (r *ImageBuildReconciler) checkBuildProgress(
 	}
 
 	if isPipelineRunSuccessful(pipelineRun) {
+		// A flash that was requested but skipped must not be reported as a
+		// successful build and flash; the operator fails it instead.
+		if imageBuild.Spec.IsFlashEnabled() && !pipelineRanFlash(pipelineRun) {
+			return r.failSkippedFlash(ctx, imageBuild)
+		}
+
 		aibImageUsed, builderImageUsed := extractProvenance(pipelineRun, imageBuild.Spec.GetAIBImage())
 		leaseID := ""
 		if imageBuild.Spec.IsFlashEnabled() {

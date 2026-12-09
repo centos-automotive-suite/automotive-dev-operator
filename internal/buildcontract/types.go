@@ -232,6 +232,7 @@ type BuildRequest struct {
 	FlashLeaseName        string `json:"flashLeaseName,omitempty"`        // Existing lease name (mutually exclusive with FlashLeaseDuration)
 	FlashCmd              string `json:"flashCmd,omitempty"`              // Override flash command from OperatorConfig
 	FlashExporterSelector string `json:"flashExporterSelector,omitempty"` // Override exporter selector from OperatorConfig
+	FlashExporterName     string `json:"flashExporterName,omitempty"`     // Target a specific Jumpstarter exporter by name (jmp create lease -n)
 	FlashLeaseTags        string `json:"flashLeaseTags,omitempty"`        // Additional lease tags (comma-separated key=value)
 
 	// S3 configuration for pushing disk artifacts to S3-compatible storage
@@ -267,6 +268,8 @@ type JumpstarterInfo struct {
 	Available bool `json:"available"`
 	// ExporterSelector is the label selector for matching Jumpstarter exporters for this build's target
 	ExporterSelector string `json:"exporterSelector,omitempty"`
+	// ExporterName is the specific Jumpstarter exporter/device targeted for flash
+	ExporterName string `json:"exporterName,omitempty"`
 	// FlashCmd is the command for flashing the device
 	FlashCmd string `json:"flashCmd,omitempty"`
 	// LeaseID is the Jumpstarter lease ID acquired during flash
@@ -288,6 +291,9 @@ type FlashRequest struct {
 	Target string `json:"target,omitempty"`
 	// ExporterSelector is the direct label selector for Jumpstarter exporters (alternative to Target)
 	ExporterSelector string `json:"exporterSelector,omitempty"`
+	// ExporterName targets a specific Jumpstarter exporter/device by name
+	// (jmp create lease -n); it needs no target or selector.
+	ExporterName string `json:"exporterName,omitempty"`
 	// FlashCmd is the command template for flashing (optional, can come from OperatorConfig)
 	FlashCmd string `json:"flashCmd,omitempty"`
 	// ClientConfig is the base64-encoded Jumpstarter client config file content
