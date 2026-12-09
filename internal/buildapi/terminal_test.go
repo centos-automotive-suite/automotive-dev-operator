@@ -223,7 +223,7 @@ func TestStoredTerminalAPIProjection(t *testing.T) {
 		}
 	}
 	now := metav1.Now()
-	build := &api.ImageBuild{ObjectMeta: metav1.ObjectMeta{Name: "build", Namespace: "test-ns", UID: "build-uid"}, Spec: api.ImageBuildSpec{ExternalID: "correlation", CallbackSecretRef: "build-callback"}, Status: api.ImageBuildStatus{
+	build := &api.ImageBuild{ObjectMeta: metav1.ObjectMeta{Name: "build", Namespace: "test-ns", UID: "build-uid", Annotations: map[string]string{labels.RequestedBy: "alice"}}, Spec: api.ImageBuildSpec{ExternalID: "correlation", CallbackSecretRef: "build-callback"}, Status: api.ImageBuildStatus{
 		Phase: "Expired", Message: "expired", CompletionTime: &now,
 		TerminalResult: &api.BuildTerminalResult{Phase: "Failed", Message: "flash failed", CompletedAt: now, Artifacts: []api.ArtifactStatus{{Kind: "disk", URL: "registry/published"}}, Flash: &api.FlashOutcomeStatus{Enabled: true, State: "Failed", LeaseID: "lease"}},
 	}}
@@ -248,6 +248,7 @@ func TestStoredTerminalAPIProjection(t *testing.T) {
 			response := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(response)
 			ctx.Request = httptest.NewRequest("GET", "/v1/"+path, nil)
+			ctx.Set("requester", "alice")
 			switch path {
 			case "build":
 				server.getBuild(ctx, "build")

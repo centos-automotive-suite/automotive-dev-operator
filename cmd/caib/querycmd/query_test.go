@@ -2,8 +2,11 @@ package querycmd
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -326,5 +329,58 @@ func TestValueOrDash(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("valueOrDash(%q) = %q, want %q", tt.input, got, tt.want)
 		}
+	}
+}
+
+func TestRunListAsksForAllUsersBuilds(t *testing.T) {
+	for _, allUsers := range []bool{false, true} {
+		t.Run(strconv.FormatBool(allUsers), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			var query string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				query = r.URL.RawQuery
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`[]`))
+			}))
+			t.Cleanup(server.Close)
+			h := NewHandler(Options{
+				Connection:  &commandopts.Connection{ServerURL: server.URL, AuthToken: "token"},
+				List:        &commandopts.List{AllUsers: allUsers},
+				HandleError: func(err error) { t.Error(err) },
+			})
+
+			captureStdout(t, func() { h.RunList(nil, nil) })
+
+			if want := "all=" + strconv.FormatBool(allUsers); query != want {
+				t.Fatalf("query = %q, want %q", query, want)
+			}
+		})
+	}
+}
+
+// An empty list of your own builds says how to see everyone's, so that it
+// isn't read as builds having gone missing.
+func TestEmptyListPointsToAllUsers(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		allUsers bool
+		want     string
+	}{
+		{name: "own builds", want: "No ImageBuilds found for your user. Use --all to list builds from all users.\n"},
+		{name: "all users", allUsers: true, want: "No ImageBuilds found\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHandler(Options{
+				Output:      &commandopts.Output{Format: testFormatTable},
+				List:        &commandopts.List{AllUsers: tc.allUsers},
+				HandleError: func(err error) { t.Error(err) },
+			})
+
+			out := captureStdout(t, func() { h.renderList(testFormatTable, nil) })
+
+			if out != tc.want {
+				t.Fatalf("output = %q, want %q", out, tc.want)
+			}
+		})
 	}
 }

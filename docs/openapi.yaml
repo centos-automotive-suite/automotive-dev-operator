@@ -7,7 +7,16 @@ servers:
 paths:
   /v1/builds:
     get:
+      description: Returns the builds requested by the authenticated user, newest first, or every user's builds when all is true.
       operationId: listBuilds
+      parameters:
+      - description: If true, list every user's builds
+        in: query
+        name: all
+        required: false
+        schema:
+          default: false
+          type: boolean
       responses:
         "200":
           content:

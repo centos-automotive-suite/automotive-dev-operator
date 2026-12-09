@@ -19,6 +19,7 @@ import (
 type Options struct {
 	Connection  *commandopts.Connection
 	Output      *commandopts.Output
+	List        *commandopts.List
 	HandleError func(error)
 }
 
@@ -34,6 +35,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.Output == nil {
 		o.Output = &commandopts.Output{}
+	}
+	if o.List == nil {
+		o.List = &commandopts.List{}
 	}
 	return o
 }
@@ -74,7 +78,7 @@ func (h *Handler) RunList(_ *cobra.Command, _ []string) {
 	var items []buildcontract.BuildListItem
 	err = common.ExecuteWithReauth(serverURL, &h.opts.Connection.AuthToken, insecureSkipTLS, func(api *buildapiclient.Client) error {
 		var listErr error
-		items, listErr = api.ListBuilds(ctx)
+		items, listErr = api.ListBuilds(ctx, h.opts.List.AllUsers)
 		return listErr
 	})
 	if err != nil {
@@ -92,7 +96,11 @@ func (h *Handler) renderList(format string, items []buildcontract.BuildListItem)
 	}
 	h.renderFormatted(format, items, func() error {
 		if len(items) == 0 {
-			fmt.Println("No ImageBuilds found")
+			if h.opts.List.AllUsers {
+				fmt.Println("No ImageBuilds found")
+			} else {
+				fmt.Println("No ImageBuilds found for your user. Use --all to list builds from all users.")
+			}
 			return nil
 		}
 		return printBuildList(items)

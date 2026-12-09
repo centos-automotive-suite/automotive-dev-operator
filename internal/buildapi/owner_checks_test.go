@@ -2,9 +2,12 @@ package buildapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
 
 	api "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
@@ -18,7 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Anyone may read a build, but only its requester may change what goes into it.
+// Anyone may read a build by name, but only its requester may change what goes into it.
 
 func TestUploadContainerBuildContextRequiresOwner(t *testing.T) {
 	for _, tc := range []struct {
@@ -197,6 +200,85 @@ func TestDeleteBuildOnlyRemovesTagsFromOwnStream(t *testing.T) {
 			}
 			if tagErr != nil || streamErr != nil {
 				t.Fatalf("another user's tag or stream deleted: tag err=%v, stream err=%v", tagErr, streamErr)
+			}
+		})
+	}
+}
+
+// A build list holds the requester's builds unless every user's are asked for.
+// Paging runs over the filtered list, so another user's build never takes up a
+// slot in a page.
+
+func TestListBuildsDefaultsToRequesterBuilds(t *testing.T) {
+	t.Setenv("BUILD_API_NAMESPACE", "test-ns")
+	newest := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	build := func(name, owner string, minutesOld int) *api.ImageBuild {
+		return &api.ImageBuild{ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: "test-ns",
+			CreationTimestamp: metav1.NewTime(newest.Add(-time.Duration(minutesOld) * time.Minute)),
+			Annotations:       map[string]string{labels.RequestedBy: owner},
+		}}
+	}
+	k8s := newFakeClient(build("alice-new", "alice", 0), build("bob-mid", "bob", 1), build("alice-old", "alice", 2))
+	server := newTestServer(t, func(deps *apiDependencies) {
+		deps.getClientFromRequest = func(*gin.Context) (client.Client, error) { return k8s, nil }
+	})
+
+	for _, tc := range []struct {
+		name      string
+		requester string
+		query     string
+		want      []string
+	}{
+		{name: "own builds, newest first", requester: "alice", want: []string{"alice-new", "alice-old"}},
+		{name: "second page of own builds", requester: "alice", query: "?limit=1&offset=1", want: []string{"alice-old"}},
+		{name: "another user", requester: "bob", want: []string{"bob-mid"}},
+		{name: "user with no builds", requester: "carol", want: []string{}},
+		{name: "own builds asked for explicitly", requester: "bob", query: "?all=false", want: []string{"bob-mid"}},
+		{name: "every user's builds", requester: "carol", query: "?all=true", want: []string{"alice-new", "bob-mid", "alice-old"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/builds"+tc.query, nil)
+			c.Set("requester", tc.requester)
+
+			server.listBuilds(c)
+
+			if response.Code != http.StatusOK {
+				t.Fatalf("response: %d %s", response.Code, response.Body)
+			}
+			var items []buildcontract.BuildListItem
+			if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
+				t.Fatal(err)
+			}
+			got := make([]string, 0, len(items))
+			for _, item := range items {
+				got = append(got, item.Name)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("builds = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Only the literal true and false are accepted, not the other spellings
+// strconv.ParseBool allows.
+
+func TestListBuildsRejectsInvalidAll(t *testing.T) {
+	for _, query := range []string{"all=maybe", "all=1", "all=TRUE", "all=t", "all=0", "all="} {
+		t.Run(query, func(t *testing.T) {
+			server := newTestServer(t, nil)
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/builds?"+query, nil)
+			c.Set("requester", "alice")
+
+			server.listBuilds(c)
+
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("response: %d %s, want %d", response.Code, response.Body, http.StatusBadRequest)
 			}
 		})
 	}

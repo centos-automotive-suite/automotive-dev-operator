@@ -464,7 +464,7 @@ caib image download <build-name> [flags]
 
 ### image list
 
-Lists existing builds.
+Lists the builds you created. Pass `--all` to list builds from all users. Builds that no user requested, such as those a ScheduledImageBuild creates, are listed only with `--all`.
 
 ```bash
 caib image list [flags]
@@ -474,6 +474,7 @@ caib image list [flags]
 |------|---------|-------------|
 | `--server` | `$CAIB_SERVER` | Build API server URL |
 | `--token` | `$CAIB_TOKEN` | Bearer token |
+| `--all` | `false` | List builds from all users, not only your own |
 
 ### image show
 

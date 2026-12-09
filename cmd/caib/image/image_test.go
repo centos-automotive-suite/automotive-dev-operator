@@ -11,7 +11,7 @@ import (
 func TestImageCommandOutputDefaults(t *testing.T) {
 	output := &commandopts.Output{}
 	cmd := NewImageCmd(Options{
-		Connection: &commandopts.Connection{}, Output: output, Callback: &commandopts.Callback{},
+		Connection: &commandopts.Connection{}, Output: output, List: &commandopts.List{}, Callback: &commandopts.Callback{},
 		Registry: &commandopts.Registry{}, S3: &commandopts.S3{}, Flash: &commandopts.Flash{},
 		Sealed: &commandopts.Sealed{}, Build: &commandopts.Build{},
 		GetDefaultArch: func() string { return "amd64" },
@@ -112,5 +112,36 @@ func TestShowCommandInvokesHandlerWithBuildName(t *testing.T) {
 	}
 	if len(gotArgs) != 1 || gotArgs[0] != "my-build" {
 		t.Fatalf("expected RunShow to receive [my-build], got %v", gotArgs)
+	}
+}
+
+func TestListCommandAllFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{name: "own builds by default", args: []string{"list"}},
+		{name: "all users", args: []string{"list", "--all"}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := &commandopts.List{}
+			ran := false
+			cmd := NewImageCmd(Options{
+				Connection: &commandopts.Connection{}, Output: &commandopts.Output{}, List: list, Callback: &commandopts.Callback{},
+				Registry: &commandopts.Registry{}, S3: &commandopts.S3{}, Flash: &commandopts.Flash{},
+				Sealed: &commandopts.Sealed{}, Build: &commandopts.Build{},
+				GetDefaultArch: func() string { return "amd64" },
+				RunList:        func(*cobra.Command, []string) { ran = true },
+			})
+			cmd.SetArgs(append(tc.args, "--server", "http://build-api.example"))
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if !ran || list.AllUsers != tc.want {
+				t.Fatalf("ran = %t, all users = %t, want %t", ran, list.AllUsers, tc.want)
+			}
+		})
 	}
 }

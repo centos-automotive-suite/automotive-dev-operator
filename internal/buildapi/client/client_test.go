@@ -338,7 +338,7 @@ var _ = Describe("WithServerVersionObserver", func() {
 		var seen []string
 		c, err := New(srv.URL, WithServerVersionObserver(func(v string) { seen = append(seen, v) }))
 		Expect(err).NotTo(HaveOccurred())
-		_, _ = c.ListBuilds(context.Background())
+		_, _ = c.ListBuilds(context.Background(), false)
 		return seen
 	}
 
@@ -373,7 +373,7 @@ var _ = Describe("Errors from a Build API of another version", func() {
 		DeferCleanup(srv.Close)
 		c, err := New(srv.URL)
 		Expect(err).NotTo(HaveOccurred())
-		_, err = c.ListBuilds(context.Background())
+		_, err = c.ListBuilds(context.Background(), false)
 		Expect(err).To(HaveOccurred())
 		return err
 	}
@@ -388,5 +388,30 @@ var _ = Describe("Errors from a Build API of another version", func() {
 
 	It("don't name versions when the server reports none", func() {
 		Expect(listBuildsError("").Error()).NotTo(ContainSubstring("caib v0.4.0"))
+	})
+})
+
+var _ = Describe("ListBuilds", func() {
+	sentQuery := func(allUsers bool) string {
+		var query string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			query = r.URL.RawQuery
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[]`))
+		}))
+		DeferCleanup(srv.Close)
+		c, err := New(srv.URL)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = c.ListBuilds(context.Background(), allUsers)
+		Expect(err).NotTo(HaveOccurred())
+		return query
+	}
+
+	It("asks for the caller's builds", func() {
+		Expect(sentQuery(false)).To(Equal("all=false"))
+	})
+
+	It("asks for every user's builds", func() {
+		Expect(sentQuery(true)).To(Equal("all=true"))
 	})
 })

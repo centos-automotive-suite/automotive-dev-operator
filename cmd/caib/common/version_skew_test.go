@@ -38,7 +38,7 @@ func listBuildsTwice(t *testing.T, serverVersion string) string {
 			if err != nil {
 				t.Fatalf("CreateBuildAPIClient: %v", err)
 			}
-			if _, err := client.ListBuilds(context.Background()); err != nil {
+			if _, err := client.ListBuilds(context.Background(), false); err != nil {
 				t.Fatalf("ListBuilds: %v", err)
 			}
 		}

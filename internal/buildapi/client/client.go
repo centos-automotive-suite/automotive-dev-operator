@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	buildapi "github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
@@ -295,10 +296,12 @@ func (c *Client) GetBuildProgress(ctx context.Context, name string) (*buildapi.B
 	return &out, nil
 }
 
-// ListBuilds retrieves a list of all builds from the API server.
-func (c *Client) ListBuilds(ctx context.Context) ([]buildapi.BuildListItem, error) {
+// ListBuilds retrieves the authenticated user's builds from the API server, or
+// every user's builds when allUsers is set.
+func (c *Client) ListBuilds(ctx context.Context, allUsers bool) ([]buildapi.BuildListItem, error) {
+	query := url.Values{"all": {strconv.FormatBool(allUsers)}}
 	var out []buildapi.BuildListItem
-	if err := c.listJSON(ctx, c.resolve("/v1/builds"), "list builds", &out); err != nil {
+	if err := c.listJSON(ctx, c.resolve("/v1/builds")+"?"+query.Encode(), "list builds", &out); err != nil {
 		return nil, err
 	}
 	return out, nil
