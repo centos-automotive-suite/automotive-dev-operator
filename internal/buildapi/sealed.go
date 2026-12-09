@@ -35,6 +35,10 @@ var sealedPathToOperation = map[string]buildcontract.SealedOperation{
 	"/v1/inject-signeds":       buildcontract.SealedInjectSigned,
 }
 
+// sealedRequestAnnotation records which request created a job, so a withdraw
+// after a failed create touches only the job that request landed.
+const sealedRequestAnnotation = "automotive.sdv.cloud.redhat.com/sealed-request"
+
 // resolveSealedOperation extracts the sealed operation from the request URL path.
 func resolveSealedOperation(c *gin.Context) buildcontract.SealedOperation {
 	p := c.Request.URL.Path
@@ -116,6 +120,19 @@ func (a *APIServer) handleCreateSealed(c *gin.Context) {
 	a.createSealed(c, op)
 }
 
+// sealedCreateErrorStatus maps a failure after the job was created (and then
+// withdrawn) to its response. A Secret name already in use is named as such:
+// the job itself exists only because this request created it.
+func sealedCreateErrorStatus(err error, jobName string) (int, string) {
+	if taken, ok := errors.AsType[*sealedSecretTakenError](err); ok {
+		return http.StatusConflict, fmt.Sprintf("secret %s already exists; choose a different job name", taken.name)
+	}
+	if k8serrors.IsAlreadyExists(err) {
+		return http.StatusConflict, fmt.Sprintf("job %s already exists", jobName)
+	}
+	return http.StatusInternalServerError, err.Error()
+}
+
 func (a *APIServer) createSealed(c *gin.Context, pathOp buildcontract.SealedOperation) {
 	ctx, span := apiTracer.Start(c.Request.Context(), "createSealed")
 	defer span.End()
@@ -193,24 +210,22 @@ func (a *APIServer) createSealed(c *gin.Context, pathOp buildcontract.SealedOper
 		}
 	}
 
-	refs, err := createSealedSecrets(ctx, clientset, namespace, &req)
-	if err != nil {
-		if k8serrors.IsAlreadyExists(err) {
-			spanError(span, err)
-			SealedCreateRequestsTotal.WithLabelValues(opLabel, "conflict").Inc()
-			c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("job %s already exists", req.Name)})
-			return
-		}
-		spanError(span, err)
-		SealedCreateRequestsTotal.WithLabelValues(opLabel, "error").Inc()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
+	// Create the job first and let its transient Secrets be born owned by it:
+	// a request that dies mid-way leaves no Secret garbage collection cannot
+	// reach, so there is no creation window to bound. The controller waits for
+	// the Secrets before starting the job's run.
+	refs := planSealedSecrets(&req)
 
 	aibImage := req.AIBImage
 	if aibImage == "" {
 		aibImage = automotivev1alpha1.DefaultAutomotiveImageBuilderImage
 	}
+
+	// Marks the job this request created. Two requests from the same user can
+	// use the same name and inputRef, so a withdraw after a failed create must
+	// match this marker; requester and inputRef alone could match an earlier
+	// request's job and delete it.
+	requestID := uuid.NewString()
 
 	imageSealed := &automotivev1alpha1.ImageReseal{
 		ObjectMeta: metav1.ObjectMeta{
@@ -221,7 +236,8 @@ func (a *APIServer) createSealed(c *gin.Context, pathOp buildcontract.SealedOper
 				labels.PartOf:    labels.ValueAutomotiveDev,
 			},
 			Annotations: map[string]string{
-				labels.RequestedBy: requestedBy,
+				labels.RequestedBy:      requestedBy,
+				sealedRequestAnnotation: requestID,
 			},
 		},
 		Spec: automotivev1alpha1.ImageResealSpec{
@@ -242,12 +258,26 @@ func (a *APIServer) createSealed(c *gin.Context, pathOp buildcontract.SealedOper
 	}
 
 	if err := k8sClient.Create(ctx, imageSealed); err != nil {
-		cleanupSealedSecrets(ctx, clientset, namespace, &req, refs)
 		if k8serrors.IsAlreadyExists(err) {
 			spanError(span, err)
 			SealedCreateRequestsTotal.WithLabelValues(opLabel, "conflict").Inc()
 			c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("job %s already exists", req.Name)})
 			return
+		}
+		// A timed-out or interrupted create may still have landed. Withdraw it
+		// when it is ours so the client can retry the name; a job another
+		// request landed under this name is left alone. The client may be the
+		// reason the create failed, so use a context of our own: with the request
+		// context cancelled, the withdraw would fail and the job would hold the
+		// name forever.
+		withdrawCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		landed := &automotivev1alpha1.ImageReseal{}
+		if getErr := k8sClient.Get(withdrawCtx, client.ObjectKeyFromObject(imageSealed), landed); getErr == nil &&
+			landed.Annotations[sealedRequestAnnotation] == requestID {
+			if delErr := k8sClient.Delete(withdrawCtx, landed, client.Preconditions{UID: &landed.UID}); delErr != nil && !k8serrors.IsNotFound(delErr) {
+				err = fmt.Errorf("%w (deleting the landed ImageReseal %s also failed: %v)", err, landed.Name, delErr)
+			}
 		}
 		spanError(span, err)
 		SealedCreateRequestsTotal.WithLabelValues(opLabel, "error").Inc()
@@ -255,10 +285,28 @@ func (a *APIServer) createSealed(c *gin.Context, pathOp buildcontract.SealedOper
 		return
 	}
 
-	for _, secretName := range transientSealedSecretRefs(&req, refs) {
-		if err := setImageResealSecretOwnerRef(ctx, clientset, namespace, secretName, imageSealed); err != nil {
-			a.log.Error(err, "failed to set owner reference on sealed secret", "secret", secretName, "job", imageSealed.Name)
+	created, err := createSealedSecrets(ctx, clientset, namespace, &req, refs, imageSealed)
+	if err != nil {
+		// Withdraw the job so the name frees up for a retry. Only the Secrets
+		// this request created are removed; those that failed with AlreadyExists
+		// belong to someone else. The created ones are owned by the job, so
+		// garbage collection removes any the eager cleanup below misses. The
+		// request may be what failed, so use a context of our own.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		cleanupSealedSecrets(cleanupCtx, clientset, namespace, created)
+		if delErr := k8sClient.Delete(cleanupCtx, imageSealed, client.Preconditions{UID: &imageSealed.UID}); delErr != nil && !k8serrors.IsNotFound(delErr) {
+			err = fmt.Errorf("%w (deleting ImageReseal %s also failed: %v)", err, imageSealed.Name, delErr)
 		}
+		spanError(span, err)
+		status, message := sealedCreateErrorStatus(err, req.Name)
+		if status == http.StatusConflict {
+			SealedCreateRequestsTotal.WithLabelValues(opLabel, "conflict").Inc()
+		} else {
+			SealedCreateRequestsTotal.WithLabelValues(opLabel, "error").Inc()
+		}
+		c.JSON(status, gin.H{"error": message})
+		return
 	}
 
 	// The output ImageStream, when the output targets the internal registry, is

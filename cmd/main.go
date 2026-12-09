@@ -315,10 +315,11 @@ func main() {
 		}
 
 		imageResealReconciler := &imagereseal.Reconciler{
-			Client:   mgr.GetClient(),
-			Scheme:   mgr.GetScheme(),
-			Log:      ctrl.Log.WithName("controllers").WithName("ImageReseal"),
-			Recorder: mgr.GetEventRecorder("imagereseal-controller"),
+			Client:    mgr.GetClient(),
+			APIReader: mgr.GetAPIReader(),
+			Scheme:    mgr.GetScheme(),
+			Log:       ctrl.Log.WithName("controllers").WithName("ImageReseal"),
+			Recorder:  mgr.GetEventRecorder("imagereseal-controller"),
 		}
 		if err = imageResealReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "ImageReseal")
