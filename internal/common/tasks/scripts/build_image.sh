@@ -619,12 +619,9 @@ prepare_builder_if_needed() {
 
   if [ "$PULLS_BUILDER" = "true" ]; then
     emit_progress "Pulling builder image" $((STEP_BUILD - 1)) "$PROGRESS_TOTAL"
-    pull_ref="$BUILDER_IMAGE"
     if [ "$PREPARES_BUILDER" = "true" ]; then
       pull_ref=$(builder_digest_ref "$builder_repo" "${BUILDER_IMAGE##*@}")
-    fi
-    echo "Pulling builder image: $pull_ref"
-    if [ "$PREPARES_BUILDER" != "true" ]; then
+    else
       case "$BUILDER_IMAGE" in
         "$CLUSTER_REGISTRY_ROUTE/$NAMESPACE/aib-build@sha256:"*|"$INTERNAL_REGISTRY/$NAMESPACE/aib-build@sha256:"*|\
         "$CLUSTER_REGISTRY_ROUTE/$NAMESPACE/aib-build:"*|"$INTERNAL_REGISTRY/$NAMESPACE/aib-build:"*)
@@ -641,7 +638,10 @@ prepare_builder_if_needed() {
           BUILDER_AUTH_FILE=""
           ;;
       esac
+      # Take the reference after digest resolution so a moved tag cannot swap the helper.
+      pull_ref="$BUILDER_IMAGE"
     fi
+    echo "Pulling builder image: $pull_ref"
     # Pull the pinned registry manifest even after preparing locally: pushing may
     # convert the manifest, and the consumed helper must match its recorded digest.
     if ! pull_registry_image "$pull_ref" "containers-storage:$LOCAL_BUILDER_IMAGE"; then

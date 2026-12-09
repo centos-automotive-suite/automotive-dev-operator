@@ -146,7 +146,7 @@ const (
 func assertBuilderRegistryIO(t *testing.T, dir, out, host string) {
 	t.Helper()
 	ops := 0
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		for _, event := range []string{"PIN <", "PULL <", "PUSH <"} {
 			if !strings.HasPrefix(line, event) {
 				continue
@@ -302,6 +302,38 @@ func TestBuilderCacheEmbeddedInBothTasks(t *testing.T) {
 		if !strings.Contains(script, builderCacheScript) {
 			t.Errorf("%s task does not embed builder cache helpers", name)
 		}
+	}
+}
+
+// A cluster builder given by tag is resolved to a digest once; the pull must use
+// that digest so a competing push that moves the tag cannot swap the helper.
+func TestClusterBuilderTagPullsResolvedDigest(t *testing.T) {
+	for _, registry := range []string{testRouteRegistry, testInternalRegistry} {
+		t.Run(registry, func(t *testing.T) {
+			dir := t.TempDir()
+			body := strings.Replace(builderCacheTestScript(t, "build", dir),
+				"PREPARES_BUILDER=true\n", "PREPARES_BUILDER=false\n", 1)
+			body = strings.Replace(body, "BUILDER_IMAGE=\n", "BUILDER_IMAGE="+registry+"/test/aib-build:chosen\n", 1)
+			// The pin removes its auth file; the harness pull then falls back to REGISTRY_AUTH_FILE.
+			if err := os.WriteFile(filepath.Join(dir, "auth"), []byte("auth"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", "-c", body)
+			cmd.Env = append(os.Environ(), "TEST_DIR="+dir, "RESULT_PATH="+filepath.Join(dir, "result"),
+				"SCENARIO=unchanged", "REBUILD_BUILDER=false", "BUILDER_CACHE_POLICY=validate")
+			output, err := cmd.CombinedOutput()
+			out := string(output)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			want := registry + "/test/aib-build@sha256:" + strings.Repeat("a", 64)
+			if !strings.Contains(out, "PULL <docker://"+want+">") {
+				t.Errorf("did not pull the resolved digest %s\n%s", want, out)
+			}
+			if !strings.Contains(out, "SUCCESS <"+want+">") {
+				t.Errorf("result does not pin the consumed builder\n%s", out)
+			}
+		})
 	}
 }
 
