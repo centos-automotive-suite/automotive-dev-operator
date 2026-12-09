@@ -1,10 +1,12 @@
 #!/bin/sh
 set -e
 
-GIT_MANIFEST_PATH="$(workspaces.manifest-config-workspace.path)/git-manifest-path"
+# MANIFEST_CONFIG_PATH and WORKSPACE_PATH are the Task's workspaces, from the step's env.
+
+GIT_MANIFEST_PATH="$MANIFEST_CONFIG_PATH/git-manifest-path"
 if [ -f "$GIT_MANIFEST_PATH" ]; then
   manifest_path=$(cat "$GIT_MANIFEST_PATH")
-  repository="$(workspaces.shared-workspace.path)/.caib-source/repository"
+  repository="$WORKSPACE_PATH/.caib-source/repository"
   mkdir -p /manifest-work
   ln -s "$repository" /manifest-work/source
   workspace_manifest="/manifest-work/source/$manifest_path"
@@ -16,9 +18,9 @@ else
   echo "looking for manifest file..."
 
   echo "listing contents of manifest config workspace:"
-  ls -la "$(workspaces.manifest-config-workspace.path)"
+  ls -la "$MANIFEST_CONFIG_PATH"
 
-  MANIFEST_FILE=$(find "$(workspaces.manifest-config-workspace.path)" \( -name '*.mpp.yml' -o -name '*.aib.yml' \) -type f | head -n 1)
+  MANIFEST_FILE=$(find "$MANIFEST_CONFIG_PATH" \( -name '*.mpp.yml' -o -name '*.aib.yml' \) -type f | head -n 1)
 
   if [ -z "$MANIFEST_FILE" ]; then
     echo "No manifest file found in the ConfigMap"
@@ -34,7 +36,7 @@ else
   echo "created working copy of manifest at $workspace_manifest"
 
   # Copy uploaded files from shared workspace to manifest-work so they're accessible to AIB build container
-  SHARED_WS="$(workspaces.shared-workspace.path)"
+  SHARED_WS="$WORKSPACE_PATH"
   if [ -d "$SHARED_WS" ] && [ "$(ls -A "$SHARED_WS" 2>/dev/null)" ]; then
     echo "Copying uploaded files from $SHARED_WS to /manifest-work/"
     for item in "$SHARED_WS"/*; do

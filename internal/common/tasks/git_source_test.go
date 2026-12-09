@@ -60,8 +60,10 @@ func TestGitSourceStaging(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	script := strings.NewReplacer("$(workspaces.manifest-config-workspace.path)", config, "$(workspaces.shared-workspace.path)", filepath.Join(dir, "shared"), "/manifest-work", work, "/tekton/results", filepath.Join(dir, "results")).Replace(FindManifestScript)
-	if out, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
+	script := strings.NewReplacer("/manifest-work", work, "/tekton/results", filepath.Join(dir, "results")).Replace(FindManifestScript)
+	staging := exec.Command("sh", "-c", script)
+	staging.Env = append(os.Environ(), "MANIFEST_CONFIG_PATH="+config, "WORKSPACE_PATH="+filepath.Join(dir, "shared"))
+	if out, err := staging.CombinedOutput(); err != nil {
 		t.Fatalf("staging: %v %s", err, out)
 	}
 	manifest := filepath.Join(work, "source", "images", "demo.aib.yml")

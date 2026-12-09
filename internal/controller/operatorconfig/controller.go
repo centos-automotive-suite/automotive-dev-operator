@@ -586,34 +586,7 @@ func (r *OperatorConfigReconciler) deployOSBuilds(
 		return fmt.Errorf("failed to deploy build-api: %w", err)
 	}
 
-	// Convert OSBuildsConfig to BuildConfig for task generation
-	var buildConfig *tasks.BuildConfig
-	if config.Spec.OSBuilds != nil {
-		buildConfig = &tasks.BuildConfig{
-			UseMemoryVolumes:            config.Spec.OSBuilds.UseMemoryVolumes,
-			MemoryVolumeSize:            config.Spec.OSBuilds.MemoryVolumeSize,
-			PVCSize:                     config.Spec.OSBuilds.PVCSize,
-			RuntimeClassName:            config.Spec.OSBuilds.RuntimeClassName,
-			AutomotiveImageBuilderImage: config.Spec.GetImages().GetAutomotiveImageBuilderImage(),
-			YQHelperImage:               config.Spec.GetImages().GetYQHelperImage(),
-			HermetoImage:                config.Spec.GetImages().GetHermetoImage(),
-			HermetoPrefetch:             config.Spec.OSBuilds.HermetoPrefetch,
-			GitCloneImage:               config.Spec.GetImages().GetGitCloneImage(),
-			BuildTimeoutMinutes:         config.Spec.OSBuilds.GetBuildTimeoutMinutes(),
-			FlashTimeoutMinutes:         config.Spec.OSBuilds.GetFlashTimeoutMinutes(),
-			DefaultLeaseDuration:        config.Spec.Jumpstarter.GetDefaultLeaseDuration(),
-			UsePVCScratchVolumes:        config.Spec.OSBuilds.GetUsePVCScratchVolumes(),
-		}
-		if config.Spec.OSBuilds.Certificates != nil && config.Spec.OSBuilds.Certificates.TrustedCABundle != nil {
-			buildConfig.TrustedCABundleKind = config.Spec.OSBuilds.Certificates.TrustedCABundle.Kind
-			buildConfig.TrustedCABundleName = config.Spec.OSBuilds.Certificates.TrustedCABundle.Name
-		}
-		if config.Spec.OSBuilds.TaskBundleRef != "" {
-			buildConfig.TaskBundleRef = config.Spec.OSBuilds.TaskBundleRef
-		}
-
-		controllerutils.ApplyOCIVolumesConfig(buildConfig, &config.Spec)
-	}
+	buildConfig := osBuildsBuildConfig(config)
 
 	// Create target defaults ConfigMap (architecture, partition rules, etc.)
 	if err := r.createOrUpdateTargetDefaults(ctx, config); err != nil {
@@ -671,6 +644,37 @@ func (r *OperatorConfigReconciler) deployOSBuilds(
 
 	r.Log.Info("OSBuilds deployment completed successfully")
 	return nil
+}
+
+// osBuildsBuildConfig converts an OperatorConfig whose OS builds are enabled
+// to the BuildConfig its Tasks and Pipeline are generated from.
+func osBuildsBuildConfig(config *automotivev1alpha1.OperatorConfig) *tasks.BuildConfig {
+	buildConfig := &tasks.BuildConfig{
+		UseMemoryVolumes:            config.Spec.OSBuilds.UseMemoryVolumes,
+		MemoryVolumeSize:            config.Spec.OSBuilds.MemoryVolumeSize,
+		PVCSize:                     config.Spec.OSBuilds.PVCSize,
+		RuntimeClassName:            config.Spec.OSBuilds.RuntimeClassName,
+		AutomotiveImageBuilderImage: config.Spec.GetImages().GetAutomotiveImageBuilderImage(),
+		YQHelperImage:               config.Spec.GetImages().GetYQHelperImage(),
+		HermetoImage:                config.Spec.GetImages().GetHermetoImage(),
+		HermetoPrefetch:             config.Spec.OSBuilds.HermetoPrefetch,
+		GitCloneImage:               config.Spec.GetImages().GetGitCloneImage(),
+		BuildTimeoutMinutes:         config.Spec.OSBuilds.GetBuildTimeoutMinutes(),
+		FlashTimeoutMinutes:         config.Spec.OSBuilds.GetFlashTimeoutMinutes(),
+		DefaultLeaseDuration:        config.Spec.Jumpstarter.GetDefaultLeaseDuration(),
+		UsePVCScratchVolumes:        config.Spec.OSBuilds.GetUsePVCScratchVolumes(),
+		ScriptsImage:                getOperatorImage(config.Spec.GetImages()),
+	}
+	if config.Spec.OSBuilds.Certificates != nil && config.Spec.OSBuilds.Certificates.TrustedCABundle != nil {
+		buildConfig.TrustedCABundleKind = config.Spec.OSBuilds.Certificates.TrustedCABundle.Kind
+		buildConfig.TrustedCABundleName = config.Spec.OSBuilds.Certificates.TrustedCABundle.Name
+	}
+	if config.Spec.OSBuilds.TaskBundleRef != "" {
+		buildConfig.TaskBundleRef = config.Spec.OSBuilds.TaskBundleRef
+	}
+
+	controllerutils.ApplyOCIVolumesConfig(buildConfig, &config.Spec)
+	return buildConfig
 }
 
 func (r *OperatorConfigReconciler) createOrUpdateTargetDefaults(ctx context.Context, owner *automotivev1alpha1.OperatorConfig) error {
