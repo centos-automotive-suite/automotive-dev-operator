@@ -429,10 +429,13 @@ build-api-server: ## Build the api server
 # Tekton Bundle configuration
 TEKTON_TASKS_DIR ?= _output/tasks
 TEKTON_BUNDLE_IMG ?= $(IMAGE_TAG_BASE)-tekton-tasks:$(VERSION)
+# The operator image of the same commit, pinned by digest: the bundle's build
+# task runs its step scripts from it, so it must be pushed first.
+TASK_SCRIPTS_IMG ?=
 
 .PHONY: export-tasks
-export-tasks: ## Export Tekton task definitions as YAML
-	go run ./cmd/export-tasks --output-dir $(TEKTON_TASKS_DIR)
+export-tasks: ## Export Tekton task definitions as YAML (needs TASK_SCRIPTS_IMG=<operator image>@sha256:...)
+	go run ./cmd/export-tasks --output-dir $(TEKTON_TASKS_DIR) --scripts-image "$(TASK_SCRIPTS_IMG)"
 
 .PHONY: bundle-tasks
 bundle-tasks: export-tasks ## Build and push a Tekton Bundle OCI image from exported tasks
