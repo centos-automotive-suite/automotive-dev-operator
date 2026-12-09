@@ -631,6 +631,14 @@ func (c *WorkspacesConfig) GetTolerations() []corev1.Toleration {
 	return nil
 }
 
+// GetResources returns the default workspace container resources, or nil if not configured
+func (c *WorkspacesConfig) GetResources() *corev1.ResourceRequirements {
+	if c != nil {
+		return c.Resources
+	}
+	return nil
+}
+
 // GetAutoPauseTimeoutMinutes returns the global auto-pause timeout in minutes.
 // Returns DefaultAutoPauseTimeoutMinutes (30) when not configured.
 func (c *WorkspacesConfig) GetAutoPauseTimeoutMinutes() int32 {
