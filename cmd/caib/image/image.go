@@ -160,6 +160,14 @@ func NewImageCmd(opts Options) *cobra.Command {
 	resolveCmd.Flags().StringArrayVarP(&opts.Build.CustomDefs, "define", "D", []string{}, "custom definition KEY=VALUE")
 	resolveCmd.Flags().StringArrayVar(&opts.Build.DefineFiles, "define-file", []string{}, "load defines from YAML dictionary file (can be repeated)")
 	resolveCmd.Flags().StringArrayVar(&opts.Build.AIBExtraArgs, "extra-args", []string{}, "extra argument passed to AIB (can be repeated)")
+	resolveCmd.Flags().StringArrayVar(&opts.Build.ExtraRepos, "extra-repo", []string{}, "OCI image RPM repo to resolve against (oci:image-ref); build with the same flag")
+	resolveCmd.Flags().StringVar(&opts.Build.LocalRepo, "local-repo", "", "OCI image RPM repo to resolve against at DNF priority 1; build with the same flag")
+	resolveCmd.Flags().StringVar(
+		&opts.Registry.AuthFile,
+		"registry-auth-file",
+		"",
+		"path to Docker/Podman auth file used to pin the OCI repository tag to a digest",
+	)
 
 	listCmd.Flags().StringVar(
 		&opts.Connection.ServerURL, "server", defaultServer, "REST API server base URL (e.g. https://api.example)",
@@ -385,9 +393,17 @@ func newResolveCmd(opts Options) *cobra.Command {
 		Long: `Resolve manifest dependencies on the cluster with the selected AIB container image.
 
 The generated lockfile records exact RPM URLs and checksums and can be passed
-to caib image build-dev with --lockfile. The CLI downloads the resulting lockfile.`,
+to caib image build-dev with --lockfile. The CLI downloads the resulting lockfile.
+
+With --extra-repo oci:<ref> or --local-repo <ref>, the OCI RPM repository is
+mounted during resolution and its packages are locked as file:// entries. AIB
+matches a locked depsolve by its repository list, so build with the same flag.`,
 		Example: `  caib image resolve manifest.aib.yml --arch arm64 -o manifest.aib.lock
-  caib image build-dev manifest.aib.yml --arch arm64 --lockfile manifest.aib.lock`,
+  caib image build-dev manifest.aib.yml --arch arm64 --lockfile manifest.aib.lock
+
+  # Lock against an OCI RPM repository and build from it
+  caib image resolve manifest.aib.yml --arch arm64 --local-repo quay.io/org/rpms:v1 -o manifest.aib.lock
+  caib image build-dev manifest.aib.yml --arch arm64 --lockfile manifest.aib.lock --local-repo quay.io/org/rpms:v1`,
 		Args: manifestArgument("caib image resolve manifest.aib.yml"),
 		Run:  opts.RunResolve,
 	}
