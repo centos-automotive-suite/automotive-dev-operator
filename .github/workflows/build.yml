@@ -170,6 +170,20 @@ jobs:
                   username: ${{ secrets.REGISTRY_USER }}
                   password: ${{ secrets.REGISTRY_PASSWORD }}
 
+            # Konflux builds these on the release branch push, and the tag
+            # follows seconds later, so they are usually still building here.
+            - name: Wait for Konflux images
+              timeout-minutes: 90
+              run: |
+                  for image in "${{ env.OPERATOR_IMAGE }}" "${{ env.BUNDLE_IMAGE }}" "${{ env.CATALOG_IMAGE }}"; do
+                      ref="${image}:${{ env.VERSION }}"
+                      until out=$(crane digest "${ref}" 2>&1); do
+                          echo "Waiting for ${ref}: ${out}"
+                          sleep 30
+                      done
+                      echo "Found ${ref} (${out})"
+                  done
+
             - name: Create tag alias for operator
               env:
                   TAG_NAME: ${{ github.ref_name }}
