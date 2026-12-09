@@ -172,6 +172,41 @@ caib image build manifest.aib.yml \
 Replace `<64-hex-digest>` with the repository image's SHA-256 digest. The same
 requirement applies to `--extra-repo oci:` and schedule templates.
 
+### Locked builds
+
+Resolve the lockfile with the same OCI repository flag the build will use:
+
+```bash
+caib image resolve manifest.aib.yml --arch arm64 \
+  --local-repo quay.io/myorg/my-rpms:v1 \
+  -o manifest.aib.lock
+
+caib image build-dev manifest.aib.yml --arch arm64 \
+  --lockfile manifest.aib.lock \
+  --local-repo quay.io/myorg/my-rpms:v1 \
+  -o ./disk.qcow2
+```
+
+Resolution mounts the repository image the same way a build does, so packages
+taken from it are locked as `file:///extra-repos/oci-repo/<file>` entries with
+their checksums. `caib image resolve` pins the tag to a digest when it can and
+prints the reference to build with.
+
+AIB matches each locked depsolve by its request, which includes the repository
+list and priorities but not the image reference:
+
+- Use the same flag for resolution and build. Switching between `--local-repo`
+  and `--extra-repo oci:`, or adding a repository to a lockfile resolved without
+  it, is a lockfile miss.
+- A build that mounts a different image fails on the missing file or checksum
+  instead of using different RPMs.
+- `caib image resolve` accepts only OCI repositories, not workspace
+  repositories.
+
+With `osBuilds.hermetoPrefetch` or `--secure`, the task copies and verifies the
+local entries as described above. Otherwise AIB reads them from the mounted
+repository, as it does for an unlocked build.
+
 ### Combining with a Git manifest
 
 Use a Git source for the manifest and an OCI image for application RPMs:
@@ -215,9 +250,9 @@ caib image build-dev manifest.aib.yml \
 
 ## How It Works
 
-1. **CLI** parses `--extra-repo oci:<ref>` or `--local-repo <ref>` and sends the
-   OCI image reference to the Build API after attempting client-side digest
-   resolution.
+1. **CLI** (`build`, `build-dev` or `resolve`) parses `--extra-repo oci:<ref>`
+   or `--local-repo <ref>` and sends the OCI image reference to the Build API
+   after attempting client-side digest resolution.
 
 2. **Build API** resolves the reference into a DNF `extra_repos` custom
    definition with `baseurl=file:///extra-repos/oci-repo`. If `--local-repo` was
