@@ -21,6 +21,8 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"io"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -28,8 +30,10 @@ import (
 	"github.com/containers/image/v5/docker"
 	containertypes "github.com/containers/image/v5/types"
 	"github.com/go-logr/logr"
+	"golang.org/x/net/http2"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
@@ -170,7 +174,7 @@ func (r *Reconciler) handlePending(ctx context.Context, sealed *automotivev1alph
 	if sealed.Annotations[labels.RequestedBy] != "" {
 		missing, err := r.missingSetupSecret(ctx, sealed)
 		if err != nil {
-			return ctrl.Result{}, err
+			return r.setupFailure(ctx, sealed, "check setup secrets", err)
 		}
 		if missing != "" {
 			created := sealed.CreationTimestamp.Time
@@ -186,18 +190,6 @@ func (r *Reconciler) handlePending(ctx context.Context, sealed *automotivev1alph
 		}
 	}
 
-	logger.Info("Starting reseal operation", "name", sealed.Name, "stages", stages)
-	r.emitEventf(
-		sealed,
-		corev1.EventTypeNormal,
-		"ResealRequested",
-		"Reseal requested: stages=%s inputRef=%s outputRef=%s arch=%s",
-		strings.Join(stages, ","),
-		sealed.Spec.InputRef,
-		sealed.Spec.OutputRef,
-		sealed.Spec.Architecture,
-	)
-
 	// Claim the output stream before the run starts: reseal pods push as
 	// ado-build, which can push to an ImageStream but not create one, and the
 	// job becomes an owner of the stream, so Kubernetes garbage-collects it
@@ -208,10 +200,25 @@ func (r *Reconciler) handlePending(ctx context.Context, sealed *automotivev1alph
 		if stderrors.Is(err, imagestream.ErrNotOwned) {
 			return r.updateStatus(ctx, sealed, phaseFailed, err.Error())
 		}
-		return ctrl.Result{}, err
+		return r.setupFailure(ctx, sealed, "claim output ImageStream", err)
 	}
 
-	// Auto-detect architecture from source container image if not specified
+	// Read the OperatorConfig once and pass it down: a missing config is accepted
+	// here, and reading it again later could fail the job on a lookup the first
+	// read already tolerated.
+	operatorConfig, err := r.resolveOperatorConfig(ctx)
+	if err != nil {
+		return r.setupFailure(ctx, sealed, "resolve OperatorConfig", err)
+	}
+	buildConfig := buildConfigFromOperatorConfig(operatorConfig)
+	if err := r.ensureSealedTasks(ctx, sealed.Namespace, buildConfig); err != nil {
+		return r.setupFailure(ctx, sealed, "ensure reseal tasks", err)
+	}
+
+	// Auto-detect architecture from source container image if not specified.
+	// It runs only once the checks above pass, so waiting on them does not
+	// re-inspect the image; a failed run create below still repeats it, since
+	// the detected value is not persisted and the run params need it.
 	if sealed.Spec.Architecture == "" && sealed.Spec.InputRef != "" {
 		arch, err := r.detectImageArch(ctx, sealed.Spec.InputRef, sealed.Namespace, sealed.Spec.SecretRef)
 		if err != nil {
@@ -222,18 +229,10 @@ func (r *Reconciler) handlePending(ctx context.Context, sealed *automotivev1alph
 		}
 	}
 
-	buildConfig, err := r.resolveBuildConfig(ctx)
-	if err != nil {
-		return r.updateStatus(ctx, sealed, phaseFailed, fmt.Sprintf("Failed to resolve build config: %v", err))
-	}
-	if err := r.ensureSealedTasks(ctx, sealed.Namespace, buildConfig); err != nil {
-		return r.updateStatus(ctx, sealed, phaseFailed, fmt.Sprintf("Failed to ensure reseal tasks: %v", err))
-	}
-
 	if len(stages) == 1 {
-		tr, err := r.createSealedTaskRun(ctx, sealed, stages[0])
+		tr, err := r.createSealedTaskRun(ctx, sealed, stages[0], operatorConfig)
 		if err != nil {
-			return r.updateStatus(ctx, sealed, phaseFailed, fmt.Sprintf("Failed to create TaskRun: %v", err))
+			return r.setupFailure(ctx, sealed, "create TaskRun", err)
 		}
 		sealed.Status.TaskRunName = tr.Name
 		r.emitEventf(
@@ -245,9 +244,9 @@ func (r *Reconciler) handlePending(ctx context.Context, sealed *automotivev1alph
 			stages[0],
 		)
 	} else {
-		pr, err := r.createSealedPipelineRun(ctx, sealed, stages)
+		pr, err := r.createSealedPipelineRun(ctx, sealed, stages, operatorConfig)
 		if err != nil {
-			return r.updateStatus(ctx, sealed, phaseFailed, fmt.Sprintf("Failed to create PipelineRun: %v", err))
+			return r.setupFailure(ctx, sealed, "create PipelineRun", err)
 		}
 		sealed.Status.PipelineRunName = pr.Name
 		r.emitEventf(
@@ -259,6 +258,20 @@ func (r *Reconciler) handlePending(ctx context.Context, sealed *automotivev1alph
 			strings.Join(stages, ","),
 		)
 	}
+
+	// Announce the job only once its run exists: setup failures above retry, and
+	// announcing on every attempt would repeat the log and event.
+	logger.Info("Starting reseal operation", "name", sealed.Name, "stages", stages)
+	r.emitEventf(
+		sealed,
+		corev1.EventTypeNormal,
+		"ResealRequested",
+		"Reseal requested: stages=%s inputRef=%s outputRef=%s arch=%s",
+		strings.Join(stages, ","),
+		sealed.Spec.InputRef,
+		sealed.Spec.OutputRef,
+		sealed.Spec.Architecture,
+	)
 
 	sealed.Status.StartTime = &metav1.Time{Time: time.Now()}
 	sealed.Status.Phase = phaseRunning
@@ -418,10 +431,43 @@ func (r *Reconciler) ensureSealedTask(ctx context.Context, task *tektonv1.Task) 
 	return r.Update(ctx, existing)
 }
 
-func (r *Reconciler) createSealedTaskRun(ctx context.Context, sealed *automotivev1alpha1.ImageReseal, operation string) (*tektonv1.TaskRun, error) {
+// errRunBeingRemoved marks an existing run that is on its way out. Waiting for
+// it clears by itself, so setupErrorRetryable retries it.
+var errRunBeingRemoved = stderrors.New("still being removed")
+
+// checkExistingRun decides whether a run found under the job's name can be
+// adopted. The job's own run is adopted: its create landed but the response was
+// lost. A run being deleted, or one owned by an earlier job of the same name
+// (deleted and recreated before garbage collection caught up), is waited for.
+// Any other run must not stand in, since the job would report that run's outcome
+// as its own.
+func checkExistingRun(kind string, obj metav1.Object, job *automotivev1alpha1.ImageReseal) error {
+	if obj.GetDeletionTimestamp() != nil {
+		return fmt.Errorf("the %s %s is being deleted: %w", kind, obj.GetName(), errRunBeingRemoved)
+	}
+	earlierJob := false
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.UID == job.UID {
+			return nil
+		}
+		if ref.Kind == "ImageReseal" && ref.Name == job.Name {
+			earlierJob = true
+		}
+	}
+	if earlierJob {
+		return fmt.Errorf("the %s %s belongs to an earlier job named %s and is %w",
+			kind, obj.GetName(), job.Name, errRunBeingRemoved)
+	}
+	return fmt.Errorf("the %s %s already exists and is not owned by this job", kind, obj.GetName())
+}
+
+func (r *Reconciler) createSealedTaskRun(ctx context.Context, sealed *automotivev1alpha1.ImageReseal, operation string, operatorConfig *automotivev1alpha1.OperatorConfig) (*tektonv1.TaskRun, error) {
 	taskRunName := sealed.Name
 	existingTR := &tektonv1.TaskRun{}
 	if err := r.Get(ctx, client.ObjectKey{Name: taskRunName, Namespace: sealed.Namespace}, existingTR); err == nil {
+		if err := checkExistingRun("TaskRun", existingTR, sealed); err != nil {
+			return nil, err
+		}
 		return existingTR, nil
 	} else if !k8serrors.IsNotFound(err) {
 		return nil, err
@@ -454,11 +500,6 @@ func (r *Reconciler) createSealedTaskRun(ctx context.Context, sealed *automotive
 		signedRef = sealed.Spec.SignedRef
 	}
 
-	operatorConfig := &automotivev1alpha1.OperatorConfig{}
-	if err := r.Get(ctx, client.ObjectKey{Name: "config", Namespace: controllerutils.OperatorNamespace()}, operatorConfig); err != nil {
-		return nil, fmt.Errorf("failed to fetch OperatorConfig: %w", err)
-	}
-
 	params := []tektonv1.Param{
 		{Name: "input-ref", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: sealed.Spec.InputRef}},
 		{Name: "output-ref", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: sealed.Spec.OutputRef}},
@@ -466,7 +507,7 @@ func (r *Reconciler) createSealedTaskRun(ctx context.Context, sealed *automotive
 		{Name: "aib-image", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: sealed.Spec.GetAIBImage()}},
 		{Name: "builder-image", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: sealed.Spec.BuilderImage}},
 		{Name: "architecture", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: sealed.Spec.Architecture}},
-		{Name: "insecure-registry", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: fmt.Sprintf("%t", operatorConfig.Spec.OSBuilds != nil && operatorConfig.Spec.OSBuilds.InsecureRegistry)}},
+		{Name: "insecure-registry", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: insecureRegistryValue(operatorConfig)}},
 	}
 
 	trSpec := tektonv1.TaskRunSpec{
@@ -496,15 +537,18 @@ func (r *Reconciler) createSealedTaskRun(ctx context.Context, sealed *automotive
 		Spec: trSpec,
 	}
 	if err := r.Create(ctx, tr); err != nil {
-		return nil, fmt.Errorf("create TaskRun: %w", err)
+		return nil, err
 	}
 	return tr, nil
 }
 
-func (r *Reconciler) createSealedPipelineRun(ctx context.Context, sealed *automotivev1alpha1.ImageReseal, stages []string) (*tektonv1.PipelineRun, error) {
+func (r *Reconciler) createSealedPipelineRun(ctx context.Context, sealed *automotivev1alpha1.ImageReseal, stages []string, operatorConfig *automotivev1alpha1.OperatorConfig) (*tektonv1.PipelineRun, error) {
 	prName := sealed.Name
 	existing := &tektonv1.PipelineRun{}
 	if err := r.Get(ctx, client.ObjectKey{Name: prName, Namespace: sealed.Namespace}, existing); err == nil {
+		if err := checkExistingRun("PipelineRun", existing, sealed); err != nil {
+			return nil, err
+		}
 		return existing, nil
 	} else if !k8serrors.IsNotFound(err) {
 		return nil, err
@@ -543,11 +587,7 @@ func (r *Reconciler) createSealedPipelineRun(ctx context.Context, sealed *automo
 		pipelineWorkspaceRefs = append(pipelineWorkspaceRefs, tektonv1.WorkspacePipelineTaskBinding{Name: "sealing-key-password", Workspace: "sealing-key-password"})
 	}
 
-	operatorConfig := &automotivev1alpha1.OperatorConfig{}
-	if err := r.Get(ctx, client.ObjectKey{Name: "config", Namespace: controllerutils.OperatorNamespace()}, operatorConfig); err != nil {
-		return nil, fmt.Errorf("failed to fetch OperatorConfig: %w", err)
-	}
-	insecureRegistry := fmt.Sprintf("%t", operatorConfig.Spec.OSBuilds != nil && operatorConfig.Spec.OSBuilds.InsecureRegistry)
+	insecureRegistry := insecureRegistryValue(operatorConfig)
 
 	pipelineTasks := make([]tektonv1.PipelineTask, 0, len(stages))
 	for i, op := range stages {
@@ -623,7 +663,7 @@ func (r *Reconciler) createSealedPipelineRun(ctx context.Context, sealed *automo
 		Spec: prSpec,
 	}
 	if err := r.Create(ctx, pr); err != nil {
-		return nil, fmt.Errorf("create PipelineRun: %w", err)
+		return nil, err
 	}
 	return pr, nil
 }
@@ -1052,21 +1092,131 @@ func (r *Reconciler) transientSecret(ctx context.Context, namespace, name string
 	return secret, nil
 }
 
-func (r *Reconciler) resolveBuildConfig(ctx context.Context) (*tasks.BuildConfig, error) {
+// setupWaitInterval is how long a job waits for the Tekton APIs before looking
+// again. Tekton is a prerequisite, so it is normally present; when it is not, a
+// job waits visibly instead of failing or backing off indefinitely.
+const setupWaitInterval = 30 * time.Second
+
+// setupRetryDeadline bounds how long a job retries transient setup errors,
+// measured from its creation. Past it the job fails with the last error, so an
+// error that never clears (a broken admission webhook, say) is surfaced instead
+// of leaving the job Pending forever.
+const setupRetryDeadline = 30 * time.Minute
+
+// setupFailure turns a failure while preparing a job's run into a reconcile
+// outcome. Missing Tekton APIs wait visibly for a fixed interval; errors a retry
+// can clear are returned so the reconcile backs off and tries again; anything
+// else fails the job, so a problem no retry can fix is visible instead of
+// retried forever.
+func (r *Reconciler) setupFailure(ctx context.Context, sealed *automotivev1alpha1.ImageReseal, what string, err error) (ctrl.Result, error) {
+	// Tekton is absent when its API is not served; the operator's own client
+	// always registers the Tekton types.
+	if apimeta.IsNoMatchError(err) {
+		log.FromContext(ctx).Info("Waiting for Tekton Pipelines to be installed", "name", sealed.Name, "error", err.Error())
+		if statusErr := r.setPendingMessage(ctx, sealed, "Waiting for Tekton Pipelines to be installed"); statusErr != nil {
+			return ctrl.Result{}, statusErr
+		}
+		return ctrl.Result{RequeueAfter: setupWaitInterval}, nil
+	}
+	if setupErrorRetryable(err) {
+		// An error that has not cleared by the deadline is unlikely to; fail the
+		// job with it rather than leave it Pending forever.
+		if setupDeadlinePassed(sealed) {
+			return r.updateStatus(ctx, sealed, phaseFailed,
+				fmt.Sprintf("%s kept failing for over %s: %v", what, setupRetryDeadline, err))
+		}
+		// The backoff can grow to many minutes, so say what is being retried
+		// instead of leaving the job with no phase and no message. The message
+		// leaves out the error text, which varies between attempts: each changed
+		// message is a status write whose watch event would requeue the job at
+		// once and skip the backoff. The returned error carries the detail, and
+		// controller-runtime logs it.
+		if statusErr := r.setPendingMessage(ctx, sealed, what+" failed, retrying"); statusErr != nil {
+			return ctrl.Result{}, statusErr
+		}
+		return ctrl.Result{}, fmt.Errorf("%s: %w", what, err)
+	}
+	return r.updateStatus(ctx, sealed, phaseFailed, fmt.Sprintf("%s: %v", what, err))
+}
+
+// setPendingMessage records a Pending phase and message, writing the status only
+// when either changed. An unchanged retry writes nothing, so it raises no watch
+// event and the reconcile backoff applies.
+func (r *Reconciler) setPendingMessage(ctx context.Context, sealed *automotivev1alpha1.ImageReseal, message string) error {
+	if sealed.Status.Phase == phasePending && sealed.Status.Message == message {
+		return nil
+	}
+	_, err := r.updateStatus(ctx, sealed, phasePending, message)
+	return err
+}
+
+// setupDeadlinePassed reports whether the job has been setting up for longer
+// than setupRetryDeadline. A job with no creation time has no deadline.
+func setupDeadlinePassed(sealed *automotivev1alpha1.ImageReseal) bool {
+	created := sealed.CreationTimestamp
+	return !created.IsZero() && time.Since(created.Time) > setupRetryDeadline
+}
+
+// setupErrorRetryable reports whether a setup failure can clear on retry: the
+// API server was busy, a write conflicted, or a resource vanished underneath
+// the job. A refusal or a rejected value is not retried.
+func setupErrorRetryable(err error) bool {
+	switch {
+	case k8serrors.IsConflict(err), k8serrors.IsServerTimeout(err), k8serrors.IsTimeout(err),
+		k8serrors.IsTooManyRequests(err), k8serrors.IsServiceUnavailable(err),
+		k8serrors.IsInternalError(err), k8serrors.IsUnexpectedServerError(err),
+		k8serrors.IsAlreadyExists(err), k8serrors.IsNotFound(err),
+		stderrors.Is(err, errRunBeingRemoved):
+		return true
+	}
+	if _, ok := stderrors.AsType[net.Error](err); ok {
+		return true
+	}
+	// A response cut short is a dropped connection, not a refusal: the server may
+	// have carried the write out. The next reconcile finds what landed. client-go
+	// surfaces an interrupted HTTP/2 stream as a StreamError, which is neither a
+	// net.Error nor an EOF.
+	if stderrors.Is(err, io.ErrUnexpectedEOF) || stderrors.Is(err, io.EOF) {
+		return true
+	}
+	if _, ok := stderrors.AsType[http2.StreamError](err); ok {
+		return true
+	}
+	return stderrors.Is(err, context.DeadlineExceeded)
+}
+
+// resolveOperatorConfig reads the cluster OperatorConfig once per reconcile. A
+// missing config is not an error — the caller falls back to defaults — but any
+// other read failure is returned so the reconcile retries instead of failing the
+// job for good.
+func (r *Reconciler) resolveOperatorConfig(ctx context.Context) (*automotivev1alpha1.OperatorConfig, error) {
 	operatorConfig := &automotivev1alpha1.OperatorConfig{}
 	if err := r.Get(ctx, client.ObjectKey{Name: "config", Namespace: controllerutils.OperatorNamespace()}, operatorConfig); err != nil {
 		if k8serrors.IsNotFound(err) {
-			return &tasks.BuildConfig{}, nil
+			return nil, nil
 		}
-		return nil, err
+		return nil, fmt.Errorf("fetch OperatorConfig: %w", err)
 	}
-	bc := &tasks.BuildConfig{
-		AutomotiveImageBuilderImage: operatorConfig.Spec.GetImages().GetAutomotiveImageBuilderImage(),
+	return operatorConfig, nil
+}
+
+// buildConfigFromOperatorConfig derives the task-generation defaults from the
+// OperatorConfig. A nil config (none installed) yields an empty config.
+func buildConfigFromOperatorConfig(operatorConfig *automotivev1alpha1.OperatorConfig) *tasks.BuildConfig {
+	bc := &tasks.BuildConfig{}
+	if operatorConfig == nil {
+		return bc
 	}
+	bc.AutomotiveImageBuilderImage = operatorConfig.Spec.GetImages().GetAutomotiveImageBuilderImage()
 	if operatorConfig.Spec.OSBuilds != nil {
 		controllerutils.ApplyTrustedCABundleFromOSBuilds(bc, operatorConfig.Spec.OSBuilds)
 	}
-	return bc, nil
+	return bc
+}
+
+// insecureRegistryValue reports the OperatorConfig's insecure-registry setting.
+func insecureRegistryValue(operatorConfig *automotivev1alpha1.OperatorConfig) string {
+	return fmt.Sprintf("%t", operatorConfig != nil && operatorConfig.Spec.OSBuilds != nil && operatorConfig.Spec.OSBuilds.InsecureRegistry)
 }
 
 // deleteSecret deletes the given Secret, pinned to the UID it was read with so
@@ -1138,11 +1288,25 @@ func (r *Reconciler) readRegistryAuth(ctx context.Context, namespace, secretName
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := ctrl.NewControllerManagedBy(mgr).
-		For(&automotivev1alpha1.ImageReseal{}).
-		Owns(&tektonv1.TaskRun{}).
-		Owns(&tektonv1.PipelineRun{}).
-		Complete(r); err != nil {
+	builder := ctrl.NewControllerManagedBy(mgr).For(&automotivev1alpha1.ImageReseal{})
+	// Watching the runs requires their CRDs to exist: the cache syncs every
+	// watched type before the controller starts, so a watch on an absent CRD
+	// keeps the operator from starting at all — and then it could never report
+	// that it is waiting for Tekton. Without the CRDs, the run's progress is
+	// picked up by the controller's own requeues instead.
+	installed, err := controllerutils.TektonInstalled(mgr.GetRESTMapper(), "TaskRun", "PipelineRun")
+	if err != nil {
+		return err
+	}
+	if installed {
+		builder = builder.Owns(&tektonv1.TaskRun{}).Owns(&tektonv1.PipelineRun{})
+	} else {
+		mgr.GetLogger().Info("Tekton is not installed; the ImageReseal controller polls its runs instead of watching them")
+		if err := controllerutils.WatchForTekton(mgr); err != nil {
+			return err
+		}
+	}
+	if err := builder.Complete(r); err != nil {
 		return err
 	}
 	// Also run as a manager Runnable to sweep orphaned transient Secrets.

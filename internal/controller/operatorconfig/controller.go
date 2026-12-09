@@ -1040,13 +1040,25 @@ func (r *OperatorConfigReconciler) createOrUpdatePipeline(ctx context.Context, p
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *OperatorConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&automotivev1alpha1.OperatorConfig{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
-		Owns(&corev1.ServiceAccount{}).
-		Owns(&tektonv1.Task{}).
-		Owns(&tektonv1.Pipeline{}).
-		Complete(r)
+		Owns(&corev1.ServiceAccount{})
+	// The optional Tekton components are only watched when the cluster serves
+	// their kinds; a watch on an absent CRD would keep the manager from starting.
+	installed, err := controllerutils.TektonInstalled(mgr.GetRESTMapper(), "Task", "Pipeline")
+	if err != nil {
+		return err
+	}
+	if installed {
+		b = b.Owns(&tektonv1.Task{}).Owns(&tektonv1.Pipeline{})
+	} else {
+		mgr.GetLogger().Info("Tekton is not installed; the OperatorConfig controller will not watch its components")
+		if err := controllerutils.WatchForTekton(mgr); err != nil {
+			return err
+		}
+	}
+	return b.Complete(r)
 }
