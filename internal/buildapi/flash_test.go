@@ -143,6 +143,26 @@ var _ = Describe("Flash", func() {
 		})
 	})
 
+	Context("validateAndNormalizeFlashRequest", func() {
+		It("rejects an exporter name together with an exporter selector", func() {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			req := buildcontract.FlashRequest{ClientConfig: "Y29uZmln", ExporterName: "rpi-5", ExporterSelector: "board=rpi"}
+
+			Expect(validateAndNormalizeFlashRequest(c, &req)).To(BeFalse())
+			Expect(w.Code).To(Equal(http.StatusBadRequest))
+			Expect(w.Body.String()).To(ContainSubstring("mutually exclusive"))
+		})
+
+		It("accepts an exporter name alone", func() {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			req := buildcontract.FlashRequest{ClientConfig: "Y29uZmln", ExporterName: "rpi-5"}
+
+			Expect(validateAndNormalizeFlashRequest(c, &req)).To(BeTrue())
+		})
+	})
+
 	Context("getFlash", func() {
 		It("should return 404 for nonexistent flash TaskRun", func() {
 			fakeClient := newFakeClient()

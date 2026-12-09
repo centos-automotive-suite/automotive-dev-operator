@@ -73,7 +73,7 @@ func validateBuildRequest(req *buildcontract.BuildRequest) error {
 		return err
 	}
 
-	if err := validateResolveOnlyRequest(req); err != nil {
+	if err := validateRequestOptions(req); err != nil {
 		return err
 	}
 
@@ -147,6 +147,23 @@ func validateGitSourceRequest(req *buildcontract.BuildRequest) error {
 	}
 	if len(req.ExtraRepos) > 0 || req.LocalWorkspaceRepo != "" {
 		return fmt.Errorf("git source cannot be combined with workspace repository overlays")
+	}
+	return nil
+}
+
+// validateRequestOptions checks options that conflict with each other.
+func validateRequestOptions(req *buildcontract.BuildRequest) error {
+	if err := validateResolveOnlyRequest(req); err != nil {
+		return err
+	}
+	return validateFlashTargetRequest(req)
+}
+
+// validateFlashTargetRequest rejects a build that names an exporter and also
+// gives a selector; see errExporterNameWithSelector.
+func validateFlashTargetRequest(req *buildcontract.BuildRequest) error {
+	if req.FlashExporterName != "" && req.FlashExporterSelector != "" {
+		return errExporterNameWithSelector
 	}
 	return nil
 }

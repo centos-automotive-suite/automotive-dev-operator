@@ -80,6 +80,100 @@ var _ = Describe("resolveTargetFromImage", func() {
 	})
 })
 
+var _ = Describe("resolveFlashTargetConfig", func() {
+	config := &automotivev1alpha1.OperatorConfig{Spec: automotivev1alpha1.OperatorConfigSpec{
+		Jumpstarter: &automotivev1alpha1.JumpstarterConfig{TargetMappings: map[string]automotivev1alpha1.JumpstarterTargetMapping{
+			"board": {Selector: "model=board", FlashCmd: "j storage flash"},
+		}},
+	}}
+
+	It("uses the target mapping selector and command", func() {
+		selector, cmd := resolveFlashTargetConfig(buildcontract.FlashRequest{Target: "board"}, config)
+		Expect(selector).To(Equal("model=board"))
+		Expect(cmd).To(Equal("j storage flash"))
+	})
+
+	It("keeps the mapping command but not its selector for a named exporter", func() {
+		selector, cmd := resolveFlashTargetConfig(buildcontract.FlashRequest{Target: "board", ExporterName: "rpi-5"}, config)
+		Expect(selector).To(BeEmpty())
+		Expect(cmd).To(Equal("j storage flash"))
+	})
+
+	It("returns no target configuration without a mapping", func() {
+		selector, cmd := resolveFlashTargetConfig(buildcontract.FlashRequest{Target: "other", ExporterName: "rpi-5"}, config)
+		Expect(selector).To(BeEmpty())
+		Expect(cmd).To(BeEmpty())
+	})
+})
+
+var _ = Describe("flashTargetDirect", func() {
+	It("treats an exporter name as a direct target", func() {
+		Expect(flashTargetDirect(buildcontract.FlashRequest{ExporterName: "rpi-5"})).To(BeTrue())
+	})
+	It("treats an exporter selector as a direct target", func() {
+		Expect(flashTargetDirect(buildcontract.FlashRequest{ExporterSelector: "board=rpi"})).To(BeTrue())
+	})
+	It("needs target detection otherwise", func() {
+		Expect(flashTargetDirect(buildcontract.FlashRequest{})).To(BeFalse())
+	})
+})
+
+var _ = Describe("buildJumpstarterInfo", func() {
+	It("reports the named exporter without the target mapping selector", func() {
+		scheme := runtime.NewScheme()
+		Expect(automotivev1alpha1.AddToScheme(scheme)).To(Succeed())
+		config := &automotivev1alpha1.OperatorConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "test-ns"},
+			Spec: automotivev1alpha1.OperatorConfigSpec{
+				Jumpstarter: &automotivev1alpha1.JumpstarterConfig{TargetMappings: map[string]automotivev1alpha1.JumpstarterTargetMapping{
+					"board": {Selector: "model=board", FlashCmd: "j storage flash {image_uri}"},
+				}},
+			},
+			Status: automotivev1alpha1.OperatorConfigStatus{JumpstarterAvailable: true},
+		}
+		build := &automotivev1alpha1.ImageBuild{
+			Spec: automotivev1alpha1.ImageBuildSpec{
+				AIB:   &automotivev1alpha1.AIBSpec{Target: "board"},
+				Flash: &automotivev1alpha1.FlashSpec{ClientConfigSecretRef: "client", ExporterName: "rpi-5"},
+			},
+			Status: automotivev1alpha1.ImageBuildStatus{LeaseID: "lease-1"},
+		}
+		info := buildJumpstarterInfo(
+			context.Background(), fake.NewClientBuilder().WithScheme(scheme).WithObjects(config).Build(),
+			"test-ns", build, "registry.example/disk:1", "")
+		Expect(info).NotTo(BeNil())
+		Expect(info.ExporterName).To(Equal("rpi-5"))
+		Expect(info.ExporterSelector).To(BeEmpty())
+		Expect(info.LeaseID).To(Equal("lease-1"))
+		Expect(info.FlashCmd).To(Equal("j storage flash registry.example/disk:1"))
+	})
+
+	It("keeps the build's flash fields when no OperatorConfig spec is set", func() {
+		scheme := runtime.NewScheme()
+		Expect(automotivev1alpha1.AddToScheme(scheme)).To(Succeed())
+		config := &automotivev1alpha1.OperatorConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "test-ns"},
+			Status:     automotivev1alpha1.OperatorConfigStatus{JumpstarterAvailable: true},
+		}
+		build := &automotivev1alpha1.ImageBuild{
+			Spec: automotivev1alpha1.ImageBuildSpec{
+				AIB: &automotivev1alpha1.AIBSpec{Target: "board"},
+				Flash: &automotivev1alpha1.FlashSpec{
+					ClientConfigSecretRef: "client",
+					ExporterName:          "rpi-5",
+					FlashCmd:              "j storage flash {image_uri}",
+				},
+			},
+		}
+		info := buildJumpstarterInfo(
+			context.Background(), fake.NewClientBuilder().WithScheme(scheme).WithObjects(config).Build(),
+			"test-ns", build, "registry.example/disk:1", "")
+		Expect(info).NotTo(BeNil())
+		Expect(info.ExporterName).To(Equal("rpi-5"))
+		Expect(info.FlashCmd).To(Equal("j storage flash registry.example/disk:1"))
+	})
+})
+
 var _ = Describe("resolveFlashImageFromCatalog", func() {
 	newCatalogClient := func(objs ...ctrlclient.Object) ctrlclient.Client {
 		scheme := runtime.NewScheme()

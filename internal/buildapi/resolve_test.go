@@ -30,6 +30,29 @@ func TestResolveRequest(t *testing.T) {
 	}
 }
 
+// A build cannot name an exporter and give a selector: a flash task that
+// predates the name would lease any board matching the selector.
+func TestBuildRequestRejectsExporterNameWithSelector(t *testing.T) {
+	for _, tc := range []struct {
+		name, exporterName, selector string
+		valid                        bool
+	}{
+		{"name only", "rpi-5", "", true},
+		{"selector only", "", "board=rpi", true},
+		{"both", "rpi-5", "board=rpi", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &buildcontract.BuildRequest{
+				Name: "flash-build", Manifest: "name: example\n", Mode: buildcontract.ModePackage,
+				FlashEnabled: true, FlashExporterName: tc.exporterName, FlashExporterSelector: tc.selector,
+			}
+			if err := validateBuildRequest(req); (err == nil) != tc.valid {
+				t.Fatalf("validation = %v, want valid=%t", err, tc.valid)
+			}
+		})
+	}
+}
+
 func TestLockedBuildRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string

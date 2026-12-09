@@ -65,17 +65,12 @@ func (a *APIServer) createFlash(c *gin.Context) {
 	}
 
 	// Auto-detect target from OCI image annotations when not specified
-	if req.Target == "" && req.ExporterSelector == "" {
-		if detected := resolveTargetFromImage(ctx, req.ImageRef, req.RegistryCredentials); detected != "" {
-			req.Target = detected
-			a.log.Info("auto-detected target from image annotations", "target", detected, "image", req.ImageRef)
-		}
-	}
+	a.autoDetectFlashTarget(ctx, &req)
 
 	// Resolve exporter selector and flash command from OperatorConfig
 	exporterSelector, flashCmd := resolveFlashTargetConfig(req, operatorConfig)
-	if exporterSelector == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "exporterSelector or valid target is required"})
+	if !flashTargetResolved(exporterSelector, req.ExporterName) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "exporterSelector, exporterName or valid target is required"})
 		return
 	}
 
@@ -183,6 +178,7 @@ func (a *APIServer) createFlash(c *gin.Context) {
 			Params: []tektonv1.Param{
 				{Name: "image-ref", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: req.ImageRef}},
 				{Name: "exporter-selector", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: exporterSelector}},
+				{Name: "exporter-name", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: req.ExporterName}},
 				{Name: "flash-cmd", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: flashCmd}},
 				{Name: "lease-duration", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: leaseDuration}},
 				{Name: "lease-name", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: req.LeaseName}},
@@ -267,6 +263,11 @@ func validateAndNormalizeFlashRequest(c *gin.Context, req *buildcontract.FlashRe
 		return false
 	}
 	req.Name = sanitizeBuildNameForValidation(req.Name)
+
+	if req.ExporterName != "" && req.ExporterSelector != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errExporterNameWithSelector.Error()})
+		return false
+	}
 
 	// Validate mutual exclusivity of lease-name and lease-duration
 	if req.LeaseName != "" && req.LeaseDuration != "" {

@@ -28,6 +28,8 @@ func boolParam(name string, value bool) tektonv1.Param {
 
 type flashTarget struct {
 	selector string
+	// name targets one exporter/device; it leases with jmp create lease -n.
+	name     string
 	command  string
 	imageRef string
 	// workspaceLease is the lease of the build's workspace. The flash task
@@ -67,20 +69,28 @@ func resolveFlashTarget(imageBuild *automotivev1alpha1.ImageBuild, operatorConfi
 		return nil, nil
 	}
 	selector := imageBuild.Spec.GetFlashExporterSelector()
+	name := imageBuild.Spec.GetFlashExporterName()
+	if selector != "" && name != "" {
+		// A flash task that predates the name would lease any board matching
+		// the selector, flashing a device other than the named one.
+		return nil, fmt.Errorf("flash.exporterName and flash.exporterSelector are mutually exclusive: %w", errTerminalConfig)
+	}
 	command := ""
 	target := imageBuild.Spec.GetTarget()
 	if operatorConfig.Spec.Jumpstarter != nil {
 		if mapping, ok := operatorConfig.Spec.Jumpstarter.TargetMappings[target]; ok {
-			if selector == "" {
+			// A named exporter is authoritative; the mapping still supplies
+			// the flash command.
+			if selector == "" && name == "" {
 				selector = mapping.Selector
 			}
 			command = mapping.FlashCmd
 		}
 	}
-	if selector == "" {
+	if selector == "" && name == "" {
 		return nil, fmt.Errorf("flash enabled but no Jumpstarter target mapping found for target %q; "+
 			"configure OperatorConfig.spec.jumpstarter.targetMappings[%q] with selector and flashCmd, "+
-			"or set flash.exporterSelector directly: %w", target, target, errTerminalConfig)
+			"or set flash.exporterSelector or flash.exporterName directly: %w", target, target, errTerminalConfig)
 	}
 	if userCommand := imageBuild.Spec.GetFlashCmd(); userCommand != "" {
 		command = userCommand
@@ -93,7 +103,7 @@ func resolveFlashTarget(imageBuild *automotivev1alpha1.ImageBuild, operatorConfi
 	if imageBuild.Spec.GetUseServiceAccountAuth() && imageRef != "" {
 		imageRef = strings.Replace(imageRef, tasks.DefaultInternalRegistryURL, registryRoute, 1)
 	}
-	return &flashTarget{selector: selector, command: command, imageRef: imageRef}, nil
+	return &flashTarget{selector: selector, name: name, command: command, imageRef: imageRef}, nil
 }
 
 // buildConfigFromOperatorConfig translates operator settings without accessing the cluster.
@@ -189,6 +199,7 @@ func flashParams(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig *auto
 		stringParam("flash-enabled", "true"),
 		stringParam("flash-image-ref", flash.imageRef),
 		stringParam("flash-exporter-selector", flash.selector),
+		stringParam("flash-exporter-name", flash.name),
 		stringParam("flash-cmd", flash.command),
 		stringParam("flash-lease-duration", imageBuild.Spec.GetFlashLeaseDuration()),
 		stringParam("flash-lease-name", imageBuild.Spec.GetFlashLeaseName()),
