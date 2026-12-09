@@ -116,12 +116,12 @@ func TestPrepareManifestUploads_LocalPaths(t *testing.T) {
 				}
 				writeUploadTestFile(t, filepath.Join(configDir, "image.aib.yml"), req.Manifest)
 				script := strings.NewReplacer(
-					"$(workspaces.manifest-config-workspace.path)", configDir,
-					"$(workspaces.shared-workspace.path)", sharedDir,
 					"/manifest-work", workDir,
 					"/tekton/results", filepath.Join(root, "results"),
 				).Replace(tasks.FindManifestScript)
-				if output, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
+				findManifest := exec.Command("sh", "-c", script)
+				findManifest.Env = append(os.Environ(), "MANIFEST_CONFIG_PATH="+configDir, "WORKSPACE_PATH="+sharedDir)
+				if output, err := findManifest.CombinedOutput(); err != nil {
 					t.Fatalf("find_manifest.sh: %v\n%s", err, output)
 				}
 				builtManifest, err := os.ReadFile(filepath.Join(workDir, "image.aib.yml"))
