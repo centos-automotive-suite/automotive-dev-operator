@@ -46,6 +46,8 @@ type pipelineRunInputs struct {
 	flash             *flashTarget
 	manifestConfigMap string
 	flashAuthSecret   string
+	// cacheAffinity is the nodes that can mount the build cache (see buildCacheNodeAffinity).
+	cacheAffinity *corev1.NodeSelector
 }
 
 func newPipelineRun(in pipelineRunInputs) (*tektonv1.PipelineRun, error) {
@@ -59,7 +61,9 @@ func newPipelineRun(in pipelineRunInputs) (*tektonv1.PipelineRun, error) {
 		return nil, err
 	}
 	workspaces := workspaceBindings(in.build, in.flash, shared, in.manifestConfigMap, in.flashAuthSecret)
-	return pipelineRunObject(in.build, in.operatorConfig, in.buildConfig, params, workspaces), nil
+	run := pipelineRunObject(in.build, in.operatorConfig, in.buildConfig, params, workspaces, in.cacheAffinity)
+	run.Spec.TaskRunSpecs = buildCacheTaskRunSpecs(in.build)
+	return run, nil
 }
 
 func resolveFlashTarget(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig *automotivev1alpha1.OperatorConfig, registryRoute string) (*flashTarget, error) {
@@ -198,26 +202,28 @@ func flashParams(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig *auto
 	}
 }
 
+// uploadsClaim is the per-build PVC that holds a build's uploaded files or Git
+// checkout and becomes its shared workspace, or "" when the run creates one.
+func uploadsClaim(imageBuild *automotivev1alpha1.ImageBuild) string {
+	if imageBuild.Spec.GetInputFilesServer() || imageBuild.Spec.GetGitSource() != nil {
+		return imageBuild.Status.PVCName
+	}
+	return ""
+}
+
 // sharedWorkspace selects an existing PVC or a claim template.
 func sharedWorkspace(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig *automotivev1alpha1.OperatorConfig) (tektonv1.WorkspaceBinding, error) {
-	// Determine the shared-workspace binding:
-	// - If BuildCachePVC is set, use it as the shared workspace for build cache persistence
+	// Determine the shared-workspace binding. A workspace's build-cache PVC is never
+	// the shared workspace: the build task alone mounts it (see buildCacheTaskRunSpecs).
 	// - If InputFilesServer is enabled and a PVC already exists (from upload phase), use it
 	// - Otherwise, use VolumeClaimTemplate to create a new PVC with proper zone affinity
 	var sharedWorkspaceBinding tektonv1.WorkspaceBinding
-	if imageBuild.Spec.BuildCachePVC != "" {
-		sharedWorkspaceBinding = tektonv1.WorkspaceBinding{
-			Name: "shared-workspace",
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-				ClaimName: imageBuild.Spec.BuildCachePVC,
-			},
-		}
-	} else if (imageBuild.Spec.GetInputFilesServer() || imageBuild.Spec.GetGitSource() != nil) && imageBuild.Status.PVCName != "" {
+	if claim := uploadsClaim(imageBuild); claim != "" {
 		// Use existing PVC that contains uploaded files
 		sharedWorkspaceBinding = tektonv1.WorkspaceBinding{
 			Name: "shared-workspace",
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-				ClaimName: imageBuild.Status.PVCName,
+				ClaimName: claim,
 			},
 		}
 	} else {
@@ -306,9 +312,11 @@ func workspaceBindings(imageBuild *automotivev1alpha1.ImageBuild, flash *flashTa
 }
 
 // pipelineRunObject constructs the Tekton object from resolved inputs.
-func pipelineRunObject(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig *automotivev1alpha1.OperatorConfig, buildConfig *tasks.BuildConfig, params []tektonv1.Param, pipelineWorkspaces []tektonv1.WorkspaceBinding) *tektonv1.PipelineRun {
+func pipelineRunObject(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig *automotivev1alpha1.OperatorConfig, buildConfig *tasks.BuildConfig, params []tektonv1.Param, pipelineWorkspaces []tektonv1.WorkspaceBinding, cacheAffinity *corev1.NodeSelector) *tektonv1.PipelineRun {
+	// The cache's affinity goes in the run's pod template, not the build task's:
+	// the affinity assistant, which every task pod follows, copies only the run's.
 	nodeAffinity := &corev1.NodeAffinity{
-		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+		RequiredDuringSchedulingIgnoredDuringExecution: andNodeSelectors(&corev1.NodeSelector{
 			NodeSelectorTerms: []corev1.NodeSelectorTerm{
 				{
 					MatchExpressions: []corev1.NodeSelectorRequirement{
@@ -320,7 +328,7 @@ func pipelineRunObject(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig
 					},
 				},
 			},
-		},
+		}, cacheAffinity),
 	}
 
 	// prepare podTemplate with runtime class fallback

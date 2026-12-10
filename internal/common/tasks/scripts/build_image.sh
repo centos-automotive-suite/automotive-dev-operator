@@ -306,23 +306,11 @@ echo "Using manifest file: $MANIFEST_FILE"
 
 prepare_build_directory() {
   if [ "$USE_PERSISTENT_CACHE" = "true" ]; then
-    BUILD_DIR="$WORKSPACE_PATH/build-cache"
-
-    chmod g-s "$WORKSPACE_PATH" 2>/dev/null || true
+    # Only this pod mounts the workspace's cache volume, so no fsGroup rewrites
+    # the group and modes of the trees osbuild keeps in it.
+    BUILD_DIR="$CACHE_PATH/build-cache"
     mkdir -p "$BUILD_DIR"
     echo "Using persistent build cache at $BUILD_DIR"
-
-    find "$BUILD_DIR" -type d -perm /2000 -exec chmod g-s {} + 2>/dev/null || true
-    chown -R :0 "$BUILD_DIR" 2>/dev/null || true
-
-    echo "Cleaning stale artifacts from persistent workspace"
-    find "$WORKSPACE_PATH" -mindepth 1 -maxdepth 1 \
-      ! -name build-cache \
-      ! -name scratch-build \
-      ! -name scratch-output \
-      ! -name scratch-run \
-      -exec rm -rf -- {} +
-
     find "$BUILD_DIR" -maxdepth 1 -name 'image_output--*' -exec rm -rf -- {} +
   else
     BUILD_DIR="/_build"

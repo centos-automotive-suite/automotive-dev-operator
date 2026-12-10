@@ -1008,10 +1008,12 @@ func newTestReconciler(objs ...client.Object) *ImageBuildReconciler {
 		WithScheme(scheme).
 		WithObjects(objs...).
 		WithStatusSubresource(objs...)
+	c := builder.Build()
 	return &ImageBuildReconciler{
-		Client:   builder.Build(),
-		Scheme:   scheme,
-		Recorder: record.NewEventRecorderAdapter(record.NewFakeRecorder(100)),
+		Client:    c,
+		APIReader: c,
+		Scheme:    scheme,
+		Recorder:  record.NewEventRecorderAdapter(record.NewFakeRecorder(100)),
 	}
 }
 
