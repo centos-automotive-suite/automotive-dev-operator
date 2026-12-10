@@ -246,3 +246,132 @@ func assertResolveRequest(t *testing.T, r *http.Request, wantArch string) {
 		t.Errorf("unexpected args: %v", req.AIBExtraArgs)
 	}
 }
+
+func TestResolveOCIRepoFlags(t *testing.T) {
+	const ref = "quay.io/org/rpms:v1"
+	for _, tc := range []struct {
+		name      string
+		extra     []string
+		local     string
+		wantRefs  []string
+		wantLocal bool
+		wantErr   string
+	}{
+		{name: "none"},
+		{name: "extra OCI repo", extra: []string{"oci:" + ref}, wantRefs: []string{ref}},
+		{name: "local OCI repo", local: ref, wantRefs: []string{ref}, wantLocal: true},
+		{name: "local OCI repo with prefix", local: "oci:" + ref, wantRefs: []string{ref}, wantLocal: true},
+		{name: "registry port", local: "registry.example:5000/rpms:v1", wantRefs: []string{"registry.example:5000/rpms:v1"}, wantLocal: true},
+		{name: "workspace extra repo", extra: []string{"my-ws:/workspace/export/rpms"}, wantErr: "only OCI repositories"},
+		{name: "workspace local repo", local: "my-ws:/workspace/export/rpms", wantErr: "only OCI repositories"},
+		{name: "two OCI repos", extra: []string{"oci:" + ref, "oci:quay.io/org/other:v1"}, wantErr: "at most one"},
+		{name: "local and extra OCI repos", extra: []string{"oci:" + ref}, local: ref, wantErr: "mutually exclusive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refs, local, err := resolveOCIRepoFlags(tc.extra, tc.local)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(refs, tc.wantRefs) || local != tc.wantLocal {
+				t.Fatalf("refs=%v local=%v, want %v %v", refs, local, tc.wantRefs, tc.wantLocal)
+			}
+		})
+	}
+}
+
+func TestResolveSubmitsOCIRepository(t *testing.T) {
+	previous := pinOCIRepoImageFn
+	t.Cleanup(func() { pinOCIRepoImageFn = previous })
+	const ref = "quay.io/org/rpms:v1"
+	pinned := ref + "@sha256:" + strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name      string
+		extra     []string
+		local     string
+		wantLocal bool
+	}{
+		{name: "local repo", local: ref, wantLocal: true},
+		{name: "extra repo", extra: []string{"oci:" + ref}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pinOCIRepoImageFn = func(_ context.Context, image, authFile, _ string) (string, error) {
+				if image != ref || authFile != "auth.json" {
+					t.Fatalf("pin args = %q %q", image, authFile)
+				}
+				return pinned, nil
+			}
+			manifest := filepath.Join(t.TempDir(), "example.aib.yml")
+			if err := os.WriteFile(manifest, []byte("name: example\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var got buildcontract.BuildRequest
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path == "/v1/config":
+					_, _ = fmt.Fprint(w, `{}`)
+				case r.Method == http.MethodPost && r.URL.Path == "/v1/builds":
+					if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+						t.Error(err)
+					}
+					w.WriteHeader(http.StatusAccepted)
+					_, _ = fmt.Fprint(w, `{"name":"resolve-test","phase":"Pending"}`)
+				default:
+					_, _ = fmt.Fprint(w, `{"name":"resolve-test","phase":"Failed","message":"stop"}`)
+				}
+			}))
+			defer srv.Close()
+			opts := newTestOpts()
+			opts.Connection.ServerURL = srv.URL
+			opts.Connection.AuthToken = "test-token"
+			opts.Build.Architecture = "arm64"
+			opts.Build.Distro = "autosd"
+			opts.Build.Target = "qemu"
+			opts.Build.Name = "resolve-test"
+			opts.Output.Timeout = 1
+			opts.Build.DefineFiles = []string{}
+			opts.Build.CustomDefs = []string{}
+			opts.Build.ExtraRepos = tc.extra
+			opts.Build.LocalRepo = tc.local
+			opts.Registry.AuthFile = "auth.json"
+			err := NewHandler(opts).resolveLockfile(context.Background(), &cobra.Command{}, manifest)
+			if err == nil || !strings.Contains(err.Error(), "stop") {
+				t.Fatalf("err = %v", err)
+			}
+			if !got.ResolveOnly || !reflect.DeepEqual(got.OCIRepoImages, []string{pinned}) || got.LocalRepo != tc.wantLocal {
+				t.Fatalf("resolution request lost the OCI repository: images=%v local=%v", got.OCIRepoImages, got.LocalRepo)
+			}
+			if len(got.ExtraRepos) != 0 || got.LocalWorkspaceRepo != "" {
+				t.Fatalf("unexpected workspace repos: %+v", got)
+			}
+		})
+	}
+}
+
+func TestResolveRejectsWorkspaceRepoBeforeSubmitting(t *testing.T) {
+	manifest := filepath.Join(t.TempDir(), "example.aib.yml")
+	if err := os.WriteFile(manifest, []byte("name: example\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+	opts := newTestOpts()
+	opts.Connection.ServerURL = srv.URL
+	opts.Build.Architecture = "arm64"
+	opts.Build.Name = "resolve-test"
+	opts.Build.DefineFiles = []string{}
+	opts.Build.CustomDefs = []string{}
+	opts.Build.LocalRepo = "my-ws:/workspace/export/rpms"
+	err := NewHandler(opts).resolveLockfile(context.Background(), &cobra.Command{}, manifest)
+	if err == nil || !strings.Contains(err.Error(), "only OCI repositories") {
+		t.Fatalf("err = %v", err)
+	}
+}

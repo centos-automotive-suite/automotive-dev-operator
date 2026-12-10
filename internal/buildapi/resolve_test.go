@@ -1,8 +1,12 @@
 package buildapi
 
-import "github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
+import (
+	"strings"
+	"testing"
 
-import "testing"
+	"github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
+	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/tasks"
+)
 
 func TestResolveRequest(t *testing.T) {
 	for _, tc := range []struct {
@@ -50,5 +54,27 @@ func TestLockedBuildRequest(t *testing.T) {
 				t.Fatalf("validation=%v", err)
 			}
 		})
+	}
+}
+
+func TestResolveRequestKeepsOCIRepository(t *testing.T) {
+	ref := "quay.io/org/rpms:v1@sha256:" + strings.Repeat("a", 64)
+	req := &buildcontract.BuildRequest{
+		Name: "resolve-test", Manifest: "name: example\n", Mode: buildcontract.ModePackage, ResolveOnly: true,
+		OCIRepoImages: []string{ref}, LocalRepo: true,
+	}
+	if err := validateBuildRequest(req); err != nil {
+		t.Fatalf("resolution against an OCI repository rejected: %v", err)
+	}
+	if err := resolveOCIRepoImages(req); err != nil {
+		t.Fatal(err)
+	}
+	repos := parseTestExtraRepos(t, req.CustomDefs)
+	if len(repos) != 1 || repos[0].BaseURL != "file://"+tasks.OCIRepoMountPath || repos[0].Priority == nil || *repos[0].Priority != 1 {
+		t.Fatalf("resolution repo definition differs from the build's: %+v", repos)
+	}
+	spec := buildAIBSpec(req, req.Manifest, "example.aib.yml", false)
+	if !spec.ResolveOnly || len(spec.OCIRepoImages) != 1 || spec.OCIRepoImages[0] != ref {
+		t.Fatalf("OCI repository not mounted for resolution: %+v", spec)
 	}
 }
