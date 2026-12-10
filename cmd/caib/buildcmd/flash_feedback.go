@@ -40,7 +40,7 @@ func (h *Handler) displayFlashInstructions(st *buildcontract.BuildResponse, isFa
 	if st.Jumpstarter == nil || !st.Jumpstarter.Available {
 		return
 	}
-	if st.Jumpstarter.ExporterSelector == "" && st.Jumpstarter.FlashCmd == "" {
+	if st.Jumpstarter.ExporterSelector == "" && st.Jumpstarter.ExporterName == "" && st.Jumpstarter.FlashCmd == "" {
 		return
 	}
 	// Don't show jumpstarter instructions if user requested a local download.
@@ -78,6 +78,9 @@ func (h *Handler) displayFlashInstructions(st *buildcontract.BuildResponse, isFa
 		fmt.Printf("%s\n", infoColor("Jumpstarter is available for flashing:"))
 	}
 
+	if st.Jumpstarter.ExporterName != "" {
+		fmt.Printf("  %s %s\n", infoColor("Exporter name:"), st.Jumpstarter.ExporterName)
+	}
 	if st.Jumpstarter.ExporterSelector != "" {
 		fmt.Printf("  %s %s\n", infoColor("Exporter selector:"), st.Jumpstarter.ExporterSelector)
 	}

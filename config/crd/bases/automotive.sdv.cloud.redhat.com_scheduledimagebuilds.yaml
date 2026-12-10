@@ -363,6 +363,13 @@ spec:
                               The secret should have a key "client.yaml" with the config contents
                               If set, flash is enabled automatically
                             type: string
+                          exporterName:
+                            description: |-
+                              ExporterName targets a specific Jumpstarter exporter/device by name.
+                              The flash leases that device with `jmp create lease -n`, so a named
+                              exporter needs no target mapping selector; the target mapping still
+                              supplies the flash command. Mutually exclusive with ExporterSelector.
+                            type: string
                           exporterSelector:
                             description: |-
                               ExporterSelector overrides the exporter selector from OperatorConfig target mappings
@@ -387,6 +394,12 @@ spec:
                               the Jumpstarter lease (comma-separated)
                             type: string
                         type: object
+                        x-kubernetes-validations:
+                        - message: exporterName and exporterSelector are mutually
+                            exclusive
+                          rule: '!(has(self.exporterName) && size(self.exporterName)
+                            > 0 && has(self.exporterSelector) && size(self.exporterSelector)
+                            > 0)'
                       pushSecretRef:
                         description: |-
                           PushSecretRef is the name of the kubernetes.io/dockerconfigjson secret the

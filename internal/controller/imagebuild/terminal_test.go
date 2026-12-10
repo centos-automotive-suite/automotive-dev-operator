@@ -140,6 +140,43 @@ func TestPipelineTerminalArtifacts(t *testing.T) {
 	}
 }
 
+// A flash that was requested but skipped, for example by a pinned task bundle
+// from before named-exporter support, must fail the build instead of reporting
+// a successful build and flash.
+func TestSkippedFlashFailsTheBuild(t *testing.T) {
+	for _, tc := range []struct {
+		name, exporterName, wantCause string
+		notCause                      string
+	}{
+		{name: "named exporter", exporterName: "rpi-5", wantCause: "does not support a named exporter"},
+		{name: "selector", wantCause: "skipped the flash-image task", notCause: "named exporter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ib := terminalBuild()
+			ib.Spec.Flash.ExporterName = tc.exporterName
+			build := resultTask("build-image", "Succeeded", map[string]string{"IMAGE_URL": "registry/container"})
+			pr := resultPipeline(ib, "Succeeded", build)
+			r := newTestReconciler(ib, pr, build)
+
+			if _, err := r.checkBuildProgress(context.Background(), ib); err != nil {
+				t.Fatal(err)
+			}
+			result := ib.Status.TerminalResult
+			if ib.Status.Phase != phaseFailed || result == nil || result.Phase != phaseFailed {
+				t.Fatalf("skipped flash did not fail the build: %+v", ib.Status)
+			}
+			if !strings.Contains(ib.Status.Message, tc.wantCause) || (tc.notCause != "" && strings.Contains(ib.Status.Message, tc.notCause)) {
+				t.Fatalf("message %q does not name the cause %q", ib.Status.Message, tc.wantCause)
+			}
+			// A failed flash state counts in the flash metrics and makes caib
+			// show manual flash guidance.
+			if result.Flash == nil || !result.Flash.Enabled || result.Flash.State != "Failed" {
+				t.Fatalf("flash outcome = %+v, want a failed flash", result.Flash)
+			}
+		})
+	}
+}
+
 func TestTerminalCollectionUsesAuthoritativeChildState(t *testing.T) {
 	ib := terminalBuild()
 	running := resultTask("flash-image", "Running", nil)
@@ -358,6 +395,8 @@ func TestPipelineCancellationSettlement(t *testing.T) {
 	for _, success := range []bool{false, true} {
 		t.Run(map[bool]string{false: "cancelled", true: "completed before cancellation"}[success], func(t *testing.T) {
 			ib := terminalBuild()
+			// This fixture exercises cancellation settlement, not flash.
+			ib.Spec.Flash = nil
 			ib.Annotations = map[string]string{terminal.CancellationAnnotation: "true"}
 			child := resultTask("build-image", "Running", map[string]string{"IMAGE_URL": "registry/published"})
 			pr := resultPipeline(ib, "Running", child)
