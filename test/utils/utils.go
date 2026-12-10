@@ -49,7 +49,8 @@ func getOpenshiftInternalRegistry() string {
 }
 
 var namespaceFinalizerResources = []string{
-	"operatorconfig",
+	"operatorconfigs.automotive.sdv.cloud.redhat.com",
+	"catalogimages.automotive.sdv.cloud.redhat.com",
 	"taskruns",
 	"pipelineruns",
 	"persistentvolumeclaims",
@@ -128,12 +129,16 @@ func GetBuildAPIURL(namespace string) string {
 	return "https://" + strings.TrimSpace(string(output))
 }
 
-// CleanupNamespace removes the target namespace and repeatedly strips finalizers
-// from common blocking resources until the namespace is fully deleted.
+// CleanupNamespace deletes the target namespace and waits until it is gone,
+// stripping finalizers that would leave it stuck in Terminating, such as those
+// earlier operator versions put on OperatorConfig and CatalogImage. It then
+// deletes the cluster-scoped objects the operator created for the namespace.
+//
+// The delete does not wait: Ginkgo gives an interrupted AfterSuite only a short
+// grace period, and a blocking delete of a stuck namespace never reached the strip.
 func CleanupNamespace(targetNamespace string) {
-	cmd := exec.Command("kubectl", "delete", "ns", targetNamespace, "--ignore-not-found=true", "--timeout=60s")
+	cmd := exec.Command("kubectl", "delete", "ns", targetNamespace, "--ignore-not-found=true", "--wait=false")
 	_, _ = Run(cmd)
-	stripNamespaceFinalizers(targetNamespace)
 	waitForNamespaceGone := func() error {
 		cmd := exec.Command("kubectl", "get", "ns", targetNamespace, "--ignore-not-found")
 		output, err := Run(cmd)
@@ -141,12 +146,29 @@ func CleanupNamespace(targetNamespace string) {
 			return fmt.Errorf("check namespace %q deletion: %w", targetNamespace, err)
 		}
 		if strings.TrimSpace(string(output)) == "" {
-			return nil // namespace is gone
+			// No operator is left in the namespace to recreate them.
+			return deleteOperatorClusterObjects(targetNamespace)
 		}
 		stripNamespaceFinalizers(targetNamespace)
 		return fmt.Errorf("namespace still exists or terminating")
 	}
 	Eventually(waitForNamespaceGone, 5*time.Minute, 5*time.Second).Should(Succeed())
+}
+
+// deleteOperatorClusterObjects deletes the cluster-scoped objects the operator
+// creates for namespace: its admission policies, their bindings and its metrics
+// ClusterRoleBinding. Deleting the namespace leaves them behind, because its
+// pods, the operator's among them, go before the operator can delete them. It
+// keeps the ClusterRoles and SCC every install shares.
+func deleteOperatorClusterObjects(namespace string) error {
+	_, err := Run(exec.Command("kubectl", "delete", "--ignore-not-found=true",
+		"validatingadmissionpolicybindings.admissionregistration.k8s.io/ado-build-pod-patch-"+namespace,
+		"validatingadmissionpolicies.admissionregistration.k8s.io/ado-build-pod-patch-"+namespace,
+		"validatingadmissionpolicybindings.admissionregistration.k8s.io/ado-workload-accounts-"+namespace,
+		"validatingadmissionpolicies.admissionregistration.k8s.io/ado-workload-accounts-"+namespace,
+		"clusterrolebindings.rbac.authorization.k8s.io/ado-metrics-reader-"+namespace,
+	))
+	return err
 }
 
 // PatchTektonTaskStep fetches a Tekton Task, applies script replacements and optional

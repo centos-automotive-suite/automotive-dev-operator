@@ -34,7 +34,9 @@ const (
 	// scrapes with its token, kept in a Secret of the operator's namespace.
 	metricsScraperServiceAccountName = "ado-metrics-scraper"
 	metricsReaderRoleName            = "ado-metrics-reader"
-	metricsReaderBindingName         = "ado-metrics-reader"
+	// legacyMetricsReaderBindingName is the ClusterRoleBinding name earlier
+	// versions gave every install. See deleteLegacyMetricsReaderBinding.
+	legacyMetricsReaderBindingName = "ado-metrics-reader"
 )
 
 // getOperatorImage returns the operator image from env var, then config, then default constant
@@ -721,10 +723,16 @@ func (r *OperatorConfigReconciler) buildMetricsReaderRoleBinding(namespace strin
 	}
 }
 
+// metricsReaderBindingName is per namespace: the binding's subject is this
+// install's scraper, so installs in different namespaces must not share it.
+func metricsReaderBindingName(namespace string) string {
+	return "ado-metrics-reader-" + namespace
+}
+
 func (r *OperatorConfigReconciler) buildMetricsReaderClusterRoleBinding(namespace string) *rbacv1.ClusterRoleBinding {
 	return &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: metricsReaderBindingName,
+			Name: metricsReaderBindingName(namespace),
 		},
 		RoleRef: rbacv1.RoleRef{
 			APIGroup: rbacv1.GroupName,

@@ -233,6 +233,8 @@ var _ = Describe("OperatorConfig Resources", func() {
 	Describe("buildMetricsReaderClusterRoleBinding", func() {
 		It("should reference the installed ado-metrics-reader ClusterRole and the metrics scraper SA", func() {
 			binding := r.buildMetricsReaderClusterRoleBinding("test-ns")
+			Expect(binding.Name).To(Equal("ado-metrics-reader-test-ns"),
+				"installs in different namespaces must not share the binding")
 			Expect(binding.RoleRef.Name).To(Equal("ado-metrics-reader"))
 			Expect(binding.RoleRef.Kind).To(Equal("ClusterRole"))
 			Expect(binding.Subjects).To(HaveLen(1))

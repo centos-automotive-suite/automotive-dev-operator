@@ -34,9 +34,12 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -116,6 +119,26 @@ var _ = Describe("workspace infrastructure reconciliation", func() {
 		Expect(r.deployWorkspaceInfra(context.Background(), config)).To(MatchError(ContainSubstring("workspace SCC rejected")))
 		Expect(attempts).To(Equal(1))
 	})
+
+	It("deletes its own objects on cleanup and keeps the SCC and ClusterRole every install shares", func() {
+		ctx := context.Background()
+		Expect(r.deployWorkspaceInfra(ctx, config)).To(Succeed())
+		Expect(r.cleanupWorkspaceInfra(ctx, config)).To(Succeed())
+
+		for _, obj := range []client.Object{
+			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: workspaceServiceAccountName, Namespace: "test-ns"}},
+			&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: workspaceServiceAccountName + "-privileged", Namespace: "test-ns"}},
+		} {
+			Expect(errors.IsNotFound(r.Get(ctx, client.ObjectKeyFromObject(obj), obj))).To(BeTrue(), "%T %s", obj, obj.GetName())
+		}
+		for _, obj := range []client.Object{
+			&securityv1.SecurityContextConstraints{ObjectMeta: metav1.ObjectMeta{Name: workspaceSCCName}},
+			&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: workspaceServiceAccountName + "-privileged"}},
+		} {
+			Expect(r.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed(),
+				"%T %s: installs in other namespaces still bind to it", obj, obj.GetName())
+		}
+	})
 })
 
 var _ = Describe("build identity reconciliation", func() {
@@ -140,13 +163,13 @@ var _ = Describe("build identity reconciliation", func() {
 		}
 	})
 
-	// Every object deployBuildIdentity owns, keyed for Get and Delete.
+	// Every object deployBuildIdentity creates for this install, keyed for Get
+	// and Delete. The ClusterRole is shared by every install, so it is not here.
 	owned := func() []client.Object {
 		return []client.Object{
 			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: automotivev1alpha1.BuildServiceAccountName, Namespace: "test-ns"}},
 			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: automotivev1alpha1.RegistryServiceAccountName, Namespace: "test-ns"}},
 			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: automotivev1alpha1.RegistryPullServiceAccountName, Namespace: "test-ns"}},
-			&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: sccPrivilegedRoleName}},
 			&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: pipelineSCCBindingName, Namespace: "test-ns"}},
 			&admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: r.buildBuildPodPatchPolicy("test-ns").Name}},
 			&admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: r.buildBuildPodPatchPolicyBinding("test-ns").Name}},
@@ -194,7 +217,7 @@ var _ = Describe("build identity reconciliation", func() {
 		Expect(kept.Annotations).To(HaveKeyWithValue("example.com/cached", "builders"))
 	})
 
-	It("deletes everything it created on cleanup", func() {
+	It("deletes its own objects on cleanup and keeps the ClusterRole every install shares", func() {
 		ctx := context.Background()
 		Expect(r.deployBuildIdentity(ctx, config)).To(Succeed())
 		for _, obj := range owned() {
@@ -205,6 +228,8 @@ var _ = Describe("build identity reconciliation", func() {
 		for _, obj := range owned() {
 			Expect(errors.IsNotFound(r.Get(ctx, client.ObjectKeyFromObject(obj), obj))).To(BeTrue(), "%T %s", obj, obj.GetName())
 		}
+		Expect(r.Get(ctx, client.ObjectKey{Name: sccPrivilegedRoleName}, &rbacv1.ClusterRole{})).To(Succeed(),
+			"installs in other namespaces still bind to it")
 	})
 })
 
@@ -228,7 +253,7 @@ var _ = Describe("workload accounts policy lifecycle", func() {
 		Expect(routev1.Install(scheme)).To(Succeed())
 		Expect(imagev1.Install(scheme)).To(Succeed())
 		config = &automotivev1alpha1.OperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "test-ns", Finalizers: []string{finalizerName}},
+			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "test-ns"},
 			Spec:       automotivev1alpha1.OperatorConfigSpec{OSBuilds: &automotivev1alpha1.OSBuildsConfig{Enabled: false}},
 		}
 		r = &OperatorConfigReconciler{
@@ -276,6 +301,103 @@ var _ = Describe("workload accounts policy lifecycle", func() {
 		reconcile(ctx)
 		for _, obj := range policyObjects() {
 			Expect(errors.IsNotFound(r.Get(ctx, client.ObjectKeyFromObject(obj), obj))).To(BeTrue(), "%T", obj)
+		}
+	})
+
+	It("removes the policy when the OperatorConfig is deleted on a cluster without Tekton", func() {
+		ctx := context.Background()
+		reconcile(ctx)
+		// The operator runs without Tekton, so the cluster serves no Task or Pipeline kind.
+		r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				switch obj.(type) {
+				case *tektonv1.Task:
+					return &apimeta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "tekton.dev", Kind: "Task"}}
+				case *tektonv1.Pipeline:
+					return &apimeta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "tekton.dev", Kind: "Pipeline"}}
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+		Expect(r.Delete(ctx, config)).To(Succeed())
+
+		reconcile(ctx)
+
+		for _, obj := range policyObjects() {
+			Expect(errors.IsNotFound(r.Get(ctx, client.ObjectKeyFromObject(obj), obj))).To(BeTrue(), "%T", obj)
+		}
+	})
+
+	It("removes the policy at startup when the OperatorConfig was deleted while the operator was down", func() {
+		ctx := context.Background()
+		reconcile(ctx)
+		// Its owned objects are gone too, so nothing else requests a reconcile.
+		Expect(r.Delete(ctx, config)).To(Succeed())
+
+		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
+		defer queue.ShutDown()
+		Expect(startupRequest("test-ns").Start(ctx, queue)).To(Succeed())
+		Expect(queue.Len()).To(Equal(1))
+		req, _ := queue.Get()
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		for _, obj := range policyObjects() {
+			Expect(errors.IsNotFound(r.Get(ctx, client.ObjectKeyFromObject(obj), obj))).To(BeTrue(), "%T", obj)
+		}
+	})
+
+	It("does not put a finalizer on the OperatorConfig", func() {
+		ctx := context.Background()
+		reconcile(ctx)
+		got := &automotivev1alpha1.OperatorConfig{}
+		Expect(r.Get(ctx, client.ObjectKeyFromObject(config), got)).To(Succeed())
+		Expect(got.Finalizers).To(BeEmpty())
+	})
+
+	It("removes the finalizer earlier versions added and carries on reconciling", func() {
+		ctx := context.Background()
+		Expect(r.Get(ctx, client.ObjectKeyFromObject(config), config)).To(Succeed())
+		config.Finalizers = []string{finalizerName}
+		Expect(r.Update(ctx, config)).To(Succeed())
+
+		reconcile(ctx)
+
+		got := &automotivev1alpha1.OperatorConfig{}
+		Expect(r.Get(ctx, client.ObjectKeyFromObject(config), got)).To(Succeed())
+		Expect(got.Finalizers).To(BeEmpty())
+		Expect(got.Status.Phase).To(Equal("Ready"))
+	})
+
+	It("removes the policy when an OperatorConfig with the earlier finalizer is deleted", func() {
+		ctx := context.Background()
+		reconcile(ctx)
+		Expect(r.Get(ctx, client.ObjectKeyFromObject(config), config)).To(Succeed())
+		config.Finalizers = []string{finalizerName}
+		Expect(r.Update(ctx, config)).To(Succeed())
+		Expect(r.Delete(ctx, config)).To(Succeed())
+
+		reconcile(ctx)
+		Expect(errors.IsNotFound(r.Get(ctx, client.ObjectKeyFromObject(config), &automotivev1alpha1.OperatorConfig{}))).To(BeTrue())
+
+		reconcile(ctx)
+		for _, obj := range policyObjects() {
+			Expect(errors.IsNotFound(r.Get(ctx, client.ObjectKeyFromObject(obj), obj))).To(BeTrue(), "%T", obj)
+		}
+	})
+
+	It("keeps the policy when another OperatorConfig in the namespace is deleted", func() {
+		ctx := context.Background()
+		reconcile(ctx)
+		other := &automotivev1alpha1.OperatorConfig{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "test-ns"}}
+		Expect(r.Create(ctx, other)).To(Succeed())
+		Expect(r.Delete(ctx, other)).To(Succeed())
+
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(other)})
+		Expect(err).NotTo(HaveOccurred())
+
+		for _, obj := range policyObjects() {
+			Expect(r.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed(), "%T: %q still uses it", obj, config.Name)
 		}
 	})
 })
@@ -352,6 +474,95 @@ var _ = Describe("metrics reader ClusterRoleBinding reconciliation", func() {
 			binding.Subjects[0].Namespace = "old-ns"
 		}, 0, 0, 1, false),
 	)
+})
+
+// Earlier versions gave every install the same binding name, so installs
+// overwrote each other's scraper and one install's cleanup removed it for all.
+var _ = Describe("metrics reader ClusterRoleBinding per install", func() {
+	var r *OperatorConfigReconciler
+
+	BeforeEach(func() {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(rbacv1.AddToScheme(scheme)).To(Succeed())
+		r = &OperatorConfigReconciler{
+			Client: fake.NewClientBuilder().WithScheme(scheme).Build(),
+			Log:    logr.Discard(),
+		}
+	})
+
+	install := func(namespace string) *automotivev1alpha1.OperatorConfig {
+		return &automotivev1alpha1.OperatorConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: namespace},
+			Spec: automotivev1alpha1.OperatorConfigSpec{
+				Monitoring: &automotivev1alpha1.MonitoringConfig{Enabled: true},
+			},
+		}
+	}
+	deploy := func(ctx context.Context, namespace string) {
+		_, err := r.deployServiceMonitor(ctx, install(namespace))
+		Expect(err).NotTo(HaveOccurred())
+	}
+	scraperNamespaces := func(ctx context.Context, bindingName string) []string {
+		binding := &rbacv1.ClusterRoleBinding{}
+		Expect(r.Get(ctx, client.ObjectKey{Name: bindingName}, binding)).To(Succeed(), bindingName)
+		var namespaces []string
+		for _, subject := range binding.Subjects {
+			namespaces = append(namespaces, subject.Namespace)
+		}
+		return namespaces
+	}
+
+	It("gives each install its own binding, and cleanup removes only its own", func() {
+		ctx := context.Background()
+		deploy(ctx, "ns-a")
+		deploy(ctx, "ns-b")
+		Expect(scraperNamespaces(ctx, "ado-metrics-reader-ns-a")).To(Equal([]string{"ns-a"}))
+		Expect(scraperNamespaces(ctx, "ado-metrics-reader-ns-b")).To(Equal([]string{"ns-b"}))
+
+		Expect(r.cleanupServiceMonitor(ctx, install("ns-a"))).To(Succeed())
+		Expect(errors.IsNotFound(r.Get(ctx, client.ObjectKey{Name: "ado-metrics-reader-ns-a"}, &rbacv1.ClusterRoleBinding{}))).To(BeTrue())
+		Expect(scraperNamespaces(ctx, "ado-metrics-reader-ns-b")).To(Equal([]string{"ns-b"}))
+	})
+
+	DescribeTable("the binding earlier versions shared between installs",
+		func(cleanup bool, subjectNamespace string, removed bool) {
+			ctx := context.Background()
+			shared := r.buildMetricsReaderClusterRoleBinding(subjectNamespace)
+			shared.Name = "ado-metrics-reader"
+			Expect(r.Create(ctx, shared)).To(Succeed())
+
+			if cleanup {
+				Expect(r.cleanupServiceMonitor(ctx, install("ns-a"))).To(Succeed())
+			} else {
+				deploy(ctx, "ns-a")
+			}
+
+			err := r.Get(ctx, client.ObjectKey{Name: "ado-metrics-reader"}, &rbacv1.ClusterRoleBinding{})
+			if removed {
+				Expect(errors.IsNotFound(err)).To(BeTrue(), "%v", err)
+				return
+			}
+			Expect(err).NotTo(HaveOccurred())
+			Expect(scraperNamespaces(ctx, "ado-metrics-reader")).To(Equal([]string{subjectNamespace}))
+		},
+		Entry("is removed on deploy when it binds this install's scraper", false, "ns-a", true),
+		Entry("is left alone on deploy when it binds another install's scraper", false, "ns-b", false),
+		Entry("is removed on cleanup when it binds this install's scraper", true, "ns-a", true),
+		Entry("is left alone on cleanup when it binds another install's scraper", true, "ns-b", false),
+	)
+
+	It("leaves the binding earlier versions shared alone when it is marked unmanaged", func() {
+		ctx := context.Background()
+		shared := r.buildMetricsReaderClusterRoleBinding("ns-a")
+		shared.Name = "ado-metrics-reader"
+		shared.Annotations = map[string]string{unmanagedAnnotationKey: unmanagedAnnotationTrue}
+		Expect(r.Create(ctx, shared)).To(Succeed())
+
+		deploy(ctx, "ns-a")
+		Expect(r.cleanupServiceMonitor(ctx, install("ns-a"))).To(Succeed())
+		Expect(r.Get(ctx, client.ObjectKey{Name: "ado-metrics-reader"}, &rbacv1.ClusterRoleBinding{})).To(Succeed())
+	})
 })
 
 var _ = Describe("setCondition", func() {
