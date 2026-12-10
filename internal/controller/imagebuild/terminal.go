@@ -58,6 +58,7 @@ func observeTask(status *api.ImageBuildStatus, tr *tekton.TaskRun, stage string)
 		addArtifact(status, "disk", terminal.TaskResult(tr, "IMAGE_URL"), terminal.TaskResult(tr, "IMAGE_DIGEST"))
 	case "push-disk-artifact-s3":
 		addArtifact(status, "s3", terminal.TaskResult(tr, "S3_URL"), "")
+		addArtifact(status, api.ArtifactKindS3Metadata, terminal.TaskResult(tr, "S3_METADATA_URL"), terminal.TaskResult(tr, "S3_METADATA_DIGEST"))
 	case pipelineTaskFlash:
 		phase, message := terminal.TaskPhase(tr)
 		status.Flash = &api.FlashOutcomeStatus{Enabled: true, State: terminal.FlashState(phase), Message: message, LeaseID: terminal.TaskResult(tr, "lease-id")}
@@ -106,6 +107,7 @@ func (r *ImageBuildReconciler) collectResults(ctx context.Context, ib *api.Image
 			addArtifact(&ib.Status, "container", results["container-image-url"], results["container-image-digest"])
 			addArtifact(&ib.Status, "disk", results["disk-artifact-url"], results["disk-artifact-digest"])
 			addArtifact(&ib.Status, "s3", results["s3-artifact-url"], "")
+			addArtifact(&ib.Status, api.ArtifactKindS3Metadata, results["s3-metadata-url"], results["s3-metadata-digest"])
 			if results["builder-image"] != "" {
 				ib.Status.BuilderImageUsed = results["builder-image"]
 			}

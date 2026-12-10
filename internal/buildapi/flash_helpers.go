@@ -70,6 +70,10 @@ func resolveFlashImageFromCatalog(ctx context.Context, k8sClient client.Client, 
 			message: fmt.Sprintf("catalog image %q is not Available (phase: %s)", name, img.Status.Phase),
 		}
 	}
+	if img.Spec.S3 != nil {
+		return "", &httpError{code: http.StatusBadRequest, message: fmt.Sprintf(
+			"catalog image %q is stored in S3; flashing supports registry images only", name)}
+	}
 	if img.Spec.RegistryURL == "" {
 		return "", &httpError{code: http.StatusBadRequest, message: fmt.Sprintf("catalog image %q has no registry URL", name)}
 	}

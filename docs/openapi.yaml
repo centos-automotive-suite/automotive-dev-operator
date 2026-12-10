@@ -590,10 +590,12 @@ components:
           pattern: ^sha256:[a-f0-9]{64}$
           type: string
         kind:
+          description: s3-metadata is the build metadata document written next to an S3 upload.
           enum:
             - container
             - disk
             - s3
+            - s3-metadata
           type: string
         url:
           maxLength: 2048

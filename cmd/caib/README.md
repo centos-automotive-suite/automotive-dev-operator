@@ -838,6 +838,20 @@ CLI flags override config values. Explicitly passing an empty flag (e.g. `--s3-r
 
 Inline access keys (`access_key_id`/`secret_access_key`) are not supported in the config file to avoid storing long-lived secrets in plaintext on disk. Use `credentials_secret` (a Kubernetes secret reference), CLI flags, or environment variables instead.
 
+**Uploaded objects** — for an artifact key `<prefix>/<file>`, each build writes:
+
+| Object | Content |
+|--------|---------|
+| `<prefix>/<file>` (or one object per partition) | The disk image, with `Content-Type` set to its OCI media type (for example `application/vnd.automotive.disk.simg+xz`) |
+| `<key>.sha256` | `sha256sum`-format checksum; verify with `sha256sum -c` |
+| `<prefix>/<artifact-file>.metadata.json` | Build metadata document (`application/vnd.automotive.s3.metadata.v1+json`), uploaded last |
+
+The metadata document plays the role of an OCI manifest. `annotations` uses the same keys as the OCI disk artifact (distro, target, arch, builder image, AIB version and image, AIB command, custom defines, extra args, task bundle, source and revision, default partitions). It adds the operator version, build mode, secure/reproducible flags, the build's integrity digest, the ImageBuild name and namespace, the PipelineRun, and the upload time. `artifacts` lists every object with its key, media type, sha256 digest, size and layer annotations (partition, decompressed size).
+
+Each object also carries short `x-amz-meta-*` headers (sha256, media type, partition, distro, target, arch, versions, build name, `metadata-key`), kept under the 2 KB S3 limit; multi-line values stay in the document only. Objects are tagged with distro, target, arch, export format, build mode, AIB and operator versions, and ImageBuild name and namespace, for lifecycle rules and inventory reports. Tagging needs `s3:PutObjectTagging`. Without it, the upload succeeds untagged and logs a warning.
+
+**Catalog** — `caib catalog publish <build>` accepts builds that exported only to S3. The catalog entry points at the metadata document and pins its digest. The operator verifies it periodically, using the build's `credentialsSecret` (or its own IAM role) with `s3:GetObject` on the document and on each listed object. If a later build overwrites the same prefix, the digest no longer matches and the entry goes to `Failed` (`DigestMismatch`). Flashing from a catalog entry stored in S3 is not supported. Builds made before an operator recorded S3 metadata can't be published; rebuild them.
+
 ## Environment Variables
 
 | Variable | Description |

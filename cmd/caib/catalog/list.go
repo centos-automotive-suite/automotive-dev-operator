@@ -89,6 +89,7 @@ type CatalogImageListResponse struct {
 type CatalogImageResponse struct {
 	Name             string            `json:"name"`
 	RegistryURL      string            `json:"registryUrl"`
+	S3URL            string            `json:"s3Url,omitempty"`
 	Phase            string            `json:"phase"`
 	Architecture     string            `json:"architecture,omitempty"`
 	Distro           string            `json:"distro,omitempty"`
@@ -107,6 +108,15 @@ type CatalogImageResponse struct {
 	PublishedAt      string            `json:"publishedAt,omitempty"`
 	StatusReason     string            `json:"statusReason,omitempty"`
 	StatusMessage    string            `json:"statusMessage,omitempty"`
+	Annotations      map[string]string `json:"annotations,omitempty"`
+}
+
+// location is the registry reference, or the S3 URL for S3 images.
+func (img CatalogImageResponse) location() string {
+	if img.RegistryURL != "" {
+		return img.RegistryURL
+	}
+	return img.S3URL
 }
 
 // Target mirrors target info from API
@@ -272,7 +282,7 @@ func printTable(items []CatalogImageResponse, tagsFiltered bool) {
 				img.ExportFormat,
 				img.Phase,
 				age,
-				img.RegistryURL,
+				img.location(),
 			); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to write row: %v\n", err)
 			}
@@ -288,7 +298,7 @@ func printTable(items []CatalogImageResponse, tagsFiltered bool) {
 				tags,
 				img.Phase,
 				age,
-				img.RegistryURL,
+				img.location(),
 			); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to write row: %v\n", err)
 			}

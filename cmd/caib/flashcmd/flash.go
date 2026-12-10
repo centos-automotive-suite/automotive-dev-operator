@@ -179,6 +179,10 @@ func (h *Handler) RunFlash(cmd *cobra.Command, args []string) {
 			h.handleError(fmt.Errorf("catalog image %q is not Available (phase: %s)", arg, img.Phase))
 			return
 		}
+		if img.S3URL != "" {
+			h.handleError(fmt.Errorf("catalog image %q is stored in S3; flashing supports registry images only", arg))
+			return
+		}
 		if img.RegistryURL == "" {
 			h.handleError(fmt.Errorf("catalog image %q has no registry URL", arg))
 			return

@@ -25,6 +25,9 @@ var hermetoScript string
 // It is the concatenation of common.sh and build_image.sh.
 var BuildImageScript = ""
 
+//go:embed scripts/artifact_helpers.sh
+var artifactHelpersScript string
+
 //go:embed scripts/push_artifact.sh
 var pushArtifactScript string
 
@@ -56,8 +59,8 @@ func init() {
 	ociVars := oci.Get().ShellVars()
 	BuildImageScript = commonScript + "\n" + ociVars + "\n" + hermetoScript + "\n" + builderCacheScript + "\n" + buildImageScript
 	BuildBuilderScript = commonScript + "\n" + builderCacheScript + "\n" + buildBuilderScript
-	PushArtifactScript = commonScript + "\n" + ociVars + "\n" + pushArtifactScript
-	PushArtifactS3Script = commonScript + "\n" + pushArtifactS3Script
+	PushArtifactScript = commonScript + "\n" + ociVars + "\n" + artifactHelpersScript + "\n" + pushArtifactScript
+	PushArtifactS3Script = commonScript + "\n" + ociVars + "\n" + artifactHelpersScript + "\n" + pushArtifactS3Script
 	FlashImageScript = commonScript + "\n" + flashImageScript
 	SealedOperationScript = commonScript + "\n" + ociVars + "\n" + sealedOperationScript
 }

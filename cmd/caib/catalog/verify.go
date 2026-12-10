@@ -127,7 +127,7 @@ func runVerify(cmd *cobra.Command, args []string) error {
 				var img CatalogImageResponse
 				if json.Unmarshal(getBody, &img) == nil {
 					clilog.Infoln()
-					clilog.Infof("Registry URL:  %s\n", img.RegistryURL)
+					clilog.Infof("Location:      %s\n", img.location())
 					clilog.Infof("Status:        %s\n", img.Phase)
 					if img.SizeBytes > 0 {
 						sizeMB := float64(img.SizeBytes) / (1024 * 1024)

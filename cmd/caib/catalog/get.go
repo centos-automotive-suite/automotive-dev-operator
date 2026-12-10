@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"text/tabwriter"
 
@@ -142,6 +143,7 @@ func printImageDetails(img CatalogImageResponse) {
 	rows := [][2]string{
 		{"Name", img.Name},
 		{"Registry URL", img.RegistryURL},
+		{"S3 URL", img.S3URL},
 		{"Digest", img.Digest},
 		{"Phase", img.Phase},
 		{"Architecture", img.Architecture},
@@ -176,6 +178,17 @@ func printImageDetails(img CatalogImageResponse) {
 			reason += ": " + img.StatusMessage
 		}
 		rows = append(rows, [2]string{"Status Reason", reason})
+	}
+
+	// Build provenance (builder, AIB and operator versions, command, source).
+	keys := make([]string, 0, len(img.Annotations))
+	for key := range img.Annotations {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		label := key[strings.LastIndex(key, "/")+1:]
+		rows = append(rows, [2]string{"Build " + label, strings.ReplaceAll(img.Annotations[key], "\n", " ")})
 	}
 
 	for _, row := range rows {

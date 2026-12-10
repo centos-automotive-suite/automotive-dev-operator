@@ -24,6 +24,7 @@ import "time"
 type CatalogImageResponse struct {
 	Name             string                `json:"name"`
 	RegistryURL      string                `json:"registryUrl"`
+	S3URL            string                `json:"s3Url,omitempty"`
 	Digest           string                `json:"digest,omitempty"`
 	Tags             []string              `json:"tags,omitempty"`
 	Phase            string                `json:"phase"`
@@ -50,6 +51,8 @@ type CatalogImageResponse struct {
 	AccessCount      int64                 `json:"accessCount,omitempty"`
 	StatusReason     string                `json:"statusReason,omitempty"`
 	StatusMessage    string                `json:"statusMessage,omitempty"`
+	// Annotations are the build annotations recorded with the image.
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 // ArtifactRefInfo represents artifact reference information in responses

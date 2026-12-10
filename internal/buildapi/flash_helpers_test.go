@@ -117,6 +117,20 @@ var _ = Describe("resolveFlashImageFromCatalog", func() {
 		Expect(ref).To(Equal("quay.io/bzlotnik/qa:disk-ebbr@sha256:from-status"))
 	})
 
+	It("rejects S3 catalog images, which cannot be flashed", func() {
+		img := &automotivev1alpha1.CatalogImage{
+			ObjectMeta: metav1.ObjectMeta{Name: "qa-s3", Namespace: "test-ns"},
+			Spec: automotivev1alpha1.CatalogImageSpec{S3: &automotivev1alpha1.CatalogS3Location{
+				Bucket: "builds", MetadataKey: "ws/disk.raw.xz.metadata.json",
+			}},
+			Status: automotivev1alpha1.CatalogImageStatus{Phase: automotivev1alpha1.CatalogImagePhaseAvailable},
+		}
+		_, httpErr := resolveFlashImageFromCatalog(context.Background(), newCatalogClient(img), "test-ns", "qa-s3")
+		Expect(httpErr).NotTo(BeNil())
+		Expect(httpErr.code).To(Equal(http.StatusBadRequest))
+		Expect(httpErr.message).To(ContainSubstring("stored in S3"))
+	})
+
 	It("returns 404 when the catalog image is missing", func() {
 		_, httpErr := resolveFlashImageFromCatalog(context.Background(), newCatalogClient(), "test-ns", "missing")
 		Expect(httpErr).NotTo(BeNil())

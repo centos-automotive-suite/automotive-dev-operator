@@ -18,6 +18,10 @@ spec:
     - jsonPath: .spec.registryUrl
       name: Registry
       type: string
+    - jsonPath: .spec.s3.bucket
+      name: S3 Bucket
+      priority: 1
+      type: string
     - jsonPath: .spec.metadata.architecture
       name: Architecture
       type: string
@@ -77,8 +81,9 @@ spec:
                   Keeping this reference protects a managed helper from garbage collection.
                 type: string
               digest:
-                description: Digest is the immutable content-addressable identifier
-                  (sha256:...)
+                description: |-
+                  Digest is the immutable content-addressable identifier (sha256:...).
+                  For S3 images it is the digest of the metadata document.
                 pattern: ^sha256:[a-f0-9]{64}$
                 type: string
               metadata:
@@ -148,10 +153,49 @@ spec:
                     type: string
                 type: object
               registryUrl:
-                description: RegistryURL is the full URL to the image in the container
-                  registry
+                description: |-
+                  RegistryURL is the full URL to the image in the container registry.
+                  Exactly one of registryUrl and s3 is set.
                 pattern: ^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*:[a-zA-Z0-9_][a-zA-Z0-9._-]*$|^[a-z0-9]+([._-][a-z0-9]+)*\.[a-z]{2,}(:[0-9]{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)*:[a-zA-Z0-9_][a-zA-Z0-9._-]*$|^[a-z0-9]+([._-][a-z0-9]+)*\.[a-z]{2,}(:[0-9]{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)*@sha256:[a-f0-9]{64}$
                 type: string
+              s3:
+                description: |-
+                  S3 locates an image stored in S3-compatible storage through the metadata
+                  document the build wrote next to it.
+                properties:
+                  bucket:
+                    description: Bucket is the S3 bucket name
+                    maxLength: 63
+                    minLength: 3
+                    type: string
+                  credentialsSecret:
+                    description: |-
+                      CredentialsSecret is the name of a secret in the same namespace with keys
+                      access-key-id and secret-access-key. When empty, the operator's own
+                      environment or IAM role credentials are used.
+                    type: string
+                  endpoint:
+                    description: Endpoint is the S3 endpoint URL (for MinIO, Ceph,
+                      etc.). Leave empty for AWS S3.
+                    type: string
+                  insecureSkipTLSVerify:
+                    description: InsecureSkipTLSVerify disables TLS certificate verification
+                      for the endpoint.
+                    type: boolean
+                  metadataKey:
+                    description: MetadataKey is the key of the metadata document (<artifact
+                      key>.metadata.json)
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                  region:
+                    default: us-east-1
+                    description: Region is the S3 region
+                    type: string
+                required:
+                - bucket
+                - metadataKey
+                type: object
               tags:
                 description: Tags are mutable labels for categorization
                 items:
@@ -163,9 +207,10 @@ spec:
                   accessibility
                 pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
                 type: string
-            required:
-            - registryUrl
             type: object
+            x-kubernetes-validations:
+            - message: exactly one of registryUrl or s3 must be set
+              rule: has(self.registryUrl) != has(self.s3)
           status:
             description: CatalogImageStatus defines the observed state of CatalogImage
             properties:
@@ -285,6 +330,14 @@ spec:
                 description: RegistryMetadata contains metadata extracted from the
                   registry
                 properties:
+                  annotations:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      Annotations are the build annotations recorded with the image, keyed
+                      like OCI manifest annotations (builder, AIB and operator versions,
+                      build command, source revision, ...). Populated for S3 images.
+                    type: object
                   builderImageResolved:
                     description: BuilderImageResolved distinguishes an image without
                       a helper from unresolved metadata.

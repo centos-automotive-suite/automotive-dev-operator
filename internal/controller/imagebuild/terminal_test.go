@@ -65,22 +65,23 @@ func resultPipeline(ib *api.ImageBuild, reason string, children ...*tekton.TaskR
 
 func TestPipelineTerminalArtifacts(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
+	metaDigest := "sha256:" + strings.Repeat("b", 64)
 	cases := []struct {
 		name, failed string
 		count        int
 		flash        string
 	}{
-		{"success", "", 3, "Succeeded"},
+		{"success", "", 4, "Succeeded"},
 		{"build failure", "build-image", 0, "NotStarted"},
 		{"disk publication failure", "push-disk-artifact", 1, "NotStarted"},
 		{"s3 publication failure", "push-disk-artifact-s3", 2, "NotStarted"},
-		{"flash failure after publication", "flash-image", 3, "Failed"},
+		{"flash failure after publication", "flash-image", 4, "Failed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ib := terminalBuild()
 			stages := []string{"build-image", "push-disk-artifact", "push-disk-artifact-s3", "flash-image"}
-			values := []map[string]string{{"IMAGE_URL": "registry/container", "IMAGE_DIGEST": digest, "build-timing": `{"artifact_bytes":700,"downloaded_bytes":800,"peak_workspace_bytes":900}`}, {"IMAGE_URL": "registry/disk"}, {"S3_URL": "s3://bucket/image"}, {"lease-id": "lease-42"}}
+			values := []map[string]string{{"IMAGE_URL": "registry/container", "IMAGE_DIGEST": digest, "build-timing": `{"artifact_bytes":700,"downloaded_bytes":800,"peak_workspace_bytes":900}`}, {"IMAGE_URL": "registry/disk"}, {"S3_URL": "s3://bucket/image", "S3_METADATA_URL": "s3://bucket/image.metadata.json", "S3_METADATA_DIGEST": metaDigest}, {"lease-id": "lease-42"}}
 			children := []*tekton.TaskRun{}
 			for i, stage := range stages {
 				reason := "Succeeded"
@@ -132,6 +133,9 @@ func TestPipelineTerminalArtifacts(t *testing.T) {
 			}
 			if tc.count > 1 && result.Artifacts[1].Digest != "" {
 				t.Fatal("fabricated disk digest")
+			}
+			if tc.count > 3 && (result.Artifacts[3].Kind != api.ArtifactKindS3Metadata || result.Artifacts[3].Digest != metaDigest) {
+				t.Fatalf("S3 metadata artifact = %+v", result.Artifacts[3])
 			}
 			if tc.flash != "NotStarted" && result.Flash.LeaseID != "lease-42" {
 				t.Fatal("lost flash lease")

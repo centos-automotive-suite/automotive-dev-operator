@@ -47,6 +47,10 @@ func ToCatalogImageResponse(catalogImage *automotivev1alpha1.CatalogImage) catal
 		CreatedAt:   catalogImage.CreationTimestamp.Time,
 	}
 
+	if catalogImage.Spec.S3 != nil {
+		response.S3URL = catalogImage.Spec.S3.URL()
+	}
+
 	// Extract metadata
 	if catalogImage.Spec.Metadata != nil {
 		response.Architecture = catalogImage.Spec.Metadata.Architecture
@@ -78,6 +82,7 @@ func ToCatalogImageResponse(catalogImage *automotivev1alpha1.CatalogImage) catal
 		response.SizeBytes = catalogImage.Status.RegistryMetadata.SizeBytes
 		response.LayerCount = catalogImage.Status.RegistryMetadata.LayerCount
 		response.IsMultiArch = catalogImage.Status.RegistryMetadata.IsMultiArch
+		response.Annotations = catalogImage.Status.RegistryMetadata.Annotations
 
 		// Extract platform variants for multi-arch images
 		for _, variant := range catalogImage.Status.RegistryMetadata.PlatformVariants {
@@ -149,8 +154,8 @@ func resolveDownloadURL(catalogImage *automotivev1alpha1.CatalogImage) string {
 		return catalogImage.Spec.RegistryURL
 	}
 
-	// Default to registry URL
-	return catalogImage.Spec.RegistryURL
+	// Default to the registry URL, or the S3 metadata document
+	return catalogImage.Spec.Location()
 }
 
 func catalogDigest(catalogImage *automotivev1alpha1.CatalogImage) string {

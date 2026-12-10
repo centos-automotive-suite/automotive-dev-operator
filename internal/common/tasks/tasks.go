@@ -539,9 +539,52 @@ func GeneratePushArtifactRegistryTask(namespace string, buildConfig *BuildConfig
 	return task
 }
 
+// s3MetadataParam is build provenance that push-artifact-s3 records with the
+// upload. Each reaches the script as an env var, never through the script text.
+type s3MetadataParam struct {
+	name        string // task param
+	env         string // step env var read by push_artifact_s3.sh
+	value       string // pipeline expression bound to the param
+	description string
+}
+
+var s3MetadataParams = []s3MetadataParam{
+	{"distro", "DISTRO", "$(params.distro)", "Distribution that was built"},
+	{"target", "TARGET", "$(params.target)", "Build target"},
+	{"arch", "ARCH", "$(params.arch)", "Target architecture"},
+	{"export-format", "EXPORT_FORMAT", "$(params.export-format)", "Export format of the build"},
+	{"build-mode", "BUILD_MODE", "$(params.mode)", "AIB build mode"},
+	{"builder-image", "BUILDER_IMAGE", "$(tasks.build-image.results.builder-image)", "Builder image used for the build"},
+	{"aib-version", "AIB_VERSION", "$(tasks.build-image.results.aib-version)", "AIB version used for the build"},
+	{"automotive-image-builder", "AIB_IMAGE", "$(tasks.build-image.results.automotive-image-builder)", "AIB container image with pinned digest"},
+	{"aib-command", "AIB_COMMAND", "$(tasks.build-image.results.aib-command)", "Exact AIB command used to build the image"},
+	{"expected-artifact-digest", "ARTIFACT_INTEGRITY_DIGEST", "$(tasks.build-image.results.ARTIFACT_INTEGRITY_DIGEST)", "SHA-256 digest of the artifact(s) reported by the build task"},
+	{"secure-build", "SECURE_BUILD", "$(params.secure-build)", "Whether the build ran in secure mode"},
+	{"reproducible", "REPRODUCIBLE", "$(params.reproducible)", "Whether the build was reproducible"},
+	{"task-bundle-ref", "TASK_BUNDLE_REF", "$(params.task-bundle-ref)", "Digest-pinned Tekton Bundle reference used for this build"},
+	{"custom-defines", "CUSTOM_DEFINES", "$(params.custom-defines)", "Newline-separated custom build definitions"},
+	{"aib-extra-args", "AIB_EXTRA_ARGS", "$(params.aib-extra-args)", "Newline-separated extra arguments passed to AIB"},
+	{"operator-version", "OPERATOR_VERSION", "$(params.operator-version)", "Version of the operator that ran the build"},
+	{"imagebuild-name", "IMAGEBUILD_NAME", "$(params.imagebuild-name)", "Name of the ImageBuild"},
+	{"imagebuild-namespace", "IMAGEBUILD_NAMESPACE", "$(context.pipelineRun.namespace)", "Namespace of the ImageBuild"},
+	{"pipelinerun-name", "PIPELINERUN_NAME", "$(context.pipelineRun.name)", "PipelineRun that ran the build"},
+}
+
+// s3MetadataPipelineParams binds the push-artifact-s3 provenance params.
+func s3MetadataPipelineParams() []tektonv1.Param {
+	params := make([]tektonv1.Param, 0, len(s3MetadataParams))
+	for _, p := range s3MetadataParams {
+		params = append(params, tektonv1.Param{
+			Name:  p.name,
+			Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: p.value},
+		})
+	}
+	return params
+}
+
 // GeneratePushArtifactS3Task creates a Tekton Task for pushing artifacts to S3-compatible storage
 func GeneratePushArtifactS3Task(namespace string, buildConfig *BuildConfig) *tektonv1.Task {
-	return &tektonv1.Task{
+	task := &tektonv1.Task{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: "tekton.dev/v1",
 			Kind:       "Task",
@@ -622,6 +665,14 @@ func GeneratePushArtifactS3Task(namespace string, buildConfig *BuildConfig) *tek
 					Name:        "S3_URL",
 					Description: "S3 URL where artifact was uploaded",
 				},
+				{
+					Name:        "S3_METADATA_URL",
+					Description: "S3 URL of the build metadata document",
+				},
+				{
+					Name:        "S3_METADATA_DIGEST",
+					Description: "SHA-256 digest of the build metadata document",
+				},
 			},
 			Workspaces: []tektonv1.WorkspaceDeclaration{
 				{
@@ -661,6 +712,11 @@ func GeneratePushArtifactS3Task(namespace string, buildConfig *BuildConfig) *tek
 							MountPath: "/etc/pki/ca-trust/custom",
 							ReadOnly:  true,
 						},
+						{
+							Name:      "target-defaults",
+							MountPath: "/etc/target-defaults",
+							ReadOnly:  true,
+						},
 					},
 				},
 			},
@@ -669,9 +725,30 @@ func GeneratePushArtifactS3Task(namespace string, buildConfig *BuildConfig) *tek
 					Name:         "custom-ca",
 					VolumeSource: trustedCABundleVolumeSource(buildConfig),
 				},
+				{
+					Name: "target-defaults",
+					VolumeSource: corev1.VolumeSource{
+						ConfigMap: &corev1.ConfigMapVolumeSource{
+							LocalObjectReference: corev1.LocalObjectReference{
+								Name: "aib-target-defaults",
+							},
+							Optional: new(true),
+						},
+					},
+				},
 			},
 		},
 	}
+	for _, p := range s3MetadataParams {
+		task.Spec.Params = append(task.Spec.Params, tektonv1.ParamSpec{
+			Name:        p.name,
+			Type:        tektonv1.ParamTypeString,
+			Description: p.description,
+			Default:     &tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: ""},
+		})
+		task.Spec.Steps[0].Env = append(task.Spec.Steps[0].Env, corev1.EnvVar{Name: p.env, Value: "$(params." + p.name + ")"})
+	}
+	return task
 }
 
 // GenerateBuildAutomotiveImageTask creates a Tekton Task for building automotive images
@@ -1319,6 +1396,18 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 				ociRepoImageParamSpec(),
 				resolveOnlyParamSpec(),
 				{
+					Name:        "operator-version",
+					Type:        tektonv1.ParamTypeString,
+					Description: "Version of the operator that created the PipelineRun, recorded with uploads",
+					Default:     &tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: ""},
+				},
+				{
+					Name:        "imagebuild-name",
+					Type:        tektonv1.ParamTypeString,
+					Description: "Name of the ImageBuild that created the PipelineRun, recorded with uploads",
+					Default:     &tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: ""},
+				},
+				{
 					Name: "hermeto-image",
 					Type: tektonv1.ParamTypeString,
 					Default: &tektonv1.ParamValue{
@@ -1670,6 +1759,16 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 					Value:       tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: "$(tasks.push-disk-artifact-s3.results.S3_URL)"},
 				},
 				{
+					Name:        "s3-metadata-url",
+					Description: "S3 URL of the build metadata document written next to the disk artifact",
+					Value:       tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: "$(tasks.push-disk-artifact-s3.results.S3_METADATA_URL)"},
+				},
+				{
+					Name:        "s3-metadata-digest",
+					Description: "SHA-256 digest of the S3 build metadata document",
+					Value:       tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: "$(tasks.push-disk-artifact-s3.results.S3_METADATA_DIGEST)"},
+				},
+				{
 					Name:        "IMAGES",
 					Description: "Newline-separated image@digest list for Tekton Chains attestation",
 					Value:       tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: "$(finally.collect-images-result.results.IMAGES)"},
@@ -1858,7 +1957,7 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 				{
 					Name:    "push-disk-artifact-s3",
 					TaskRef: buildTaskRef("push-artifact-s3", namespace, buildConfig),
-					Params: []tektonv1.Param{
+					Params: append([]tektonv1.Param{
 						{
 							Name: "yq-helper-image",
 							Value: tektonv1.ParamValue{
@@ -1909,7 +2008,7 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 								StringVal: "$(tasks.build-image.results.artifact-filename)",
 							},
 						},
-					},
+					}, s3MetadataPipelineParams()...),
 					Workspaces: []tektonv1.WorkspacePipelineTaskBinding{
 						{Name: workspaceNameShared, Workspace: workspaceNameShared},
 						{Name: "s3-auth", Workspace: "s3-auth"},

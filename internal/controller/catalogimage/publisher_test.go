@@ -311,6 +311,55 @@ func TestPublish_ReturnsErrorWhenStatusUpdateFails(t *testing.T) {
 	}
 }
 
+// The controller adds its finalizer as soon as the entry exists, so the
+// publisher's first status write can race it; the publish must still succeed.
+func TestPublish_RetriesStatusUpdateAfterControllerEdit(t *testing.T) {
+	base := fake.NewClientBuilder().
+		WithScheme(newPublisherTestScheme()).
+		WithStatusSubresource(&automotivev1alpha1.CatalogImage{}).
+		Build()
+	raced := false
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := cl.Create(ctx, obj, opts...); err != nil {
+				return err
+			}
+			// Stand in for the controller reconciling the new entry.
+			latest := &automotivev1alpha1.CatalogImage{}
+			if err := cl.Get(ctx, client.ObjectKeyFromObject(obj), latest); err != nil {
+				return err
+			}
+			latest.Finalizers = append(latest.Finalizers, automotivev1alpha1.CatalogImageFinalizer)
+			raced = true
+			return cl.Update(ctx, latest)
+		},
+	})
+	pub := NewPublisher(c, &stubRegistryClient{}, nil, logr.Discard())
+
+	res, err := pub.Publish(context.Background(), PublishOptions{
+		Name:                 "img",
+		Namespace:            "default",
+		RegistryURL:          "quay.io/test/img:latest",
+		Source:               PublishSourceManual,
+		SourceImageBuildName: "build-1",
+		VerifyAccessibility:  true,
+	})
+	if err != nil {
+		t.Fatalf("Publish failed after a concurrent controller edit: %v", err)
+	}
+	if !raced {
+		t.Fatal("test did not race the status update")
+	}
+	got := &automotivev1alpha1.CatalogImage{}
+	if err := base.Get(context.Background(), client.ObjectKey{Name: "img", Namespace: "default"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != automotivev1alpha1.CatalogImagePhaseAvailable || got.Status.SourceImageBuild != "build-1" ||
+		len(got.Finalizers) != 1 || res.CatalogImage.Status.Phase != automotivev1alpha1.CatalogImagePhaseAvailable {
+		t.Errorf("status = %+v, finalizers = %v", got.Status, got.Finalizers)
+	}
+}
+
 func TestPublish_CreatesNewWhenNoExisting(t *testing.T) {
 	pub := newFakePublisher()
 

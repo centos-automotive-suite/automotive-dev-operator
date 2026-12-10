@@ -24,9 +24,11 @@ import (
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
+	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/s3meta"
 )
 
 const labelValueTrue = "true"
@@ -53,6 +55,8 @@ type PublishOptions struct {
 	Namespace string
 	// RegistryURL is the full URL to the image in the registry
 	RegistryURL string
+	// S3 locates an S3 image instead of RegistryURL
+	S3 *automotivev1alpha1.CatalogS3Location
 	// Digest is the optional content-addressable digest
 	Digest string
 	// BuilderImage retains the helper independently of the source build.
@@ -77,6 +81,7 @@ type PublishOptions struct {
 type Publisher struct {
 	client         client.Client
 	registryClient RegistryClient
+	s3Client       S3Client
 	auditRecorder  *AuditRecorder
 	log            logr.Logger
 }
@@ -91,9 +96,16 @@ func NewPublisher(
 	return &Publisher{
 		client:         client,
 		registryClient: registryClient,
+		s3Client:       NewS3Client(),
 		auditRecorder:  auditRecorder,
 		log:            log.WithName("publisher"),
 	}
+}
+
+// WithS3Client replaces the S3 client (for tests).
+func (p *Publisher) WithS3Client(c S3Client) *Publisher {
+	p.s3Client = c
+	return p
 }
 
 // PublishResult contains the result of a publish operation
@@ -109,15 +121,16 @@ type PublishResult struct {
 // Publish creates or updates a CatalogImage and optionally verifies registry accessibility.
 // Scheduled publishes also replace older entries at the same fixed registry tag.
 func (p *Publisher) Publish(ctx context.Context, opts PublishOptions) (*PublishResult, error) {
-	log := p.log.WithValues("name", opts.Name, "namespace", opts.Namespace, "registryURL", opts.RegistryURL)
+	log := p.log.WithValues("name", opts.Name, "namespace", opts.Namespace, "location", opts.location())
 	log.Info("Publishing image to catalog")
 
 	// Verify accessibility if requested
 	var registryMetadata *automotivev1alpha1.RegistryMetadata
+	var artifactRefs []automotivev1alpha1.ArtifactReference
 	var verified bool
 	if opts.VerifyAccessibility {
 		var err error
-		verified, registryMetadata, err = p.verifyAndExtractMetadata(ctx, opts)
+		verified, registryMetadata, artifactRefs, err = p.verifyAndExtractMetadata(ctx, opts)
 		if err != nil {
 			log.Error(err, "Failed to verify registry accessibility")
 		}
@@ -168,16 +181,33 @@ func (p *Publisher) Publish(ctx context.Context, opts PublishOptions) (*PublishR
 		p.auditRecorder.RecordPublished(ctx, catalogImage, string(opts.Source))
 	}
 
-	catalogImage.Status.PublishedAt = GetCurrentTime()
-	if opts.SourceImageBuildName != "" {
-		catalogImage.Status.SourceImageBuild = opts.SourceImageBuildName
+	applyStatus := func(ci *automotivev1alpha1.CatalogImage) {
+		ci.Status.PublishedAt = GetCurrentTime()
+		if opts.SourceImageBuildName != "" {
+			ci.Status.SourceImageBuild = opts.SourceImageBuildName
+		}
+		if verified && registryMetadata != nil {
+			ci.Status.RegistryMetadata = registryMetadata
+			ci.Status.ArtifactRefs = artifactRefs
+			ci.Status.LastVerificationTime = GetCurrentTime()
+			ci.Status.Phase = automotivev1alpha1.CatalogImagePhaseAvailable
+		}
 	}
-	if verified && registryMetadata != nil {
-		catalogImage.Status.RegistryMetadata = registryMetadata
-		catalogImage.Status.LastVerificationTime = GetCurrentTime()
-		catalogImage.Status.Phase = automotivev1alpha1.CatalogImagePhaseAvailable
-	}
-	if err := p.client.Status().Update(ctx, catalogImage); err != nil {
+	// The controller reconciles a new entry right away (finalizer, phase), so
+	// the first write can conflict; reapply the status to the latest copy.
+	key := client.ObjectKeyFromObject(catalogImage)
+	first := true
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if !first {
+			if getErr := p.client.Get(ctx, key, catalogImage); getErr != nil {
+				return getErr
+			}
+		}
+		first = false
+		applyStatus(catalogImage)
+		return p.client.Status().Update(ctx, catalogImage)
+	})
+	if err != nil {
 		return nil, fmt.Errorf("failed to update CatalogImage status: %w", err)
 	}
 
@@ -204,10 +234,9 @@ func (p *Publisher) PublishFromImageBuild(
 		return nil, fmt.Errorf("ImageBuild is not completed: current phase is %s", imageBuild.Status.Phase)
 	}
 
-	// Determine registry URL
-	registryURL := p.extractRegistryURL(imageBuild)
-	if registryURL == "" {
-		return nil, fmt.Errorf("ImageBuild does not have a registry URL configured")
+	registryURL, s3Location, s3Digest, err := ImageBuildLocation(imageBuild)
+	if err != nil {
+		return nil, err
 	}
 
 	// Determine catalog image name
@@ -241,7 +270,8 @@ func (p *Publisher) PublishFromImageBuild(
 		publishSource = PublishSourceImageBuild
 	}
 
-	log.Info("Publishing ImageBuild to catalog", "catalogName", catalogName, "registryURL", registryURL, "source", publishSource)
+	log.Info("Publishing ImageBuild to catalog", "catalogName", catalogName, "registryURL", registryURL,
+		"s3", s3Location != nil, "source", publishSource)
 
 	scheduleName := imageBuild.Labels[automotivev1alpha1.LabelScheduledImageBuildName]
 
@@ -249,6 +279,8 @@ func (p *Publisher) PublishFromImageBuild(
 		Name:                 catalogName,
 		Namespace:            imageBuild.Namespace,
 		RegistryURL:          registryURL,
+		S3:                   s3Location,
+		Digest:               s3Digest,
 		Tags:                 tags,
 		Metadata:             metadata,
 		AuthSecretRef:        authSecretRef,
@@ -280,7 +312,7 @@ func (p *Publisher) resolveExisting(
 		return named, nil, nil
 	}
 
-	matches, err := p.listByRegistryURL(ctx, opts.Namespace, opts.RegistryURL)
+	matches, err := p.listByLocation(ctx, opts.Namespace, opts.location())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -303,8 +335,8 @@ func (p *Publisher) resolveExisting(
 	return current, stale, nil
 }
 
-func (p *Publisher) listByRegistryURL(ctx context.Context, namespace, registryURL string) ([]automotivev1alpha1.CatalogImage, error) {
-	if registryURL == "" {
+func (p *Publisher) listByLocation(ctx context.Context, namespace, location string) ([]automotivev1alpha1.CatalogImage, error) {
+	if location == "" {
 		return nil, nil
 	}
 	// The build API uses a direct client, without the controller's field indexes.
@@ -314,7 +346,7 @@ func (p *Publisher) listByRegistryURL(ctx context.Context, namespace, registryUR
 	}
 	var matches []automotivev1alpha1.CatalogImage
 	for _, entry := range list.Items {
-		if entry.Spec.RegistryURL == registryURL {
+		if entry.Spec.Location() == location {
 			matches = append(matches, entry)
 		}
 	}
@@ -337,6 +369,7 @@ func (p *Publisher) deleteStale(ctx context.Context, keepName string, stale []au
 // updateCatalogImage applies new PublishOptions to an existing CatalogImage.
 func (p *Publisher) updateCatalogImage(catalogImage *automotivev1alpha1.CatalogImage, opts PublishOptions) {
 	catalogImage.Spec.RegistryURL = opts.RegistryURL
+	catalogImage.Spec.S3 = opts.S3
 	catalogImage.Spec.Digest = opts.Digest
 	catalogImage.Spec.BuilderImage = opts.BuilderImage
 	catalogImage.Spec.Tags = opts.Tags
@@ -379,6 +412,7 @@ func (p *Publisher) buildCatalogImage(opts PublishOptions) *automotivev1alpha1.C
 		},
 		Spec: automotivev1alpha1.CatalogImageSpec{
 			RegistryURL:   opts.RegistryURL,
+			S3:            opts.S3,
 			Digest:        opts.Digest,
 			BuilderImage:  opts.BuilderImage,
 			Tags:          opts.Tags,
@@ -422,28 +456,32 @@ func (p *Publisher) buildCatalogImage(opts PublishOptions) *automotivev1alpha1.C
 	return catalogImage
 }
 
-// verifyAndExtractMetadata verifies registry accessibility and extracts metadata
+// verifyAndExtractMetadata verifies accessibility and extracts metadata
 func (p *Publisher) verifyAndExtractMetadata(
 	ctx context.Context,
 	opts PublishOptions,
-) (bool, *automotivev1alpha1.RegistryMetadata, error) {
+) (bool, *automotivev1alpha1.RegistryMetadata, []automotivev1alpha1.ArtifactReference, error) {
+	if opts.S3 != nil {
+		return p.verifyS3(ctx, opts)
+	}
+
 	// Get authentication config
 	var auth *types.DockerAuthConfig
 	var err error
 	if opts.AuthSecretRef != nil {
 		auth, err = GetAuthFromSecret(ctx, p.client, opts.AuthSecretRef, opts.Namespace)
 		if err != nil {
-			return false, nil, fmt.Errorf("failed to get authentication: %w", err)
+			return false, nil, nil, fmt.Errorf("failed to get authentication: %w", err)
 		}
 	}
 
 	// Verify accessibility
 	accessible, err := p.registryClient.VerifyImageAccessible(ctx, opts.RegistryURL, auth)
 	if err != nil {
-		return false, nil, fmt.Errorf("failed to verify registry accessibility: %w", err)
+		return false, nil, nil, fmt.Errorf("failed to verify registry accessibility: %w", err)
 	}
 	if !accessible {
-		return false, nil, fmt.Errorf("image not accessible at %s", opts.RegistryURL)
+		return false, nil, nil, fmt.Errorf("image not accessible at %s", opts.RegistryURL)
 	}
 
 	// Extract metadata
@@ -451,25 +489,73 @@ func (p *Publisher) verifyAndExtractMetadata(
 	if err != nil {
 		// Accessibility was confirmed, metadata extraction is optional
 		p.log.Info("Image accessible but metadata extraction failed", "error", err)
-		return true, nil, nil
+		return true, nil, nil, nil
 	}
 
-	return true, metadata, nil
+	return true, metadata, nil, nil
 }
 
-// extractRegistryURL extracts the registry URL from an ImageBuild
-func (p *Publisher) extractRegistryURL(imageBuild *automotivev1alpha1.ImageBuild) string {
-	// Check container export first (bootc container destination)
+// verifyS3 reads the metadata document. A digest recorded by the build must
+// match, so a publish never pins content that replaced the build's output.
+func (p *Publisher) verifyS3(
+	ctx context.Context,
+	opts PublishOptions,
+) (bool, *automotivev1alpha1.RegistryMetadata, []automotivev1alpha1.ArtifactReference, error) {
+	creds, err := GetS3CredentialsFromSecret(ctx, p.client, opts.S3.CredentialsSecret, opts.Namespace)
+	if err != nil {
+		return false, nil, nil, err
+	}
+	inspection, err := p.s3Client.Inspect(ctx, opts.S3, creds)
+	if err != nil {
+		return false, nil, nil, err
+	}
+	if opts.Digest != "" && inspection.Digest != opts.Digest {
+		return false, nil, nil, fmt.Errorf("metadata document digest %s does not match the build's %s", inspection.Digest, opts.Digest)
+	}
+	return true, inspection.Metadata, inspection.Artifacts, nil
+}
+
+func (opts PublishOptions) location() string {
+	if opts.S3 != nil {
+		return opts.S3.URL()
+	}
+	return opts.RegistryURL
+}
+
+// ImageBuildLocation returns where a completed build published its image: a
+// registry reference (container push first, then disk OCI export), or the S3
+// metadata document with the digest the build recorded for it.
+func ImageBuildLocation(imageBuild *automotivev1alpha1.ImageBuild) (
+	registryURL string, s3 *automotivev1alpha1.CatalogS3Location, s3Digest string, err error,
+) {
 	if url := imageBuild.Spec.GetContainerPush(); url != "" {
-		return url
+		return url, nil, "", nil
 	}
-
-	// Check disk OCI export
 	if url := imageBuild.Spec.GetExportOCI(); url != "" {
-		return url
+		return url, nil, "", nil
 	}
-
-	return ""
+	if imageBuild.Spec.GetS3Bucket() == "" {
+		return "", nil, "", fmt.Errorf("ImageBuild does not have a registry URL or S3 export configured")
+	}
+	export := imageBuild.Spec.Export.Disk.S3
+	for _, artifact := range imageBuild.Status.Artifacts {
+		if artifact.Kind != automotivev1alpha1.ArtifactKindS3Metadata {
+			continue
+		}
+		bucket, key, parseErr := s3meta.ParseURL(artifact.URL)
+		if parseErr != nil {
+			return "", nil, "", parseErr
+		}
+		return "", &automotivev1alpha1.CatalogS3Location{
+			Bucket:                bucket,
+			MetadataKey:           key,
+			Endpoint:              export.Endpoint,
+			Region:                imageBuild.Spec.GetS3Region(),
+			CredentialsSecret:     export.CredentialsSecret,
+			InsecureSkipTLSVerify: export.InsecureSkipTLSVerify,
+		}, artifact.Digest, nil
+	}
+	return "", nil, "", fmt.Errorf("ImageBuild exported to S3 without a metadata document; rebuild it with an operator that records S3 metadata")
 }
 
 // Unpublish removes a CatalogImage from the catalog with audit recording

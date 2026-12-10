@@ -307,14 +307,8 @@ func (h *Handler) HandlePublishImageBuild(c *gin.Context) {
 		return
 	}
 
-	// Determine registry URL from ImageBuild (container push or disk OCI export)
-	registryURL := imageBuild.Spec.GetContainerPush()
-	if registryURL == "" {
-		registryURL = imageBuild.Spec.GetExportOCI()
-	}
-
-	if registryURL == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "ImageBuild does not have a registry URL"})
+	if _, _, _, err := catalogimage.ImageBuildLocation(imageBuild); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 

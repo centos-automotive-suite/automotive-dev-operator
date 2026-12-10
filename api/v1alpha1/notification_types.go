@@ -2,9 +2,13 @@ package v1alpha1
 
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+// ArtifactKindS3Metadata marks the metadata document of an S3 upload.
+const ArtifactKindS3Metadata = "s3-metadata"
+
 // ArtifactStatus describes an output actually published by a build stage.
 type ArtifactStatus struct {
-	// +kubebuilder:validation:Enum=container;disk;s3
+	// s3-metadata is the build metadata document written next to an S3 upload.
+	// +kubebuilder:validation:Enum=container;disk;s3;s3-metadata
 	Kind string `json:"kind"`
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=2048

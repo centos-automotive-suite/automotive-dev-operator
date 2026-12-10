@@ -88,6 +88,12 @@ func TestCRDSchemaMatchesGoTypes(t *testing.T) {
 			specType:   reflect.TypeFor[ImageSpec](),
 		},
 		{
+			name:       "CatalogImage",
+			crdFile:    "automotive.sdv.cloud.redhat.com_catalogimages.yaml",
+			statusType: reflect.TypeFor[CatalogImageStatus](),
+			specType:   reflect.TypeFor[CatalogImageSpec](),
+		},
+		{
 			name:       "OperatorConfig",
 			crdFile:    "automotive.sdv.cloud.redhat.com_operatorconfigs.yaml",
 			statusType: reflect.TypeFor[OperatorConfigStatus](),

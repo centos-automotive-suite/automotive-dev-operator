@@ -125,7 +125,7 @@ func runPublish(cmd *cobra.Command, args []string) error {
 	clilog.Infoln("✓ Published successfully")
 	clilog.Infoln()
 	clilog.Infof("Catalog Image: %s\n", result.Name)
-	clilog.Infof("Registry URL:  %s\n", result.RegistryURL)
+	clilog.Infof("Location:      %s\n", result.location())
 	clilog.Infof("Architecture:  %s\n", result.Architecture)
 	clilog.Infof("Distro:        %s\n", result.Distro)
 	if len(result.Targets) > 0 {

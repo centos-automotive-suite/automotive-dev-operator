@@ -18,6 +18,7 @@ package catalogimage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -48,6 +49,7 @@ type CatalogImageReconciler struct {
 	Scheme         *runtime.Scheme
 	Log            logr.Logger
 	RegistryClient RegistryClient
+	S3Client       S3Client
 }
 
 // +kubebuilder:rbac:groups=automotive.sdv.cloud.redhat.com,namespace=system,resources=catalogimages,verbs=get;list;watch;create;update;patch;delete
@@ -148,6 +150,9 @@ func (r *CatalogImageReconciler) handleVerifyingPhase(
 	catalogImage *automotivev1alpha1.CatalogImage,
 ) (ctrl.Result, error) {
 	log := r.Log.WithValues("catalogimage", catalogImage.Name, "namespace", catalogImage.Namespace)
+	if catalogImage.Spec.S3 != nil {
+		return r.handleS3Verification(ctx, catalogImage)
+	}
 	log.Info("Verifying registry accessibility", "registryUrl", catalogImage.Spec.RegistryURL)
 
 	// Get authentication if configured
@@ -179,7 +184,52 @@ func (r *CatalogImageReconciler) handleVerifyingPhase(
 		log.Info("Image accessible but metadata extraction failed, continuing")
 	}
 
-	// Update status with metadata and transition to Available
+	return r.markAvailable(ctx, catalogImage, metadata, "RegistryAccessible", "Image is accessible in registry")
+}
+
+// handleS3Verification verifies an S3 image through its metadata document.
+func (r *CatalogImageReconciler) handleS3Verification(
+	ctx context.Context,
+	catalogImage *automotivev1alpha1.CatalogImage,
+) (ctrl.Result, error) {
+	log := r.Log.WithValues("catalogimage", catalogImage.Name, "namespace", catalogImage.Namespace)
+	log.Info("Verifying S3 accessibility", "location", catalogImage.Spec.S3.URL())
+
+	creds, err := GetS3CredentialsFromSecret(ctx, r.Client, catalogImage.Spec.S3.CredentialsSecret, catalogImage.Namespace)
+	if err != nil {
+		return r.transitionToFailed(ctx, catalogImage, "AuthenticationError", err.Error())
+	}
+
+	inspection, err := r.getS3Client().Inspect(ctx, catalogImage.Spec.S3, creds)
+	switch {
+	case errors.Is(err, ErrS3NotFound):
+		return r.transitionToUnavailable(ctx, catalogImage, "ImageNotFound", err.Error())
+	case errors.Is(err, ErrS3InvalidMetadata):
+		return r.transitionToFailed(ctx, catalogImage, "InvalidMetadata", err.Error())
+	case err != nil:
+		log.Error(err, "Failed to access S3")
+		return r.transitionToUnavailable(ctx, catalogImage, "S3AccessFailed", err.Error())
+	}
+
+	// A later build writing to the same prefix replaces the objects; the
+	// pinned digest keeps the entry from silently pointing at other content.
+	if catalogImage.Spec.Digest != "" && inspection.Digest != catalogImage.Spec.Digest {
+		return r.transitionToFailed(ctx, catalogImage, "DigestMismatch", fmt.Sprintf(
+			"metadata document digest %s does not match spec.digest %s; the objects were overwritten",
+			inspection.Digest, catalogImage.Spec.Digest))
+	}
+
+	catalogImage.Status.ArtifactRefs = inspection.Artifacts
+	return r.markAvailable(ctx, catalogImage, inspection.Metadata, "S3Accessible", "Image is accessible in S3")
+}
+
+// markAvailable records successful verification and requeues the next one.
+func (r *CatalogImageReconciler) markAvailable(
+	ctx context.Context,
+	catalogImage *automotivev1alpha1.CatalogImage,
+	metadata *automotivev1alpha1.RegistryMetadata,
+	reason, message string,
+) (ctrl.Result, error) {
 	catalogImage.Status.RegistryMetadata = metadata
 	catalogImage.Status.LastVerificationTime = GetCurrentTime()
 	catalogImage.Status.VerificationFailures = 0
@@ -198,8 +248,8 @@ func (r *CatalogImageReconciler) handleVerifyingPhase(
 		catalogImage,
 		automotivev1alpha1.CatalogImageConditionAvailable,
 		metav1.ConditionTrue,
-		"RegistryAccessible",
-		"Image is accessible in registry",
+		reason,
+		message,
 	)
 	r.setCondition(
 		catalogImage,
@@ -408,6 +458,14 @@ func (r *CatalogImageReconciler) getRegistryClient() RegistryClient {
 		return r.RegistryClient
 	}
 	return NewRegistryClient()
+}
+
+// getS3Client returns the S3 client (allows for testing)
+func (r *CatalogImageReconciler) getS3Client() S3Client {
+	if r.S3Client != nil {
+		return r.S3Client
+	}
+	return NewS3Client()
 }
 
 // SetupWithManager sets up the controller with the Manager.

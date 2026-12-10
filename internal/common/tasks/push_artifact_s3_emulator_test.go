@@ -4,12 +4,16 @@ import (
 	"bufio"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/s3meta"
 )
 
 // s3Emulator is an AWS Emulator started by hack/s3-emulator.sh.
@@ -68,7 +72,7 @@ func newS3Emulator(t *testing.T) s3Emulator {
 
 // aws runs the AWS CLI against the emulator, isolated from any real AWS
 // configuration on the machine.
-func (e s3Emulator) aws(t *testing.T, args ...string) {
+func (e s3Emulator) aws(t *testing.T, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("aws", append([]string{"--endpoint-url", e.endpoint}, args...)...)
 	cmd.Env = append(withoutAWSEnv(os.Environ()),
@@ -80,9 +84,16 @@ func (e s3Emulator) aws(t *testing.T, args ...string) {
 		"AWS_SHARED_CREDENTIALS_FILE="+os.DevNull,
 		"AWS_EC2_METADATA_DISABLED=true",
 	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("aws %s: %v\n%s", strings.Join(args, " "), err, out)
+	out, err := cmd.Output()
+	if err != nil {
+		stderr := ""
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			stderr = string(exitErr.Stderr)
+		}
+		t.Fatalf("aws %s: %v\n%s%s", strings.Join(args, " "), err, out, stderr)
 	}
+	return string(out)
 }
 
 // newBucket creates an empty bucket so each test sees only its own objects.
@@ -121,7 +132,7 @@ func (e s3Emulator) push(t *testing.T, bucket, prefix, artifact string, files ma
 		}
 	}
 
-	_, results := execPushArtifactS3(t, files, pushArtifactS3Env{authDir: authDir, caDir: caDir, env: []string{
+	_, results := execPushArtifactS3(t, files, pushArtifactS3Env{authDir: authDir, caDir: caDir, env: append([]string{
 		"S3_BUCKET=" + bucket,
 		"S3_PREFIX=" + prefix,
 		"S3_ENDPOINT=" + e.endpoint,
@@ -131,7 +142,7 @@ func (e s3Emulator) push(t *testing.T, bucket, prefix, artifact string, files ma
 		"AWS_CONFIG_FILE=" + os.DevNull,
 		"AWS_SHARED_CREDENTIALS_FILE=" + os.DevNull,
 		"AWS_EC2_METADATA_DISABLED=true",
-	}})
+	}, buildEnv...)})
 	s3URL, err := os.ReadFile(filepath.Join(results, "S3_URL"))
 	if err != nil {
 		t.Fatal(err)
@@ -178,6 +189,7 @@ func TestPushArtifactS3AgainstEmulator(t *testing.T) {
 			t.Fatalf("S3_URL = %q, want %q", s3URL, want)
 		}
 		assertDownloaded(t, emu.download(t, s3URL), map[string]string{"autosd-qemu.raw.xz": "disk"})
+		emu.assertMetadata(t, bucket, "builds/b1/autosd-qemu.raw.xz", "application/vnd.automotive.disk.raw+xz")
 	})
 
 	t.Run("separate partitions", func(t *testing.T) {
@@ -193,11 +205,55 @@ func TestPushArtifactS3AgainstEmulator(t *testing.T) {
 		if want := "s3://" + bucket + "/ws/RideSX4/key.aboot/"; s3URL != want {
 			t.Fatalf("S3_URL = %q, want %q", s3URL, want)
 		}
-		assertDownloaded(t, emu.download(t, s3URL), map[string]string{
+		got := emu.download(t, s3URL)
+		if _, err := s3meta.Parse([]byte(got["autosd-ride4.simg.tar.xz.metadata.json"])); err != nil {
+			t.Errorf("metadata document: %v", err)
+		}
+		delete(got, "autosd-ride4.simg.tar.xz.metadata.json")
+		assertDownloaded(t, got, map[string]string{
 			"boot_a.simg.xz":   "boot",
 			"system_a.simg.xz": "system",
 		})
+		emu.assertMetadata(t, bucket, "ws/RideSX4/key.aboot/boot_a.simg.xz", "application/vnd.automotive.disk.simg+xz")
 	})
+}
+
+// assertMetadata checks that the real AWS CLI stored the content type,
+// x-amz-meta-* headers and tags the script sent for key, and its metadata
+// document.
+func (e s3Emulator) assertMetadata(t *testing.T, bucket, key, contentType string) {
+	t.Helper()
+	var head struct {
+		ContentType string
+		Metadata    map[string]string
+	}
+	if err := json.Unmarshal([]byte(e.aws(t, "s3api", "head-object", "--bucket", bucket, "--key", key)), &head); err != nil {
+		t.Fatal(err)
+	}
+	if head.ContentType != contentType || head.Metadata["distro"] != "autosd" ||
+		head.Metadata["operator-version"] != "v0.4.0" || len(head.Metadata["sha256"]) != 64 {
+		t.Errorf("head-object %s = %+v", key, head)
+	}
+	var tagging struct {
+		TagSet []struct{ Key, Value string }
+	}
+	if err := json.Unmarshal([]byte(e.aws(t, "s3api", "get-object-tagging", "--bucket", bucket, "--key", key)), &tagging); err != nil {
+		t.Fatal(err)
+	}
+	tags := map[string]string{}
+	for _, tag := range tagging.TagSet {
+		tags[tag.Key] = tag.Value
+	}
+	if tags["imagebuild-name"] != "nightly-ride" || tags["arch"] != "aarch64" {
+		t.Errorf("tags on %s = %v", key, tags)
+	}
+	metaKey := head.Metadata["metadata-key"]
+	if err := json.Unmarshal([]byte(e.aws(t, "s3api", "head-object", "--bucket", bucket, "--key", metaKey)), &head); err != nil {
+		t.Fatal(err)
+	}
+	if head.ContentType != s3meta.MediaType {
+		t.Errorf("metadata document %s has content type %q", metaKey, head.ContentType)
+	}
 }
 
 // assertDownloaded checks that got holds exactly the artifacts plus a

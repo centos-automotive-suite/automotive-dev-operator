@@ -117,7 +117,7 @@ func NormalizeResults(status *api.ImageBuildStatus) {
 		if artifact.URL == "" || !utf8.ValidString(artifact.URL) || utf8.RuneCountInString(artifact.URL) > 2048 {
 			continue
 		}
-		if artifact.Kind != "container" && artifact.Kind != "disk" && artifact.Kind != "s3" {
+		if artifact.Kind != "container" && artifact.Kind != "disk" && artifact.Kind != "s3" && artifact.Kind != api.ArtifactKindS3Metadata {
 			continue
 		}
 		if !digestPattern.MatchString(artifact.Digest) {

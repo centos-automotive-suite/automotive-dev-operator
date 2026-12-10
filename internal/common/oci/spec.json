@@ -19,11 +19,20 @@
         {"key": "task-bundle-ref", "var": "TASK_BUNDLE_REF"},
         {"key": "custom-defines", "var": "CUSTOM_DEFINES"},
         {"key": "aib-extra-args", "var": "AIB_EXTRA_ARGS"},
-        {"key": "export-format", "var": "EXPORT_FORMAT"}
+        {"key": "export-format", "var": "EXPORT_FORMAT"},
+        {"key": "build-mode", "var": "BUILD_MODE"},
+        {"key": "secure-build", "var": "SECURE_BUILD"},
+        {"key": "reproducible", "var": "REPRODUCIBLE"},
+        {"key": "artifact-integrity-digest", "var": "ARTIFACT_INTEGRITY_DIGEST"},
+        {"key": "operator-version", "var": "OPERATOR_VERSION"},
+        {"key": "imagebuild-name", "var": "IMAGEBUILD_NAME"},
+        {"key": "imagebuild-namespace", "var": "IMAGEBUILD_NAMESPACE"},
+        {"key": "pipelinerun-name", "var": "PIPELINERUN_NAME"}
       ],
       "standard": [
         {"key": "org.opencontainers.image.source", "var": "SOURCE"},
-        {"key": "org.opencontainers.image.revision", "var": "REVISION"}
+        {"key": "org.opencontainers.image.revision", "var": "REVISION"},
+        {"key": "org.opencontainers.image.created", "var": "CREATED"}
       ]
     },
     "layer": {

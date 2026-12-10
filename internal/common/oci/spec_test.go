@@ -69,6 +69,9 @@ func TestAllManifestAnnotationKeys(t *testing.T) {
 		"builder-image": true, "aib-version": true, "automotive-image-builder": true,
 		"aib-command": true, "task-bundle-ref": true, "custom-defines": true,
 		"aib-extra-args": true, "export-format": true,
+		"build-mode": true, "secure-build": true, "reproducible": true,
+		"artifact-integrity-digest": true, "operator-version": true,
+		"imagebuild-name": true, "imagebuild-namespace": true, "pipelinerun-name": true,
 	}
 
 	for _, ak := range keys {

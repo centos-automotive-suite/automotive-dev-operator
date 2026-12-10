@@ -9,6 +9,7 @@ import (
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/jumpstarter"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/tasks"
 	controllerutils "github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/controllerutils"
+	"github.com/centos-automotive-suite/automotive-dev-operator/internal/version"
 	pod "github.com/tektoncd/pipeline/pkg/apis/pipeline/pod"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -165,6 +166,8 @@ func baseParams(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig *autom
 		stringParam("custom-defines", strings.Join(imageBuild.Spec.GetCustomDefs(), "\n")),
 		stringParam("aib-extra-args", strings.Join(extraArgs, "\n")),
 		stringParam("trace-id", getTraceID(imageBuild)),
+		stringParam("operator-version", version.String()),
+		stringParam("imagebuild-name", imageBuild.Name),
 	}
 
 	return params

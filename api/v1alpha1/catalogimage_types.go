@@ -21,13 +21,21 @@ import (
 )
 
 // CatalogImageSpec defines the desired state of CatalogImage
+// +kubebuilder:validation:XValidation:rule="has(self.registryUrl) != has(self.s3)",message="exactly one of registryUrl or s3 must be set"
 type CatalogImageSpec struct {
-	// RegistryURL is the full URL to the image in the container registry
-	// +kubebuilder:validation:Required
+	// RegistryURL is the full URL to the image in the container registry.
+	// Exactly one of registryUrl and s3 is set.
+	// +optional
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*:[a-zA-Z0-9_][a-zA-Z0-9._-]*$|^[a-z0-9]+([._-][a-z0-9]+)*\.[a-z]{2,}(:[0-9]{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)*:[a-zA-Z0-9_][a-zA-Z0-9._-]*$|^[a-z0-9]+([._-][a-z0-9]+)*\.[a-z]{2,}(:[0-9]{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)*@sha256:[a-f0-9]{64}$`
-	RegistryURL string `json:"registryUrl"`
+	RegistryURL string `json:"registryUrl,omitempty"`
 
-	// Digest is the immutable content-addressable identifier (sha256:...)
+	// S3 locates an image stored in S3-compatible storage through the metadata
+	// document the build wrote next to it.
+	// +optional
+	S3 *CatalogS3Location `json:"s3,omitempty"`
+
+	// Digest is the immutable content-addressable identifier (sha256:...).
+	// For S3 images it is the digest of the metadata document.
 	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
 	// +optional
 	Digest string `json:"digest,omitempty"`
@@ -54,6 +62,52 @@ type CatalogImageSpec struct {
 	// Metadata contains automotive-specific image metadata
 	// +optional
 	Metadata *CatalogImageMetadata `json:"metadata,omitempty"`
+}
+
+// CatalogS3Location identifies an S3 image by its metadata document.
+type CatalogS3Location struct {
+	// Bucket is the S3 bucket name
+	// +kubebuilder:validation:MinLength=3
+	// +kubebuilder:validation:MaxLength=63
+	Bucket string `json:"bucket"`
+
+	// MetadataKey is the key of the metadata document (<artifact key>.metadata.json)
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=1024
+	MetadataKey string `json:"metadataKey"`
+
+	// Endpoint is the S3 endpoint URL (for MinIO, Ceph, etc.). Leave empty for AWS S3.
+	// +optional
+	Endpoint string `json:"endpoint,omitempty"`
+
+	// Region is the S3 region
+	// +kubebuilder:default="us-east-1"
+	// +optional
+	Region string `json:"region,omitempty"`
+
+	// CredentialsSecret is the name of a secret in the same namespace with keys
+	// access-key-id and secret-access-key. When empty, the operator's own
+	// environment or IAM role credentials are used.
+	// +optional
+	CredentialsSecret string `json:"credentialsSecret,omitempty"`
+
+	// InsecureSkipTLSVerify disables TLS certificate verification for the endpoint.
+	// +optional
+	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
+}
+
+// URL returns the s3:// URL of the metadata document.
+func (l *CatalogS3Location) URL() string {
+	return "s3://" + l.Bucket + "/" + l.MetadataKey
+}
+
+// Location returns where the image is stored: the registry reference, or the
+// s3:// URL of its metadata document.
+func (s *CatalogImageSpec) Location() string {
+	if s.S3 != nil {
+		return s.S3.URL()
+	}
+	return s.RegistryURL
 }
 
 // AuthSecretReference references a secret containing registry credentials
@@ -256,6 +310,12 @@ type RegistryMetadata struct {
 	// Only populated for multi-arch images
 	// +optional
 	PlatformVariants []PlatformVariant `json:"platformVariants,omitempty"`
+
+	// Annotations are the build annotations recorded with the image, keyed
+	// like OCI manifest annotations (builder, AIB and operator versions,
+	// build command, source revision, ...). Populated for S3 images.
+	// +optional
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 // PlatformVariant represents a platform-specific variant in a multi-arch image
@@ -331,6 +391,7 @@ const (
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Registry",type=string,JSONPath=`.spec.registryUrl`,priority=0
+// +kubebuilder:printcolumn:name="S3 Bucket",type=string,JSONPath=`.spec.s3.bucket`,priority=1
 // +kubebuilder:printcolumn:name="Architecture",type=string,JSONPath=`.spec.metadata.architecture`,priority=0
 // +kubebuilder:printcolumn:name="Distro",type=string,JSONPath=`.spec.metadata.distro`,priority=0
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`,priority=0
