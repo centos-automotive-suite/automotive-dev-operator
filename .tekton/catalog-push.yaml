@@ -521,6 +521,13 @@ spec:
         - name: kind
           value: task
         resolver: bundles
+      # latest tracks main, so release-branch builds keep only their
+      # revision tag.
+      when:
+      - input: '{{target_branch}}'
+        operator: in
+        values:
+        - main
     - name: push-dockerfile
       params:
       - name: IMAGE
