@@ -362,9 +362,10 @@ func (a *APIServer) refreshAuthConfig(k8sClient client.Client, namespace string)
 	// Config changed - build authenticator outside lock to avoid blocking
 	// concurrent requests on slow network or crypto operations.
 	var authn authenticator.Token
+	var stop func()
 	if newConfig != nil {
 		var err error
-		authn, err = newJWTAuthenticator(context.Background(), *newConfig)
+		authn, stop, err = newJWTAuthenticator(context.Background(), *newConfig)
 		if err != nil {
 			a.log.Error(err, "failed to create JWT authenticator during refresh, keeping existing config")
 			return unapplied(refs), nil
@@ -375,13 +376,39 @@ func (a *APIServer) refreshAuthConfig(k8sClient client.Client, namespace string)
 	defer a.authConfigMu.Unlock()
 
 	// Re-check under lock in case another refresh already applied the same config
-	// while authenticator construction was in flight.
+	// while authenticator construction was in flight. Discard the authenticator
+	// just built so its issuers do not keep discovering in the background.
 	if authConfigsEqual(a.authConfig, newConfig) {
+		if stop != nil {
+			stop()
+		}
+		return refs, nil
+	}
+
+	// Shutdown may have taken the active authenticator while this refresh was
+	// building a new one. Installing it would leave its issuer discovery
+	// running after Start returns, because Start does not wait for the watcher.
+	if a.shuttingDown {
+		a.log.Info("auth config changed during shutdown, discarding new OIDC authenticator")
+		if stop != nil {
+			stop()
+		}
 		return refs, nil
 	}
 
 	// Config changed - need to recreate authenticator
 	a.log.Info("auth config changed, recreating OIDC authenticator")
+
+	// Stop the superseded authenticator's issuer discovery. Without this, an
+	// issuer whose discovery fails would keep retrying and logging errors for a
+	// config that is no longer active.
+	oldStop := a.externalJWTCancel
+	a.externalJWTCancel = nil
+	defer func() {
+		if oldStop != nil {
+			oldStop()
+		}
+	}()
 
 	if newConfig == nil {
 		a.authConfig = nil
@@ -398,6 +425,7 @@ func (a *APIServer) refreshAuthConfig(k8sClient client.Client, namespace string)
 	}
 
 	a.externalJWT = authn
+	a.externalJWTCancel = stop
 	return refs, nil
 }
 
