@@ -525,6 +525,8 @@ func TestDisplayBuildResultsTextInternalRegistryKeepsExternalURL(t *testing.T) {
 		DiskImage:      "default-route.apps.example.com/ns/disk:tag",
 		Artifacts: []buildcontract.ArtifactStatus{
 			{Kind: "container", URL: "image-registry.openshift-image-registry.svc:5000/ns/img:tag"},
+			{Kind: "disk", URL: "image-registry.openshift-image-registry.svc:5000/ns/disk:tag"},
+			{Kind: "s3", URL: "s3://bucket/disk.raw.xz"},
 		},
 	}
 
@@ -533,13 +535,17 @@ func TestDisplayBuildResultsTextInternalRegistryKeepsExternalURL(t *testing.T) {
 	})
 
 	for _, want := range []string{
-		"image-registry.openshift-image-registry.svc:5000/ns/img:tag",
 		"Container image: default-route.apps.example.com/ns/img:tag",
 		"Disk image: default-route.apps.example.com/ns/disk:tag",
+		"Artifact (s3): s3://bucket/disk.raw.xz",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q, got:\n%s", want, out)
 		}
+	}
+	// In-cluster registry URLs cannot be pulled from outside the cluster.
+	if strings.Contains(out, "image-registry.openshift-image-registry.svc") {
+		t.Errorf("output should not print in-cluster URLs, got:\n%s", out)
 	}
 }
 

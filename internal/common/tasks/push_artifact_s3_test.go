@@ -249,6 +249,33 @@ func TestPushArtifactS3ObjectListing(t *testing.T) {
 		}
 	})
 
+	// The budget is in bytes: these names fit by character count but not by
+	// their UTF-8 size, and quotes double when JSON-escaped.
+	t.Run("multi-byte and quoted names over the byte limit", func(t *testing.T) {
+		parts := "img.simg.tar.xz-parts/"
+		files := map[string]string{}
+		for i := range 25 {
+			files[parts+strings.Repeat("€", 26)+fmt.Sprintf(`"%02d"`, i)] = "x"
+		}
+		res := runPushArtifactS3(t, "p", "img.simg.tar.xz", files)
+		if len(res.objects) != 50 {
+			t.Errorf("uploaded %d objects, want 50", len(res.objects))
+		}
+		if res.listing != "" {
+			t.Errorf("S3_OBJECTS should be empty past the size budget, got %d bytes", len(res.listing))
+		}
+	})
+
+	t.Run("control character in file name", func(t *testing.T) {
+		parts := "img.simg.tar.xz-parts/"
+		res := runPushArtifactS3(t, "p", "img.simg.tar.xz", map[string]string{
+			parts + "a\x01b.img": "part",
+		})
+		if res.listing != "" {
+			t.Errorf("S3_OBJECTS = %q, want empty", res.listing)
+		}
+	})
+
 	t.Run("listing under the budget", func(t *testing.T) {
 		parts := "img.simg.tar.xz-parts/"
 		files := map[string]string{}

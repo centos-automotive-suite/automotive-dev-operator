@@ -494,10 +494,14 @@ func (h *Handler) displayBuildResultsText(st *buildcontract.BuildResponse, creds
 
 	// Server-reported artifacts are authoritative. For external registries a
 	// push-destination line below prints only when no artifact of its kind was
-	// reported; internal-registry image lines always print.
+	// reported. With the internal registry, container and disk artifacts hold
+	// in-cluster URLs, so the image lines below (external route) replace them.
 	reported := map[string]bool{}
 	for _, a := range st.Artifacts {
 		reported[a.Kind] = true
+		if h.opts.Registry.UseInternalRegistry && (a.Kind == "container" || a.Kind == "disk") {
+			continue
+		}
 		clilog.Infof("%s %s\n", labelColor(fmt.Sprintf("Artifact (%s):", a.Kind)), valueColor(a.URL))
 		if a.Endpoint != "" {
 			clilog.Infof("  %s %s\n", labelColor("Endpoint:"), valueColor(a.Endpoint))

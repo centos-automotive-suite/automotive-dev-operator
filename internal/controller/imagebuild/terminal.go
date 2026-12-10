@@ -80,17 +80,6 @@ func addS3Artifacts(status *api.ImageBuildStatus, tr *tekton.TaskRun, endpoint s
 	}
 }
 
-// taskParam returns the value a TaskRun was started with, so status reports
-// what the task used even if the ImageBuild spec changed afterwards.
-func taskParam(tr *tekton.TaskRun, name string) (string, bool) {
-	for _, param := range tr.Spec.Params {
-		if param.Name == name {
-			return param.Value.StringVal, true
-		}
-	}
-	return "", false
-}
-
 func observeTask(status *api.ImageBuildStatus, tr *tekton.TaskRun, stage, s3Endpoint string) {
 	switch stage {
 	case tasks.PipelineTaskBuildImage:
@@ -107,7 +96,8 @@ func observeTask(status *api.ImageBuildStatus, tr *tekton.TaskRun, stage, s3Endp
 	case pipelineTaskPushDisk:
 		addArtifact(status, "disk", terminal.TaskResult(tr, "IMAGE_URL"), terminal.TaskResult(tr, "IMAGE_DIGEST"))
 	case "push-disk-artifact-s3":
-		if endpoint, ok := taskParam(tr, "s3-endpoint"); ok {
+		// Prefer the endpoint the TaskRun was started with over the current spec.
+		if endpoint := taskParam(tr, "s3-endpoint"); endpoint != "" {
 			s3Endpoint = endpoint
 		}
 		addS3Artifacts(status, tr, s3Endpoint)

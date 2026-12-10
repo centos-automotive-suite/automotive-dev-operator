@@ -170,24 +170,28 @@ S3_BASE="${S3_URL%/*}/"
 # fall back to S3_URL.
 OBJECTS_FILE="${CHECKSUM_DIR}/objects"
 : > "$OBJECTS_FILE"
-OBJECTS_BUDGET=$((3072 - ${#S3_URL}))
+OBJECTS_BUDGET=$((3072 - $(printf %s "$S3_URL" | wc -c)))
 OBJECTS_BYTES=0
 OBJECTS_OK=true
 
 record_object() {
-  local url="s3://${S3_BUCKET}/$1" hash="$2" rel line
+  local url="s3://${S3_BUCKET}/$1" hash="$2" rel line escaped
+  # Count bytes, not characters, against the byte-sized Tekton result limit.
+  local LC_ALL=C
   [ "$OBJECTS_OK" = true ] || return 0
   rel="${url#"$S3_BASE"}"
   case "$rel" in
-    *$'\t'*|*$'\n'*)
+    *[[:cntrl:]]*)
       echo "WARNING: ${rel} cannot be listed in S3_OBJECTS; reporting S3_URL only"
       OBJECTS_OK=false
       return 0
       ;;
   esac
   line="${rel}"$'\t'"${hash}"
-  # +3: the newline, plus JSON escaping the tab and newline in the termination message.
-  OBJECTS_BYTES=$((OBJECTS_BYTES + ${#line} + 3))
+  # JSON escaping in the termination message doubles each backslash and quote.
+  escaped="${line//[\\\"]/xx}"
+  # +3: the newline, plus JSON escaping the tab and newline.
+  OBJECTS_BYTES=$((OBJECTS_BYTES + ${#escaped} + 3))
   if [ "$OBJECTS_BYTES" -gt "$OBJECTS_BUDGET" ]; then
     echo "WARNING: S3_OBJECTS would exceed the Tekton result size; reporting S3_URL only"
     OBJECTS_OK=false
@@ -204,8 +208,9 @@ upload_with_checksum() {
   name=$(basename "$file")
   sidecar="${CHECKSUM_DIR}/${name}.sha256"
   (cd "$(dirname "$file")" && sha256sum "$name") > "$sidecar"
-  # Hash from stdin: sha256sum prefixes "\" to its output for unusual file names.
-  hash=$(sha256sum < "$file" | cut -d' ' -f1)
+  # Reuse the sidecar's hash; sha256sum prefixes "\" to it for unusual file names.
+  hash=$(cut -d' ' -f1 "$sidecar")
+  hash="${hash#\\}"
 
   echo "Uploading ${name} ($(stat -c %s "$file") bytes) to s3://${S3_BUCKET}/${key}"
   if ! s3_put "$file" "$key" || ! s3_put "$sidecar" "${key}.sha256"; then
