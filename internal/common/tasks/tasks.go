@@ -622,6 +622,10 @@ func GeneratePushArtifactS3Task(namespace string, buildConfig *BuildConfig) *tek
 					Name:        "S3_URL",
 					Description: "S3 URL where artifact was uploaded",
 				},
+				{
+					Name:        "S3_OBJECTS",
+					Description: "One \"<name>\\t<sha256 hex>\" line per uploaded object, name relative to S3_URL up to its last slash; empty when the listing would not fit",
+				},
 			},
 			Workspaces: []tektonv1.WorkspaceDeclaration{
 				{

@@ -150,14 +150,67 @@ s3_put() {
 # Sidecars live outside the shared workspace, whose files are served as build artifacts.
 CHECKSUM_DIR=$(mktemp -d)
 
+# Decide once: the multi-part branch changes into PARTS_DIR, a relative path.
+MULTI_PART=false
+if [ -d "$PARTS_DIR" ] && [ -n "$(ls -A "$PARTS_DIR" 2>/dev/null)" ]; then
+  MULTI_PART=true
+fi
+
+if [ "$MULTI_PART" = true ]; then
+  S3_URL="s3://${S3_BUCKET}/$(s3_key "")"
+else
+  S3_URL="s3://${S3_BUCKET}/$(s3_key "$ARTIFACT_FILE")"
+fi
+# Object URLs in S3_OBJECTS are relative to S3_URL up to its last "/".
+S3_BASE="${S3_URL%/*}/"
+
+# One "<name relative to S3_BASE><TAB><sha256 hex>" line per uploaded object,
+# for the S3_OBJECTS result. Tekton caps a step's results at 4096 bytes in all,
+# shared with S3_URL; past OBJECTS_BUDGET the listing is dropped and consumers
+# fall back to S3_URL.
+OBJECTS_FILE="${CHECKSUM_DIR}/objects"
+: > "$OBJECTS_FILE"
+OBJECTS_BUDGET=$((3072 - $(printf %s "$S3_URL" | wc -c)))
+OBJECTS_BYTES=0
+OBJECTS_OK=true
+
+record_object() {
+  local url="s3://${S3_BUCKET}/$1" hash="$2" rel line escaped
+  # Count bytes, not characters, against the byte-sized Tekton result limit.
+  local LC_ALL=C
+  [ "$OBJECTS_OK" = true ] || return 0
+  rel="${url#"$S3_BASE"}"
+  case "$rel" in
+    *[[:cntrl:]]*)
+      echo "WARNING: ${rel} cannot be listed in S3_OBJECTS; reporting S3_URL only"
+      OBJECTS_OK=false
+      return 0
+      ;;
+  esac
+  line="${rel}"$'\t'"${hash}"
+  # JSON escaping in the termination message doubles each backslash and quote.
+  escaped="${line//[\\\"]/xx}"
+  # +3: the newline, plus JSON escaping the tab and newline.
+  OBJECTS_BYTES=$((OBJECTS_BYTES + ${#escaped} + 3))
+  if [ "$OBJECTS_BYTES" -gt "$OBJECTS_BUDGET" ]; then
+    echo "WARNING: S3_OBJECTS would exceed the Tekton result size; reporting S3_URL only"
+    OBJECTS_OK=false
+    return 0
+  fi
+  printf '%s\n' "$line" >> "$OBJECTS_FILE"
+}
+
 # upload_with_checksum uploads a file and a sha256sum-format sidecar named
 # <key>.sha256, so consumers can verify a download with "sha256sum -c".
 upload_with_checksum() {
   local file="$1" key="$2"
-  local name sidecar
+  local name sidecar hash
   name=$(basename "$file")
   sidecar="${CHECKSUM_DIR}/${name}.sha256"
   (cd "$(dirname "$file")" && sha256sum "$name") > "$sidecar"
+  # Reuse the sidecar's hash; sha256sum prefixes "\" to it for unusual file names.
+  hash=$(cut -d' ' -f1 "$sidecar")
+  hash="${hash#\\}"
 
   echo "Uploading ${name} ($(stat -c %s "$file") bytes) to s3://${S3_BUCKET}/${key}"
   if ! s3_put "$file" "$key" || ! s3_put "$sidecar" "${key}.sha256"; then
@@ -165,13 +218,8 @@ upload_with_checksum() {
     exit 1
   fi
   echo "  ✓ Uploaded ${name} and its checksum"
+  record_object "$key" "$hash"
 }
-
-# Decide once: the multi-part branch changes into PARTS_DIR, a relative path.
-MULTI_PART=false
-if [ -d "$PARTS_DIR" ] && [ -n "$(ls -A "$PARTS_DIR" 2>/dev/null)" ]; then
-  MULTI_PART=true
-fi
 
 emit_progress "Pushing to S3" 0 1
 
@@ -213,12 +261,12 @@ fi
 emit_progress "Pushing to S3" 1 1
 
 # Write Tekton results
-if [ "$MULTI_PART" = true ]; then
-  S3_URL="s3://${S3_BUCKET}/$(s3_key "")"
-else
-  S3_URL="s3://${S3_BUCKET}/$(s3_key "$ARTIFACT_FILE")"
-fi
 echo -n "$S3_URL" > /tekton/results/S3_URL
+if [ "$OBJECTS_OK" = true ]; then
+  cp "$OBJECTS_FILE" /tekton/results/S3_OBJECTS
+else
+  : > /tekton/results/S3_OBJECTS
+fi
 
 echo ""
 echo "=== S3 Push Complete ==="

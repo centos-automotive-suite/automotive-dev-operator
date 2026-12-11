@@ -435,3 +435,165 @@ func TestBuildResultRenderFormatted(t *testing.T) {
 		t.Fatalf("RenderFormatted(yaml) error: %v", gotErr)
 	}
 }
+
+var testArtifacts = []buildcontract.ArtifactStatus{
+	{Kind: "container", URL: "quay.io/org/img:tag", Digest: "sha256:" + strings.Repeat("a", 64)},
+	{Kind: "s3", URL: "s3://bucket/disk.raw.xz"},
+}
+
+func TestBuildResultArtifactsStructured(t *testing.T) {
+	result := BuildResult{Name: "b", Phase: "Completed", Artifacts: testArtifacts}
+
+	jsonOut, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yamlOut, err := yaml.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, unmarshal := range map[string]func() (map[string]any, error){
+		"json": func() (map[string]any, error) { var m map[string]any; return m, json.Unmarshal(jsonOut, &m) },
+		"yaml": func() (map[string]any, error) { var m map[string]any; return m, yaml.Unmarshal(yamlOut, &m) },
+	} {
+		m, err := unmarshal()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		arts, ok := m["artifacts"].([]any)
+		if !ok || len(arts) != 2 {
+			t.Fatalf("%s: artifacts = %v, want 2 entries", name, m["artifacts"])
+		}
+		first, _ := arts[0].(map[string]any)
+		if first["kind"] != "container" || first["url"] != "quay.io/org/img:tag" || first["digest"] != testArtifacts[0].Digest {
+			t.Errorf("%s: first artifact = %v", name, first)
+		}
+		second, _ := arts[1].(map[string]any)
+		if _, ok := second["digest"]; ok {
+			t.Errorf("%s: empty digest should be omitted, got %v", name, second)
+		}
+	}
+
+	empty, err := json.Marshal(BuildResult{Name: "b", Phase: "Completed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(empty), "artifacts") {
+		t.Errorf("artifacts should be omitted when empty, got %s", empty)
+	}
+}
+
+func TestDisplayBuildResultsTextPrintsArtifacts(t *testing.T) {
+	h := &Handler{opts: Options{Output: &commandopts.Output{}, Registry: &commandopts.Registry{
+		ContainerPush: "flag-value-should-not-print",
+	}}}
+	st := &buildcontract.BuildResponse{
+		Name:           "test-build",
+		Phase:          "Completed",
+		ContainerImage: "quay.io/org/img:tag",
+		Artifacts:      testArtifacts,
+	}
+
+	out := captureStdout(t, func() {
+		h.displayBuildResultsText(st, "")
+	})
+
+	for _, want := range []string{"quay.io/org/img:tag", testArtifacts[0].Digest, "s3://bucket/disk.raw.xz", "container", "s3"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q, got:\n%s", want, out)
+		}
+	}
+	if strings.Count(out, "quay.io/org/img:tag") != 1 {
+		t.Errorf("container URL should print once, got:\n%s", out)
+	}
+	if strings.Contains(out, "flag-value-should-not-print") {
+		t.Errorf("should print server artifacts, not flag value, got:\n%s", out)
+	}
+}
+
+// Internal-registry artifacts carry cluster-local URLs, so the externally
+// translated image lines must still print alongside them.
+func TestDisplayBuildResultsTextInternalRegistryKeepsExternalURL(t *testing.T) {
+	h := &Handler{opts: Options{Output: &commandopts.Output{}, Registry: &commandopts.Registry{
+		UseInternalRegistry: true,
+	}}}
+	st := &buildcontract.BuildResponse{
+		Name:           "test-build",
+		Phase:          "Completed",
+		ContainerImage: "default-route.apps.example.com/ns/img:tag",
+		DiskImage:      "default-route.apps.example.com/ns/disk:tag",
+		Artifacts: []buildcontract.ArtifactStatus{
+			{Kind: "container", URL: "image-registry.openshift-image-registry.svc:5000/ns/img:tag"},
+			{Kind: "disk", URL: "image-registry.openshift-image-registry.svc:5000/ns/disk:tag"},
+			{Kind: "s3", URL: "s3://bucket/disk.raw.xz"},
+		},
+	}
+
+	out := captureStdout(t, func() {
+		h.displayBuildResultsText(st, "")
+	})
+
+	for _, want := range []string{
+		"Container image: default-route.apps.example.com/ns/img:tag",
+		"Disk image: default-route.apps.example.com/ns/disk:tag",
+		"Artifact (s3): s3://bucket/disk.raw.xz",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q, got:\n%s", want, out)
+		}
+	}
+	// In-cluster registry URLs cannot be pulled from outside the cluster.
+	if strings.Contains(out, "image-registry.openshift-image-registry.svc") {
+		t.Errorf("output should not print in-cluster URLs, got:\n%s", out)
+	}
+}
+
+// A custom endpoint is needed to fetch an s3 URL, so it prints with the artifact.
+func TestDisplayBuildResultsTextPrintsS3Endpoint(t *testing.T) {
+	h := &Handler{opts: Options{Output: &commandopts.Output{}, Registry: &commandopts.Registry{}}}
+	st := &buildcontract.BuildResponse{
+		Name:  "test-build",
+		Phase: "Completed",
+		Artifacts: []buildcontract.ArtifactStatus{
+			{Kind: "s3", URL: "s3://bucket/disk.raw.xz", Endpoint: "https://rustfs.example.com"},
+		},
+	}
+
+	out := captureStdout(t, func() {
+		h.displayBuildResultsText(st, "")
+	})
+
+	if !strings.Contains(out, "Endpoint: https://rustfs.example.com") {
+		t.Errorf("output missing endpoint, got:\n%s", out)
+	}
+}
+
+// An s3 artifact alone must not hide where the container and disk were pushed.
+func TestDisplayBuildResultsTextKeepsPushLinesForUnreportedKinds(t *testing.T) {
+	h := &Handler{opts: Options{Output: &commandopts.Output{}, Registry: &commandopts.Registry{
+		ContainerPush: "quay.io/org/container:tag",
+		ExportOCI:     "quay.io/org/disk:tag",
+	}}}
+	st := &buildcontract.BuildResponse{
+		Name:           "test-build",
+		Phase:          "Completed",
+		ContainerImage: "quay.io/org/container:tag",
+		DiskImage:      "quay.io/org/disk:tag",
+		Artifacts: []buildcontract.ArtifactStatus{
+			{Kind: "s3", URL: "s3://bucket/disk.raw.xz"},
+			{Kind: "disk", URL: "quay.io/org/disk:tag"},
+		},
+	}
+
+	out := captureStdout(t, func() {
+		h.displayBuildResultsText(st, "")
+	})
+
+	if !strings.Contains(out, "Container image pushed to: quay.io/org/container:tag") {
+		t.Errorf("output missing container push line, got:\n%s", out)
+	}
+	if strings.Contains(out, "Disk image pushed to:") {
+		t.Errorf("disk push line should be replaced by the disk artifact, got:\n%s", out)
+	}
+}
