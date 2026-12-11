@@ -7,8 +7,8 @@ metadata:
     build.appstudio.redhat.com/target_branch: '{{target_branch}}'
     pipelinesascode.tekton.dev/cancel-in-progress: "false"
     pipelinesascode.tekton.dev/max-keep-runs: "3"
-    pipelinesascode.tekton.dev/on-cel-expression: event == "push" && target_branch
-      == "main"
+    pipelinesascode.tekton.dev/on-cel-expression: event == "push" && (target_branch
+      == "main" || target_branch.startsWith("release-"))
   labels:
     appstudio.openshift.io/application: automotive-dev-operator
     appstudio.openshift.io/component: catalog
@@ -521,6 +521,13 @@ spec:
         - name: kind
           value: task
         resolver: bundles
+      # latest tracks main, so release-branch builds keep only their
+      # revision tag.
+      when:
+      - input: '{{target_branch}}'
+        operator: in
+        values:
+        - main
     - name: push-dockerfile
       params:
       - name: IMAGE
