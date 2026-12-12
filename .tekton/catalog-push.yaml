@@ -7,8 +7,7 @@ metadata:
     build.appstudio.redhat.com/target_branch: '{{target_branch}}'
     pipelinesascode.tekton.dev/cancel-in-progress: "false"
     pipelinesascode.tekton.dev/max-keep-runs: "3"
-    pipelinesascode.tekton.dev/on-cel-expression: event == "push" && (target_branch
-      == "main" || target_branch.startsWith("release-"))
+    pipelinesascode.tekton.dev/on-cel-expression: event == "push" && (target_branch == "main" || target_branch.startsWith("release-"))
   labels:
     appstudio.openshift.io/application: automotive-dev-operator
     appstudio.openshift.io/component: catalog
@@ -51,13 +50,11 @@ spec:
       name: output-image
       type: string
     - default: .
-      description: Path to the source code of an application's component from where
-        to build image.
+      description: Path to the source code of an application's component from where to build image.
       name: path-context
       type: string
     - default: Dockerfile
-      description: Path to the Dockerfile inside the context specified by parameter
-        path-context
+      description: Path to the Dockerfile inside the context specified by parameter path-context
       name: dockerfile
       type: string
     - description: Bundle image the catalog is generated from
@@ -153,7 +150,7 @@ spec:
         - name: name
           value: init
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-init:0.4.3@sha256:c6c414a3b5dcd827720f3443a128a02d27a0a5071ea3e4dc0063d578f1f73a74
+          value: quay.io/konflux-ci/tekton-catalog/task-init:0.4.4@sha256:9abd14a09b1dc5e08a7e7377837b34d8b7562a8ce11900bdd057ab052f0f0707
         - name: kind
           value: task
         resolver: bundles
@@ -174,7 +171,7 @@ spec:
         - name: name
           value: git-clone-oci-ta-min
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-git-clone-oci-ta-min:0.2.6@sha256:94655465e278077b89d8a1e3f6255166f5c8c0c2acb5622c7f6f60a000e579e0
+          value: quay.io/konflux-ci/tekton-catalog/task-git-clone-oci-ta-min:0.2.7@sha256:eccf5752d0b53e03ad6d50e72ff8496dca173b499aa5c066d3cd362a9e7ec66e
         - name: kind
           value: task
         resolver: bundles
@@ -200,7 +197,7 @@ spec:
         - name: name
           value: prefetch-dependencies-oci-ta-min
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-prefetch-dependencies-oci-ta-min:0.10.3@sha256:4e47f8cfd1bc369b911d24bbe9cf4c14726cbcc8cd038ef2e5a29d2a3e5f0bf7
+          value: quay.io/konflux-ci/tekton-catalog/task-prefetch-dependencies-oci-ta-min:0.12.2@sha256:1093011ba63a65b4c6beed2d34782f98e6571749e89ef95015942d5a5e37e9a0
         - name: kind
           value: task
         resolver: bundles
@@ -322,8 +319,6 @@ spec:
       - name: BUILD_ARGS
         value:
         - $(params.build-args[*])
-      - name: BUILD_ARGS_FILE
-        value: $(params.build-args-file)
       - name: PRIVILEGED_NESTED
         value: $(params.privileged-nested)
       - name: SOURCE_URL
@@ -336,8 +331,6 @@ spec:
         value: $(tasks.init.results.no-proxy)
       - name: SOURCE_ARTIFACT
         value: $(tasks.prepare-catalog.results.SOURCE_ARTIFACT)
-      - name: CACHI2_ARTIFACT
-        value: $(tasks.prefetch-dependencies.results.CACHI2_ARTIFACT)
       - name: IMAGE_APPEND_PLATFORM
         value: "true"
       - name: SOURCE_DATE_EPOCH
@@ -346,6 +339,11 @@ spec:
         value: $(params.rewrite-timestamp)
       - name: OMIT_HISTORY
         value: $(params.omit-history)
+      - name: BUILD_ARGS_FILES
+        value:
+        - $(params.build-args-file)
+      - name: PREFETCH_ARTIFACT
+        value: $(tasks.prefetch-dependencies.results.PREFETCH_ARTIFACT)
       runAfter:
       - prepare-catalog
       taskRef:
@@ -353,7 +351,7 @@ spec:
         - name: name
           value: buildah-remote-oci-ta
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-buildah-remote-oci-ta:0.12.1@sha256:f34d44fd81608a76644b3af2784ee9d3ffb7eae57e33242b0b1ef1aeca57c9ac
+          value: quay.io/konflux-ci/tekton-catalog/task-buildah-remote-oci-ta:0.16.3@sha256:d761c904e66bf834be3bd4ec7c4b3aa3ac56d321b63cab79bc2b9b1cc57d6ddd
         - name: kind
           value: task
         resolver: bundles
@@ -375,7 +373,7 @@ spec:
         - name: name
           value: build-image-index
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-build-image-index:0.3.1@sha256:1e2e00be81beae3645588957a8c29645660d2614db1063cfded85509bf9124fb
+          value: quay.io/konflux-ci/tekton-catalog/task-build-image-index:0.4.1@sha256:467656288ee333fe7ebbcc89bc533c93efaa335cb0d3d400f47cb2423cbfdfa8
         - name: kind
           value: task
         resolver: bundles
@@ -392,7 +390,7 @@ spec:
         - name: name
           value: deprecated-image-check
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-deprecated-image-check:0.5@sha256:0ccc688a77e9b7b0b8973c132a1e840844137e77f887be4a0bec8893b0776872
+          value: quay.io/konflux-ci/tekton-catalog/task-deprecated-image-check:0.5.1@sha256:46742abe6011c2ad3e8a77d1282cd7f9423f978a2b474c0af1d27017303d43cb
         - name: kind
           value: task
         resolver: bundles
@@ -414,7 +412,7 @@ spec:
         - name: name
           value: roxctl-scan
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-roxctl-scan:0.1@sha256:97e2b2cdca9110fdc8a93ba585a1a1a743f989f2fd85f4073f6e5ea9ad2ce828
+          value: quay.io/konflux-ci/tekton-catalog/task-roxctl-scan:0.2.1@sha256:6b900b7e61ee6b0ec95a172a839ec43c4937c00d02dc3e7799257ede7808df4b
         - name: kind
           value: task
         resolver: bundles
@@ -436,7 +434,7 @@ spec:
         - name: name
           value: clamav-scan-min
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-clamav-scan-min:0.3.3@sha256:622969ce15bd536b4605b98900e4b5378dfde0df536414a40e76df1df75c8635
+          value: quay.io/konflux-ci/tekton-catalog/task-clamav-scan-min:0.3.7@sha256:4b3b7e84ef63cd105316a0c3789be4ac6b7f6ebff8447df17190c53cdb3a0a34
         - name: kind
           value: task
         resolver: bundles
@@ -455,8 +453,6 @@ spec:
         value: $(params.sast-target-dirs)
       - name: SOURCE_ARTIFACT
         value: $(tasks.prepare-catalog.results.SOURCE_ARTIFACT)
-      - name: CACHI2_ARTIFACT
-        value: $(tasks.prefetch-dependencies.results.CACHI2_ARTIFACT)
       runAfter:
       - build-image-index
       taskRef:
@@ -464,7 +460,7 @@ spec:
         - name: name
           value: sast-shell-check-oci-ta-min
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-sast-shell-check-oci-ta-min:0.1@sha256:25716c9e82387c5606f3979dbea501a4fed033c435e4bd81ecbd9116690da551
+          value: quay.io/konflux-ci/tekton-catalog/task-sast-shell-check-oci-ta-min:0.1.3@sha256:490e43af6f7f2c5ad438c796abf4b639482149f9d7d5e883b66c13ab8b830296
         - name: kind
           value: task
         resolver: bundles
@@ -483,8 +479,6 @@ spec:
         value: $(params.sast-target-dirs)
       - name: SOURCE_ARTIFACT
         value: $(tasks.prepare-catalog.results.SOURCE_ARTIFACT)
-      - name: CACHI2_ARTIFACT
-        value: $(tasks.prefetch-dependencies.results.CACHI2_ARTIFACT)
       runAfter:
       - build-image-index
       taskRef:
@@ -492,7 +486,7 @@ spec:
         - name: name
           value: sast-unicode-check-oci-ta-min
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-sast-unicode-check-oci-ta-min:0.4@sha256:f0bd053a37fecf56586b2426ec9d3bfc9ddaa8960c70c277ea897258ab4e7ce9
+          value: quay.io/konflux-ci/tekton-catalog/task-sast-unicode-check-oci-ta-min:0.4.4@sha256:46938c78e0ec3a4f0dcae4e68b0f6c2ef7baa2bbeb6c1324ab2258c9f6c94f3a
         - name: kind
           value: task
         resolver: bundles
@@ -517,7 +511,7 @@ spec:
         - name: name
           value: apply-tags
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-apply-tags:0.3.1@sha256:c177fc2b2482b1299e713c51bf258eba4972c016ef260d9f45335c2550dc7b2b
+          value: quay.io/konflux-ci/tekton-catalog/task-apply-tags:0.4.0@sha256:fa7efc0ef145ed572c0dc8e844d4ea8ff44ea0b368917abd9f712a525e5a0994
         - name: kind
           value: task
         resolver: bundles
@@ -547,7 +541,7 @@ spec:
         - name: name
           value: push-dockerfile-oci-ta
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-push-dockerfile-oci-ta:0.3.1@sha256:3e59d6303ca031c27fab079f7c743fbdecc53d007b8d86e32227de5164f06e31
+          value: quay.io/konflux-ci/tekton-catalog/task-push-dockerfile-oci-ta:0.3.2@sha256:0ea39e0a30c9599d8e59df26d4e5b857dd1c8a5e2d080094ba401c024c1285df
         - name: kind
           value: task
         resolver: bundles
@@ -569,7 +563,7 @@ spec:
         - name: name
           value: rpms-signature-scan
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-rpms-signature-scan:0.2.2@sha256:d9df5d325f81a9fa132cb597c465aa9210b9b0fa3716b85b32be98d92c9c881a
+          value: quay.io/konflux-ci/tekton-catalog/task-rpms-signature-scan:0.2.2@sha256:3979bf9b11b672a89b21b542ad50401596d36a544c466ca8fb261cc88b298cc7
         - name: kind
           value: task
         resolver: bundles
@@ -591,10 +585,34 @@ spec:
         - name: name
           value: tpa-scan
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-tpa-scan:0.1@sha256:3c69ebf5b740229f2cee531889ed885a96b83bc374c2eeaaea662cf4be0823c4
+          value: quay.io/konflux-ci/tekton-catalog/task-tpa-scan:0.1@sha256:df90e81ab801450ad25d0c3847918903cb5ecf2de3b21019e007d086e0dcb621
         - name: kind
           value: task
         resolver: bundles
+      when:
+      - input: $(params.skip-checks)
+        operator: in
+        values:
+        - "false"
+    - name: sast-crypto-scan
+      taskRef:
+        resolver: bundles
+        params:
+        - name: kind
+          value: task
+        - name: name
+          value: sast-crypto-scan-oci-ta
+        - name: bundle
+          value: quay.io/konflux-ci/tekton-catalog/task-sast-crypto-scan-oci-ta:0.4.0@sha256:bf2541b2abc708641f26f93ad07bcbd8020ccb4dbc53e3b11ac53f372e955a5b
+      params:
+      - name: image-digest
+        value: $(tasks.build-image-index.results.IMAGE_DIGEST)
+      - name: image-url
+        value: $(tasks.build-image-index.results.IMAGE_URL)
+      - name: SOURCE_ARTIFACT
+        value: $(tasks.prefetch-dependencies.results.SOURCE_ARTIFACT)
+      runAfter:
+      - build-image-index
       when:
       - input: $(params.skip-checks)
         operator: in
