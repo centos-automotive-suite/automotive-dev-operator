@@ -308,7 +308,10 @@ prepare_build_directory() {
   if [ "$USE_PERSISTENT_CACHE" = "true" ]; then
     # Only this pod mounts the workspace's cache volume, so no fsGroup rewrites
     # the group and modes of the trees osbuild keeps in it.
-    BUILD_DIR="$CACHE_PATH/build-cache"
+    BUILD_DIR="$CACHE_PATH/aib-build"
+    # The volume was once the build's shared workspace, and an fsGroup rewrote
+    # the trees in its build-cache/. Drop everything from that layout.
+    find "$CACHE_PATH" -mindepth 1 -maxdepth 1 ! -name aib-build ! -name lost+found -exec rm -rf -- {} +
     mkdir -p "$BUILD_DIR"
     echo "Using persistent build cache at $BUILD_DIR"
     find "$BUILD_DIR" -maxdepth 1 -name 'image_output--*' -exec rm -rf -- {} +

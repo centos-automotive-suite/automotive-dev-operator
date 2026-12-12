@@ -50,12 +50,17 @@ func TestBuildStepMountsTheCacheVolume(t *testing.T) {
 
 // osbuild's store lives on the cache volume, not the shared workspace, and the
 // build keeps the cached trees as osbuild wrote them: system directories such
-// as /var/log/journal are setgid in the images built from them.
+// as /var/log/journal are setgid in the images built from them. The volume was
+// once the shared workspace, whose build-cache/ an fsGroup rewrote, so the
+// build drops all it finds there but its own directory and the filesystem's.
 func TestPersistentCacheLivesOnTheCacheVolume(t *testing.T) {
 	cache, workspace := t.TempDir(), t.TempDir()
-	journal := filepath.Join(cache, "build-cache", "osbuild_store", "tree", "var", "log", "journal")
-	stale := filepath.Join(cache, "build-cache", "image_output--previous")
-	for _, dir := range []string{journal, stale} {
+	journal := filepath.Join(cache, "aib-build", "osbuild_store", "tree", "var", "log", "journal")
+	stale := filepath.Join(cache, "aib-build", "image_output--previous")
+	oldCache := filepath.Join(cache, "build-cache", "osbuild_store", "tree")
+	oldScratch := filepath.Join(cache, "scratch-build", "tmp")
+	lostFound := filepath.Join(cache, "lost+found")
+	for _, dir := range []string{journal, stale, oldCache, oldScratch, lostFound} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +85,7 @@ func TestPersistentCacheLivesOnTheCacheVolume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(cache, "build-cache"); string(buildDir) != want {
+	if want := filepath.Join(cache, "aib-build"); string(buildDir) != want {
 		t.Fatalf("BUILD_DIR = %q, want %q", buildDir, want)
 	}
 	info, err := os.Stat(journal)
@@ -92,6 +97,14 @@ func TestPersistentCacheLivesOnTheCacheVolume(t *testing.T) {
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Errorf("the previous build's output was kept: %v", err)
+	}
+	for _, old := range []string{filepath.Join(cache, "build-cache"), filepath.Join(cache, "scratch-build")} {
+		if _, err := os.Stat(old); !os.IsNotExist(err) {
+			t.Errorf("%s from the old layout was kept: %v", filepath.Base(old), err)
+		}
+	}
+	if _, err := os.Stat(lostFound); err != nil {
+		t.Errorf("the filesystem's lost+found was removed: %v", err)
 	}
 	if _, err := os.Stat(upload); err != nil {
 		t.Errorf("an uploaded file on the shared workspace was removed: %v", err)

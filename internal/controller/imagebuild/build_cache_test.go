@@ -13,7 +13,9 @@ import (
 	controllerutils "github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/controllerutils"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -126,6 +128,29 @@ func testClaim(namespace, name, volumeName string) *corev1.PersistentVolumeClaim
 	}
 }
 
+// unboundClaim is the workspace cache's PVC before it binds, asking for class,
+// or for none when class is "".
+func unboundClaim(class string) *corev1.PersistentVolumeClaim {
+	claim := testClaim("test-ns", "ws-cache", "")
+	if class != "" {
+		claim.Spec.StorageClassName = &class
+	}
+	return claim
+}
+
+func storageClass(name string, mode storagev1.VolumeBindingMode, topologies ...corev1.TopologySelectorTerm) *storagev1.StorageClass {
+	return &storagev1.StorageClass{
+		ObjectMeta:        metav1.ObjectMeta{Name: name},
+		Provisioner:       "disk.csi.example.com",
+		VolumeBindingMode: &mode,
+		AllowedTopologies: topologies,
+	}
+}
+
+func zones(values ...string) corev1.TopologySelectorTerm {
+	return corev1.TopologySelectorTerm{MatchLabelExpressions: []corev1.TopologySelectorLabelRequirement{{Key: zone, Values: values}}}
+}
+
 func nodeSelectorConfig(selector map[string]string) *automotivev1alpha1.OperatorConfig {
 	return &automotivev1alpha1.OperatorConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: controllerutils.OperatorNamespace()},
@@ -181,8 +206,10 @@ func TestAndNodeSelectors(t *testing.T) {
 
 // A build's pods follow the cache volume the API server reports: the build API
 // creates a workspace's cache PVC just before the build, so the manager's cache
-// may not hold it yet. A volume that is gone fails the build, since no retry
-// brings it back.
+// may not hold it yet. A cache that has not bound follows its class: one that
+// waits for the first consumer binds where the build runs, within the class's
+// topology, and any other binds on its own, so the build waits for it. A
+// volume or class that is gone fails the build, since no retry brings it back.
 func TestBuildCacheNodeAffinity(t *testing.T) {
 	withCache := uploadTestBuild()
 	withCache.Spec.BuildCachePVC = "ws-cache"
@@ -195,10 +222,19 @@ func TestBuildCacheNodeAffinity(t *testing.T) {
 		build   *automotivev1alpha1.ImageBuild
 		objects []client.Object
 		want    *corev1.NodeSelector
-		wantErr bool
+		wantErr error
 	}{
 		{name: "no cache", build: uploadTestBuild()},
-		{name: "unbound cache", objects: []client.Object{testClaim("test-ns", "ws-cache", "")}},
+		{name: "unbound cache, class binds where the build runs",
+			objects: []client.Object{unboundClaim("lazy"), storageClass("lazy", storagev1.VolumeBindingWaitForFirstConsumer)}},
+		{name: "unbound cache, class binds where the build runs within some zones",
+			objects: []client.Object{unboundClaim("lazy"), storageClass("lazy", storagev1.VolumeBindingWaitForFirstConsumer, zones("a", "b"), zones("c"))},
+			want:    selector(term(labelIn(zone, "a", "b")), term(labelIn(zone, "c")))},
+		{name: "unbound cache, class binds at once",
+			objects: []client.Object{unboundClaim("eager"), storageClass("eager", storagev1.VolumeBindingImmediate)},
+			wantErr: errBuildCacheUnbound},
+		{name: "unbound cache without a class", objects: []client.Object{unboundClaim("")}, wantErr: errBuildCacheUnbound},
+		{name: "unbound cache, class deleted", objects: []client.Object{unboundClaim("gone")}, wantErr: errTerminalConfig},
 		{name: "cache reachable from every node", objects: []client.Object{bound, boundVolume("pv-cache", nil)}},
 		{name: "cache in one zone", objects: []client.Object{bound, zonedVolume("pv-cache", "b")}, want: selector(term(labelIn(zone, "b")))},
 		{name: "regional cache", objects: []client.Object{bound, regionalVolume("pv-cache", "a", "b")},
@@ -206,9 +242,9 @@ func TestBuildCacheNodeAffinity(t *testing.T) {
 		{name: "other operators and node fields",
 			objects: []client.Object{bound, boundVolume("pv-cache", &corev1.VolumeNodeAffinity{Required: selector(awayFromA())})},
 			want:    selector(awayFromA())},
-		{name: "cache PVC deleted", wantErr: true},
-		{name: "cache PVC being deleted", objects: []client.Object{deleting}, wantErr: true},
-		{name: "cache volume deleted", objects: []client.Object{bound}, wantErr: true},
+		{name: "cache PVC deleted", wantErr: errTerminalConfig},
+		{name: "cache PVC being deleted", objects: []client.Object{deleting}, wantErr: errTerminalConfig},
+		{name: "cache volume deleted", objects: []client.Object{bound}, wantErr: errTerminalConfig},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			build := tc.build
@@ -219,11 +255,8 @@ func TestBuildCacheNodeAffinity(t *testing.T) {
 			r := newTestReconciler(build)
 			r.APIReader = fake.NewClientBuilder().WithScheme(r.Scheme).WithObjects(tc.objects...).Build()
 			got, err := r.buildCacheNodeAffinity(context.Background(), build)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("err = %v, want error %t", err, tc.wantErr)
-			}
-			if err != nil && !errors.Is(err, errTerminalConfig) {
-				t.Errorf("err = %v, want a terminal error", err)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("affinity = %+v, want %+v", got, tc.want)
@@ -400,74 +433,94 @@ func TestHandleInitialStateFailsWhenTheCacheIsGone(t *testing.T) {
 	}
 }
 
-// The Git checkout is the first pod to mount the build's PVC, which binds
-// where that pod runs, so it runs next to the cache.
-func TestGitSourceCheckoutRunsNextToTheCache(t *testing.T) {
-	gitBuild := func() *automotivev1alpha1.ImageBuild {
-		return &automotivev1alpha1.ImageBuild{
-			ObjectMeta: metav1.ObjectMeta{Name: "git-build", Namespace: "test-ns", UID: "build-uid"},
-			Spec: automotivev1alpha1.ImageBuildSpec{
-				BuildCachePVC: "ws-cache",
-				AIB: &automotivev1alpha1.AIBSpec{GitSource: &automotivev1alpha1.GitSource{
-					URL: "https://git.example.com/os.git", ManifestPath: "demo.aib.yml",
-				}},
-			},
-			Status: automotivev1alpha1.ImageBuildStatus{Phase: automotivev1alpha1.ImageBuildPhasePending},
-		}
+// A build whose cache has not bound, and binds wherever its provisioner puts
+// it, waits for it before placing anything, since its pods could otherwise run
+// where the cache can't be mounted. It neither fails nor creates anything.
+func TestBuildWaitsForACacheThatBindsOnItsOwn(t *testing.T) {
+	build := uploadTestBuild()
+	build.Spec.AIB = &automotivev1alpha1.AIBSpec{InputFilesServer: true}
+	build.Spec.BuildCachePVC = "ws-cache"
+	r := newTestReconciler(build, unboundClaim("eager"), storageClass("eager", storagev1.VolumeBindingImmediate))
+	result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(build)})
+	if err != nil || result.RequeueAfter == 0 {
+		t.Fatalf("result = %+v, err = %v; want a requeue", result, err)
 	}
-	for _, tc := range []struct {
-		name string
-		arch string
-		want *corev1.Affinity
-	}{
-		{name: "any architecture", want: requiredAffinity(term(labelIn(zone, "a")), term(labelIn(zone, "b")))},
-		{name: "one architecture", arch: "amd64", want: requiredAffinity(
-			term(labelIn(corev1.LabelArchStable, "amd64"), labelIn(zone, "a")),
-			term(labelIn(corev1.LabelArchStable, "amd64"), labelIn(zone, "b")),
-		)},
-	} {
-		t.Run("regional cache, "+tc.name, func(t *testing.T) {
-			build := gitBuild()
-			build.Spec.Architecture = tc.arch
-			builder := map[string]string{"node-role.kubernetes.io/builder": ""}
-			r := newExpiryReconciler(*build)
-			for _, obj := range []client.Object{nodeSelectorConfig(builder), testClaim("test-ns", "ws-cache", "pv-cache"), regionalVolume("pv-cache", "a", "b")} {
-				if err := r.Create(t.Context(), obj); err != nil {
+	stored := &automotivev1alpha1.ImageBuild{}
+	getObject(t, r, "b", stored)
+	if stored.Status.Phase == automotivev1alpha1.ImageBuildPhaseFailed {
+		t.Fatalf("the build failed: %s", stored.Status.Message)
+	}
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := r.List(context.Background(), claims); err != nil || len(claims.Items) != 1 {
+		t.Errorf("PVCs = %d, %v; want only the cache", len(claims.Items), err)
+	}
+	pods := &corev1.PodList{}
+	if err := r.List(context.Background(), pods); err != nil || len(pods.Items) > 0 {
+		t.Errorf("pods = %d, %v; want none", len(pods.Items), err)
+	}
+}
+
+// The PVC Tekton creates from the run's claim template carries the build's
+// name, as its uploads' PVC does, so the build can find both.
+func TestClaimTemplateCarriesTheBuildName(t *testing.T) {
+	build := planTestBuild()
+	config := &automotivev1alpha1.OperatorConfig{}
+	run, err := newPipelineRun(pipelineRunInputs{
+		build: build, operatorConfig: config, buildConfig: buildConfigFromOperatorConfig(config), exportFormat: "qcow2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, workspace := range run.Spec.Workspaces {
+		if workspace.Name != "shared-workspace" {
+			continue
+		}
+		if template := workspace.VolumeClaimTemplate; template == nil || template.Labels[automotivev1alpha1.LabelImageBuildName] != build.Name {
+			t.Fatalf("shared workspace = %+v, want a claim template labelled with the build's name", workspace)
+		}
+		return
+	}
+	t.Fatal("no shared workspace")
+}
+
+// Workspace builds never expire, so a finished one deletes the PVCs that held
+// its files, its uploads' and the one its PipelineRun claimed: nothing reads
+// them once the build is over. The workspace's cache stays, and other builds
+// keep theirs until they expire.
+func TestFinishedWorkspaceBuildDeletesItsPVCs(t *testing.T) {
+	buildClaim := func(name, build string) *corev1.PersistentVolumeClaim {
+		claim := testClaim("test-ns", name, "")
+		claim.Labels = map[string]string{automotivev1alpha1.LabelImageBuildName: build}
+		return claim
+	}
+	for _, phase := range []string{phaseCompleted, phaseFailed, phaseCancelled} {
+		for _, workspace := range []string{"", "ws"} {
+			t.Run(phase+" workspace="+workspace, func(t *testing.T) {
+				build := uploadTestBuild()
+				build.Spec.Workspace = workspace
+				build.Status.Phase = phase
+				want := []string{"other", "pvc-run", "uploads", "ws-cache"}
+				if workspace != "" {
+					build.Spec.BuildCachePVC = "ws-cache"
+					want = []string{"other", "ws-cache"}
+				}
+				r := newTestReconciler(build, testClaim("test-ns", "ws-cache", ""),
+					buildClaim("uploads", "b"), buildClaim("pvc-run", "b"), buildClaim("other", "other-build"))
+				if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(build)}); err != nil {
 					t.Fatal(err)
 				}
-			}
-			if _, err := r.startGitSource(t.Context(), build, "git-build-source", ""); err != nil {
-				t.Fatal(err)
-			}
-			tr := &tektonv1.TaskRun{}
-			if err := r.Get(t.Context(), client.ObjectKey{Namespace: "test-ns", Name: "git-build-source"}, tr); err != nil {
-				t.Fatal(err)
-			}
-			template := tr.Spec.PodTemplate
-			if template == nil || !reflect.DeepEqual(template.Affinity, tc.want) {
-				t.Fatalf("pod template = %+v, want affinity %+v", template, tc.want)
-			}
-			if !maps.Equal(template.NodeSelector, builder) {
-				t.Errorf("node selector = %v, want %v", template.NodeSelector, builder)
-			}
-		})
+				claims := &corev1.PersistentVolumeClaimList{}
+				if err := r.List(context.Background(), claims); err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, claim := range claims.Items {
+					got = append(got, claim.Name)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("PVCs = %v, want %v", got, want)
+				}
+			})
+		}
 	}
-	t.Run("cache PVC deleted", func(t *testing.T) {
-		build := gitBuild()
-		r := newExpiryReconciler(*build)
-		if _, err := r.startGitSource(t.Context(), build, "git-build-source", ""); err != nil {
-			t.Fatalf("a terminal config error was retried: %v", err)
-		}
-		stored := &automotivev1alpha1.ImageBuild{}
-		if err := r.Get(t.Context(), client.ObjectKeyFromObject(build), stored); err != nil {
-			t.Fatal(err)
-		}
-		if stored.Status.Phase != automotivev1alpha1.ImageBuildPhaseFailed {
-			t.Fatalf("phase = %q, want Failed", stored.Status.Phase)
-		}
-		claims := &corev1.PersistentVolumeClaimList{}
-		if err := r.List(t.Context(), claims); err != nil || len(claims.Items) > 0 {
-			t.Fatalf("PVCs = %d, %v; want none", len(claims.Items), err)
-		}
-	})
 }

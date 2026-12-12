@@ -2,6 +2,7 @@ package imagebuild
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -10,9 +11,15 @@ import (
 	pod "github.com/tektoncd/pipeline/pkg/apis/pipeline/pod"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 )
+
+// errBuildCacheUnbound reports a cache PVC that has not bound and binds on its
+// own, so where it can be mounted is unknown until it does.
+var errBuildCacheUnbound = errors.New("build cache PVC is not bound yet")
 
 // buildCacheTaskRunSpecs gives the cache volume to the build task alone: the
 // workspace's build-cache PVC, or an emptyDir when the build keeps no cache.
@@ -37,22 +44,24 @@ func buildCacheTaskRunSpecs(build *automotivev1alpha1.ImageBuild) []tektonv1.Pip
 }
 
 // buildCacheNodeAffinity returns the nodes that can mount the workspace's
-// build-cache volume, or nil when any can: the build keeps no cache, or its PVC
-// is unbound and binds where the build task first runs. The scheduler follows a
-// pod's own volumes, but only the build task mounts the cache, and its node is
-// chosen by pods that don't: the first to mount the per-build PVC, which binds
-// where that pod runs, and Tekton's affinity assistant, which every task pod
-// follows. Those carry this as node affinity. The assistant mounts the shared
-// workspace's PVC itself, so that volume needs none.
+// build-cache volume, or nil when any can. The scheduler follows a pod's own
+// volumes, but only the build task mounts the cache, and its node is chosen by
+// pods that don't: the upload pod, the first to mount the per-build PVC, which
+// binds where that pod runs, and Tekton's affinity assistant, which every task
+// pod follows. Those carry this as node affinity. The assistant mounts the
+// shared workspace's PVC itself, so that volume needs none.
 func (r *ImageBuildReconciler) buildCacheNodeAffinity(ctx context.Context, build *automotivev1alpha1.ImageBuild) (*corev1.NodeSelector, error) {
 	if build.Spec.BuildCachePVC == "" {
 		return nil, nil
 	}
-	volume, err := r.claimedVolume(ctx, build.Namespace, build.Spec.BuildCachePVC)
-	if err != nil || volume == nil || volume.Spec.NodeAffinity == nil {
+	claim, err := r.liveClaim(ctx, build.Namespace, build.Spec.BuildCachePVC)
+	if err != nil {
 		return nil, err
 	}
-	return volume.Spec.NodeAffinity.Required, nil
+	if claim.Spec.VolumeName == "" {
+		return r.unboundClaimNodes(ctx, claim)
+	}
+	return r.boundClaimNodes(ctx, claim)
 }
 
 // andNodeSelectors returns the selector of the nodes both a and b allow, where
@@ -77,12 +86,11 @@ func andNodeSelectors(a, b *corev1.NodeSelector) *corev1.NodeSelector {
 	return &corev1.NodeSelector{NodeSelectorTerms: terms}
 }
 
-// claimedVolume returns the volume a PVC is bound to, or nil while the PVC is
-// unbound and will bind where its first consumer runs. It reads the API server:
-// the build API creates a workspace's cache PVC just before the build, so the
-// manager's cache may not hold it yet, and the manager caches no volumes. A PVC
-// or volume that is gone fails the build, since no retry brings it back.
-func (r *ImageBuildReconciler) claimedVolume(ctx context.Context, namespace, name string) (*corev1.PersistentVolume, error) {
+// liveClaim reads a PVC from the API server: the build API creates a
+// workspace's cache PVC just before the build, so the manager's cache may not
+// hold it yet. The manager caches no volumes or storage classes either. A PVC,
+// volume or class that is gone fails the build, since no retry brings it back.
+func (r *ImageBuildReconciler) liveClaim(ctx context.Context, namespace, name string) (*corev1.PersistentVolumeClaim, error) {
 	claim := &corev1.PersistentVolumeClaim{}
 	if err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, claim); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -93,15 +101,63 @@ func (r *ImageBuildReconciler) claimedVolume(ctx context.Context, namespace, nam
 	if claim.DeletionTimestamp != nil {
 		return nil, fmt.Errorf("PVC %s is being deleted: %w", name, errTerminalConfig)
 	}
-	if claim.Spec.VolumeName == "" {
-		return nil, nil
-	}
+	return claim, nil
+}
+
+// boundClaimNodes returns the nodes that can mount a bound PVC's volume, or nil
+// when any can.
+func (r *ImageBuildReconciler) boundClaimNodes(ctx context.Context, claim *corev1.PersistentVolumeClaim) (*corev1.NodeSelector, error) {
 	volume := &corev1.PersistentVolume{}
 	if err := r.APIReader.Get(ctx, types.NamespacedName{Name: claim.Spec.VolumeName}, volume); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("PVC %s is bound to volume %s, which does not exist: %w", name, claim.Spec.VolumeName, errTerminalConfig)
+			return nil, fmt.Errorf("PVC %s is bound to volume %s, which does not exist: %w", claim.Name, claim.Spec.VolumeName, errTerminalConfig)
 		}
-		return nil, fmt.Errorf("reading volume %s of PVC %s: %w", claim.Spec.VolumeName, name, err)
+		return nil, fmt.Errorf("reading volume %s of PVC %s: %w", claim.Spec.VolumeName, claim.Name, err)
 	}
-	return volume, nil
+	if volume.Spec.NodeAffinity == nil {
+		return nil, nil
+	}
+	return volume.Spec.NodeAffinity.Required, nil
+}
+
+// unboundClaimNodes returns the nodes that will be able to mount an unbound
+// PVC, or nil when any will. If its class waits for the first consumer, the
+// PVC binds where the build task first runs, within the class's allowed
+// topologies. Any other PVC binds on its own, wherever its provisioner or a
+// matching volume puts it, so it fails with errBuildCacheUnbound until then.
+func (r *ImageBuildReconciler) unboundClaimNodes(ctx context.Context, claim *corev1.PersistentVolumeClaim) (*corev1.NodeSelector, error) {
+	unbound := fmt.Errorf("%w: %s", errBuildCacheUnbound, claim.Name)
+	className := ptr.Deref(claim.Spec.StorageClassName, "")
+	if className == "" {
+		return nil, unbound
+	}
+	class := &storagev1.StorageClass{}
+	if err := r.APIReader.Get(ctx, types.NamespacedName{Name: className}, class); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("PVC %s asks for storage class %s, which does not exist: %w", claim.Name, className, errTerminalConfig)
+		}
+		return nil, fmt.Errorf("reading storage class %s of PVC %s: %w", className, claim.Name, err)
+	}
+	if ptr.Deref(class.VolumeBindingMode, storagev1.VolumeBindingImmediate) != storagev1.VolumeBindingWaitForFirstConsumer {
+		return nil, unbound
+	}
+	return topologyNodes(class.AllowedTopologies), nil
+}
+
+// topologyNodes returns the nodes a storage class's allowed topologies admit,
+// or nil when the class allows every node. Each topology term becomes a node
+// selector term, so a node in any of them qualifies.
+func topologyNodes(topologies []corev1.TopologySelectorTerm) *corev1.NodeSelector {
+	if len(topologies) == 0 {
+		return nil
+	}
+	terms := make([]corev1.NodeSelectorTerm, 0, len(topologies))
+	for _, topology := range topologies {
+		requirements := make([]corev1.NodeSelectorRequirement, 0, len(topology.MatchLabelExpressions))
+		for _, label := range topology.MatchLabelExpressions {
+			requirements = append(requirements, corev1.NodeSelectorRequirement{Key: label.Key, Operator: corev1.NodeSelectorOpIn, Values: label.Values})
+		}
+		terms = append(terms, corev1.NodeSelectorTerm{MatchExpressions: requirements})
+	}
+	return &corev1.NodeSelector{NodeSelectorTerms: terms}
 }

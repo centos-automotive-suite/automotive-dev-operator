@@ -222,6 +222,7 @@ type hydrateJob struct {
 // +kubebuilder:rbac:groups="",namespace=system,resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",namespace=system,resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get
 // +kubebuilder:rbac:groups="",namespace=system,resources=secrets,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",namespace=system,resources=serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",namespace=system,resources=serviceaccounts/token,resourceNames=ado-registry-pull,verbs=create
@@ -305,6 +306,9 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		} else if cleanupErr := r.cleanupTransientSecrets(ctx, imageBuild, r.Log); cleanupErr != nil {
 			log.Error(cleanupErr, "Failed to cleanup transient secrets, will retry")
 			phaseResult = ctrl.Result{RequeueAfter: secretCleanupRequeue}
+		} else if pvcErr := r.deleteWorkspaceBuildPVCs(ctx, imageBuild); pvcErr != nil {
+			log.Error(pvcErr, "Failed to delete the workspace build's PVCs, will retry")
+			phaseResult = ctrl.Result{RequeueAfter: secretCleanupRequeue}
 		}
 	default:
 		log.Info("Unknown phase", "phase", imageBuild.Status.Phase)
@@ -315,6 +319,10 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	if phaseErr != nil {
 		if stderrors.Is(phaseErr, errTerminalResultsPending) {
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
+		if stderrors.Is(phaseErr, errBuildCacheUnbound) {
+			log.Info("Waiting for the build cache to bind before placing the build", "reason", phaseErr.Error())
 			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 		}
 		return phaseResult, phaseErr
@@ -877,8 +885,8 @@ func (r *ImageBuildReconciler) updateExpiresAt(
 	return r.Status().Update(ctx, fresh)
 }
 
-// secretCleanupRequeue is the interval for retrying transient secret deletion
-// in terminal state handlers.
+// secretCleanupRequeue is the interval for retrying transient secret and PVC
+// deletion in terminal state handlers.
 const secretCleanupRequeue = 30 * time.Second
 
 func (r *ImageBuildReconciler) handleCompletedState(
@@ -888,7 +896,33 @@ func (r *ImageBuildReconciler) handleCompletedState(
 	if err := r.cleanupTransientSecrets(ctx, imageBuild, r.Log); err != nil {
 		return ctrl.Result{RequeueAfter: secretCleanupRequeue}
 	}
+	if err := r.deleteWorkspaceBuildPVCs(ctx, imageBuild); err != nil {
+		r.buildLogger(imageBuild).Error(err, "Failed to delete the workspace build's PVCs, will retry")
+		return ctrl.Result{RequeueAfter: secretCleanupRequeue}
+	}
 	return ctrl.Result{}
+}
+
+// deleteWorkspaceBuildPVCs deletes the PVCs that held a finished workspace
+// build's files: its uploads' and the one its PipelineRun claimed, both
+// labelled with its name. Other builds keep theirs until they expire, but
+// workspace builds never do, and nothing reads these once the build is over.
+// The workspace's build-cache PVC carries no build's name, so it stays.
+func (r *ImageBuildReconciler) deleteWorkspaceBuildPVCs(ctx context.Context, imageBuild *automotivev1alpha1.ImageBuild) error {
+	if imageBuild.Spec.Workspace == "" {
+		return nil
+	}
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := r.List(ctx, claims, client.InNamespace(imageBuild.Namespace),
+		client.MatchingLabels{automotivev1alpha1.LabelImageBuildName: imageBuild.Name}); err != nil {
+		return fmt.Errorf("listing the build's PVCs: %w", err)
+	}
+	for i := range claims.Items {
+		if err := r.Delete(ctx, &claims.Items[i]); err != nil && !errors.IsNotFound(err) {
+			return fmt.Errorf("deleting PVC %s: %w", claims.Items[i].Name, err)
+		}
+	}
+	return nil
 }
 
 func (r *ImageBuildReconciler) handleExpiredState(

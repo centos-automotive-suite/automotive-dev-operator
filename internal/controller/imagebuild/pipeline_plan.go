@@ -241,6 +241,8 @@ func sharedWorkspace(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig *
 		sharedWorkspaceBinding = tektonv1.WorkspaceBinding{
 			Name: "shared-workspace",
 			VolumeClaimTemplate: &corev1.PersistentVolumeClaim{
+				// Tekton copies the labels to the PVC it creates, so the build can find it.
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{automotivev1alpha1.LabelImageBuildName: imageBuild.Name}},
 				Spec: corev1.PersistentVolumeClaimSpec{
 					AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 					StorageClassName: storageClassName,
