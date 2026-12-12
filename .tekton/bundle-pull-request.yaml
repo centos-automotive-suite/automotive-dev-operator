@@ -246,7 +246,7 @@ spec:
             mkdir -p /var/workdir/source/bin
             cp /usr/local/bin/operator-sdk /var/workdir/source/bin/operator-sdk
         - name: generate-bundle
-          image: registry.access.redhat.com/ubi10/go-toolset:1.27.4-1796214065
+          image: registry.access.redhat.com/ubi10/go-toolset:1.27.4-1796900342
           env:
           - name: HOME
             value: /tekton/home
