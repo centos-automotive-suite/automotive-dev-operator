@@ -645,8 +645,33 @@ var _ = Describe("APIServer", func() {
 			return fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithObjects(objs...).
-				WithStatusSubresource(&automotivev1alpha1.ImageBuild{}).
+				WithStatusSubresource(&automotivev1alpha1.ImageBuild{}, &tektonv1.PipelineRun{}).
 				Build()
+		}
+
+		// withTektonWriteDuringCancel returns a client on which write changes
+		// the PipelineRun's status right after the handler first reads it, as
+		// Tekton does to a running PipelineRun, so the resourceVersion the
+		// handler read is stale by the time it writes.
+		withTektonWriteDuringCancel := func(base ctrlclient.Client, write func(*tektonv1.PipelineRun)) (ctrlclient.Client, *bool) {
+			wrote := false
+			return interceptor.NewClient(base.(ctrlclient.WithWatch), interceptor.Funcs{
+				Get: func(ctx context.Context, c ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+					if err := c.Get(ctx, key, obj, opts...); err != nil {
+						return err
+					}
+					if _, ok := obj.(*tektonv1.PipelineRun); !ok || wrote {
+						return nil
+					}
+					wrote = true
+					fresh := &tektonv1.PipelineRun{}
+					if err := c.Get(ctx, key, fresh); err != nil {
+						return err
+					}
+					write(fresh)
+					return c.Status().Update(ctx, fresh)
+				},
+			}), &wrote
 		}
 
 		It("should return 404 when build does not exist", func() {
@@ -860,6 +885,70 @@ var _ = Describe("APIServer", func() {
 			Expect(updated.Status.Phase).To(Equal("Building"))
 			Expect(updated.Annotations["automotive.sdv.cloud.redhat.com/cancel-requested"]).To(Equal("true"))
 			Expect(updated.Status.CompletionTime).To(BeNil())
+		})
+
+		It("should cancel a PipelineRun whose status Tekton writes during the request", func() {
+			build := newCancelTestBuild("Building", "my-build-pr")
+			pipelineRun := &tektonv1.PipelineRun{
+				ObjectMeta: metav1.ObjectMeta{Name: "my-build-pr", Namespace: testNamespace},
+			}
+			baseClient := newCancelFakeClient(build, pipelineRun)
+			fakeClient, tektonWrote := withTektonWriteDuringCancel(baseClient, func(pr *tektonv1.PipelineRun) {
+				startTime := metav1.Now()
+				pr.Status.StartTime = &startTime
+			})
+			server.deps.getClientFromRequest = func(_ *gin.Context) (ctrlclient.Client, error) {
+				return fakeClient, nil
+			}
+
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request, _ = http.NewRequest(http.MethodPost, "/v1/builds/my-build/cancel", nil)
+			c.Set("requester", "alice")
+
+			server.cancelBuild(c, "my-build")
+
+			Expect(*tektonWrote).To(BeTrue())
+			Expect(w.Code).To(Equal(http.StatusOK), w.Body.String())
+			updatedPR := &tektonv1.PipelineRun{}
+			Expect(baseClient.Get(context.Background(), ctrlclient.ObjectKeyFromObject(pipelineRun), updatedPR)).To(Succeed())
+			Expect(string(updatedPR.Spec.Status)).To(Equal(tektonv1.PipelineRunSpecStatusCancelled))
+			Expect(updatedPR.Status.StartTime).NotTo(BeNil(), "Tekton's concurrent status write should be kept")
+			updated := &automotivev1alpha1.ImageBuild{}
+			Expect(baseClient.Get(context.Background(), ctrlclient.ObjectKeyFromObject(build), updated)).To(Succeed())
+			Expect(updated.Annotations[terminal.CancellationAnnotation]).To(Equal("true"))
+		})
+
+		It("should return 409 when the PipelineRun completes during the request", func() {
+			build := newCancelTestBuild("Building", "my-build-pr")
+			pipelineRun := &tektonv1.PipelineRun{
+				ObjectMeta: metav1.ObjectMeta{Name: "my-build-pr", Namespace: testNamespace},
+			}
+			baseClient := newCancelFakeClient(build, pipelineRun)
+			fakeClient, tektonWrote := withTektonWriteDuringCancel(baseClient, func(pr *tektonv1.PipelineRun) {
+				completionTime := metav1.Now()
+				pr.Status.CompletionTime = &completionTime
+			})
+			server.deps.getClientFromRequest = func(_ *gin.Context) (ctrlclient.Client, error) {
+				return fakeClient, nil
+			}
+
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request, _ = http.NewRequest(http.MethodPost, "/v1/builds/my-build/cancel", nil)
+			c.Set("requester", "alice")
+
+			server.cancelBuild(c, "my-build")
+
+			Expect(*tektonWrote).To(BeTrue())
+			Expect(w.Code).To(Equal(http.StatusConflict), w.Body.String())
+			Expect(w.Body.String()).To(ContainSubstring("already completed"))
+			updatedPR := &tektonv1.PipelineRun{}
+			Expect(baseClient.Get(context.Background(), ctrlclient.ObjectKeyFromObject(pipelineRun), updatedPR)).To(Succeed())
+			Expect(updatedPR.Spec.Status).To(BeEmpty())
+			updated := &automotivev1alpha1.ImageBuild{}
+			Expect(baseClient.Get(context.Background(), ctrlclient.ObjectKeyFromObject(build), updated)).To(Succeed())
+			Expect(updated.Annotations).NotTo(HaveKey(terminal.CancellationAnnotation))
 		})
 	})
 
