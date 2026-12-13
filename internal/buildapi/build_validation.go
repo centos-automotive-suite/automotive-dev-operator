@@ -161,6 +161,11 @@ func validateResolveOnlyRequest(req *buildcontract.BuildRequest) error {
 	if req.Lockfile != "" || req.RestoreSourcesRef != "" || req.Reproducible || req.SecureBuild || req.BuildDiskImage || req.FlashEnabled || req.ContainerRef != "" || req.ContainerPush != "" {
 		return fmt.Errorf("resolveOnly cannot be combined with a lockfile, restored sources, secure/reproducible builds, flashing, or container operations")
 	}
+	// The lockfile would record the workspace file server's URLs, which stop
+	// working with the workspace.
+	if len(req.ExtraRepos) > 0 || req.LocalWorkspaceRepo != "" {
+		return fmt.Errorf("resolveOnly cannot use workspace repositories: their URLs stop working with the workspace")
+	}
 	return nil
 }
 

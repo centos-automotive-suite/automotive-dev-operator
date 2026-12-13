@@ -20,6 +20,8 @@ import (
 
 const defaultResolveTimeoutMinutes = 30
 
+var pullResolvedLockfileFn = common.PullOCIArtifactWithContext
+
 func resolveArchitecture(architecture string) (string, error) {
 	switch architecture {
 	case "amd64", "x86_64":
@@ -31,34 +33,18 @@ func resolveArchitecture(architecture string) (string, error) {
 	}
 }
 
-// resolveOCIRepoFlags accepts the OCI forms of --extra-repo and --local-repo.
-// AIB keys each locked depsolve by its repository list (including priority), so
-// a build must repeat the same flag for the lockfile to match. Workspace repos
-// are rejected: their URLs are served by a running workspace and would not
-// remain fetchable for the build that consumes the lockfile.
-func resolveOCIRepoFlags(extraRepos []string, localRepoFlag string) ([]string, bool, error) {
-	workspaceRepos, ociImages, localRepo, localWorkspaceRepo, err := resolveRepoFlags(extraRepos, localRepoFlag)
-	if err != nil {
-		return nil, false, err
-	}
-	if len(workspaceRepos) > 0 || localWorkspaceRepo != "" {
-		return nil, false, fmt.Errorf("caib image resolve supports only OCI repositories (--extra-repo oci:<ref> or --local-repo <ref>); workspace repositories are not supported in lockfiles")
-	}
-	return ociImages, localRepo, nil
-}
-
-// pinResolveOCIRepo pins the OCI repository like a build does and tells the
-// user which flag to repeat when building with the lockfile.
-func (h *Handler) pinResolveOCIRepo(ctx context.Context, req *buildcontract.BuildRequest) {
+// printLockedBuildFlags tells the user how to build with the new lockfile. AIB
+// keys each locked depsolve by its repository list and priority, so the build
+// must mount the same OCI repository with the same flag.
+func printLockedBuildFlags(req *buildcontract.BuildRequest, lockfilePath string) {
 	if len(req.OCIRepoImages) == 0 {
 		return
 	}
-	h.pinOCIRepoImages(ctx, req)
 	flag := "--extra-repo oci:"
 	if req.LocalRepo {
 		flag = "--local-repo "
 	}
-	clilog.Infof("Resolving against OCI repository %s; build with %s%s and the generated lockfile\n", req.OCIRepoImages[0], flag, req.OCIRepoImages[0])
+	clilog.Infof("Build with --lockfile %s %s%s\n", lockfilePath, flag, req.OCIRepoImages[0])
 }
 
 func defaultLockfilePath(manifestPath string) string {
@@ -114,7 +100,7 @@ func (h *Handler) resolveLockfile(ctx context.Context, cmd *cobra.Command, manif
 	if err != nil {
 		return err
 	}
-	ociRepoImages, localRepo, err := resolveOCIRepoFlags(h.opts.Build.ExtraRepos, h.opts.Build.LocalRepo)
+	workspaceRepos, ociRepoImages, localRepo, localWorkspaceRepo, err := resolveRepoFlags(h.opts.Build.ExtraRepos, h.opts.Build.LocalRepo)
 	if err != nil {
 		return err
 	}
@@ -140,8 +126,10 @@ func (h *Handler) resolveLockfile(ctx context.Context, cmd *cobra.Command, manif
 		AutomotiveImageBuilder: h.opts.Build.AutomotiveImageBuilder,
 		CustomDefs:             definitions,
 		AIBExtraArgs:           h.opts.Build.AIBExtraArgs,
+		ExtraRepos:             workspaceRepos,
 		OCIRepoImages:          ociRepoImages,
 		LocalRepo:              localRepo,
+		LocalWorkspaceRepo:     localWorkspaceRepo,
 		UseInternalRegistry:    true,
 		TTL:                    h.opts.Build.TTL,
 	}
@@ -150,7 +138,7 @@ func (h *Handler) resolveLockfile(ctx context.Context, cmd *cobra.Command, manif
 		return err
 	}
 	ApplyTargetDefaults(cmd, operatorConfig, &req)
-	h.pinResolveOCIRepo(ctx, &req)
+	h.pinOCIRepoImages(ctx, &req)
 	refs, err := h.prepareManifestUploads(&req, manifestPath)
 	if err != nil {
 		return fmt.Errorf("prepare manifest uploads: %w", err)
@@ -194,7 +182,11 @@ func (h *Handler) resolveLockfile(ctx context.Context, cmd *cobra.Command, manif
 				if outputPath == "" {
 					outputPath = defaultLockfilePath(manifestPath)
 				}
-				return downloadResolvedLockfile(ctx, st.LockfileArtifact, st.RegistryToken, outputPath, h.opts.Connection.InsecureSkipTLS, common.PullOCIArtifactWithContext)
+				if err := downloadResolvedLockfile(ctx, st.LockfileArtifact, st.RegistryToken, outputPath, h.opts.Connection.InsecureSkipTLS, pullResolvedLockfileFn); err != nil {
+					return err
+				}
+				printLockedBuildFlags(&req, outputPath)
+				return nil
 			case "Failed", "Cancelled", "Expired":
 				return fmt.Errorf("resolution %s %s: %s", resp.Name, st.Phase, st.Message)
 			}

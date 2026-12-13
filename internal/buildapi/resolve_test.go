@@ -20,6 +20,8 @@ func TestResolveRequest(t *testing.T) {
 		{"restore", func(r *buildcontract.BuildRequest) { r.RestoreSourcesRef = "registry/sources:latest" }, false},
 		{"flash", func(r *buildcontract.BuildRequest) { r.FlashEnabled = true }, false},
 		{"secure", func(r *buildcontract.BuildRequest) { r.SecureBuild = true }, false},
+		{"workspace extra repo", func(r *buildcontract.BuildRequest) { r.ExtraRepos = []string{"my-ws:/workspace/export/rpms"} }, false},
+		{"workspace local repo", func(r *buildcontract.BuildRequest) { r.LocalWorkspaceRepo = "my-ws:/workspace/export/rpms" }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := &buildcontract.BuildRequest{Name: "resolve-test", Manifest: "name: example\n", Mode: buildcontract.ModePackage, ResolveOnly: true}
