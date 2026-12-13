@@ -812,7 +812,7 @@ components:
           type: string
         resolveOnly:
           type: boolean
-          description: Generate a lockfile on the cluster without assembling an image; requires package mode.
+          description: Generate a lockfile on the cluster without assembling an image; requires package mode and cannot use workspace repositories (extraRepos, localWorkspaceRepo).
         lockfile:
           type: string
           maxLength: 921600

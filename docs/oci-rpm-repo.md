@@ -189,8 +189,8 @@ caib image build-dev manifest.aib.yml --arch arm64 \
 
 Resolution mounts the repository image the same way a build does, so packages
 taken from it are locked as `file:///extra-repos/oci-repo/<file>` entries with
-their checksums. `caib image resolve` pins the tag to a digest when it can and
-prints the reference to build with.
+their checksums. `caib image resolve` pins the tag to a digest when it can and,
+after writing the lockfile, prints the flags to build with.
 
 AIB matches each locked depsolve by its request, which includes the repository
 list and priorities but not the image reference:
@@ -200,8 +200,8 @@ list and priorities but not the image reference:
   it, is a lockfile miss.
 - A build that mounts a different image fails on the missing file or checksum
   instead of using different RPMs.
-- `caib image resolve` accepts only OCI repositories, not workspace
-  repositories.
+- Resolution accepts only OCI repositories. The Build API rejects workspace
+  repositories because their URLs stop working with the workspace.
 
 With `osBuilds.hermetoPrefetch` or `--secure`, the task copies and verifies the
 local entries as described above. Otherwise AIB reads them from the mounted
