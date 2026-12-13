@@ -21,6 +21,8 @@ env:
     TEKTON_BUNDLE_IMAGE: ${{ vars.REGISTRY }}/${{ vars.REPOSITORY }}/automotive-dev-operator-tekton-tasks
     VERSION: ${{ github.sha }}
     AIB_CLI_BINARY: "caib"
+    # latest tracks main; release branches and tags push only their revision.
+    PUSH_LATEST: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
     build-toolchain-arm64:
@@ -47,7 +49,7 @@ jobs:
                   push: true
                   tags: |
                       ${{ env.TOOLCHAIN_IMAGE }}:${{ env.VERSION }}-arm64
-                      ${{ env.TOOLCHAIN_IMAGE }}:latest-arm64
+                      ${{ env.PUSH_LATEST == 'true' && format('{0}:latest-arm64', env.TOOLCHAIN_IMAGE) || '' }}
                   cache-from: type=gha,scope=toolchain-arm64
                   cache-to: type=gha,mode=max,scope=toolchain-arm64
 
@@ -75,7 +77,7 @@ jobs:
                   push: true
                   tags: |
                       ${{ env.TOOLCHAIN_IMAGE }}:${{ env.VERSION }}-amd64
-                      ${{ env.TOOLCHAIN_IMAGE }}:latest-amd64
+                      ${{ env.PUSH_LATEST == 'true' && format('{0}:latest-amd64', env.TOOLCHAIN_IMAGE) || '' }}
                   cache-from: type=gha,scope=toolchain-amd64
                   cache-to: type=gha,mode=max,scope=toolchain-amd64
 
@@ -100,6 +102,10 @@ jobs:
                   docker buildx imagetools create -t ${{ env.TOOLCHAIN_IMAGE }}:${{ env.VERSION }} \
                   ${{ env.TOOLCHAIN_IMAGE }}:${{ env.VERSION }}-amd64 \
                   ${{ env.TOOLCHAIN_IMAGE }}:${{ env.VERSION }}-arm64
+
+            - name: Create and push latest multi-arch manifest
+              if: env.PUSH_LATEST == 'true'
+              run: |
                   docker buildx imagetools create -t ${{ env.TOOLCHAIN_IMAGE }}:latest \
                   ${{ env.TOOLCHAIN_IMAGE }}:latest-amd64 \
                   ${{ env.TOOLCHAIN_IMAGE }}:latest-arm64
@@ -138,7 +144,9 @@ jobs:
                       bundle_args+=(-f "$f")
                   done
                   tkn bundle push "${{ env.TEKTON_BUNDLE_IMAGE }}:${{ env.VERSION }}" "${bundle_args[@]}"
-                  tkn bundle push "${{ env.TEKTON_BUNDLE_IMAGE }}:latest" "${bundle_args[@]}"
+                  if [[ "${PUSH_LATEST}" == true ]]; then
+                      tkn bundle push "${{ env.TEKTON_BUNDLE_IMAGE }}:latest" "${bundle_args[@]}"
+                  fi
 
     retag-on-release:
         needs: [create-toolchain-manifest, build-tekton-bundle]
