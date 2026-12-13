@@ -503,42 +503,72 @@ func TestClaimTemplateCarriesTheBuildName(t *testing.T) {
 	t.Fatal("no shared workspace")
 }
 
-// Workspace builds never expire, so a finished one deletes the PVCs that held
-// its files, its uploads' and the one its PipelineRun claimed: nothing reads
-// them once the build is over. The workspace's cache stays, and other builds
-// keep theirs until they expire.
-func TestFinishedWorkspaceBuildDeletesItsPVCs(t *testing.T) {
+// Workspace builds never expire, so a finished one deletes what held its
+// files: its PipelineRun, whose task pods keep the run's PVC in use, and the
+// PVCs labelled with its name, its uploads' and its run's. It waits
+// finishedRunGrace first, so a client following its logs can read the last
+// tasks' output. The workspace's cache stays, and other builds keep theirs
+// until they expire.
+func TestFinishedWorkspaceBuildDeletesItsRunAndPVCs(t *testing.T) {
 	buildClaim := func(name, build string) *corev1.PersistentVolumeClaim {
 		claim := testClaim("test-ns", name, "")
 		claim.Labels = map[string]string{automotivev1alpha1.LabelImageBuildName: build}
 		return claim
 	}
+	everything := []string{"other", "pvc-run", "uploads", "ws-cache"}
 	for _, phase := range []string{phaseCompleted, phaseFailed, phaseCancelled} {
-		for _, workspace := range []string{"", "ws"} {
-			t.Run(phase+" workspace="+workspace, func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			workspace   string
+			finishedAgo time.Duration
+			wantRuns    []string
+			wantClaims  []string
+			wantWait    bool
+		}{
+			{name: "build", finishedAgo: finishedRunGrace + time.Second, wantRuns: []string{"run"}, wantClaims: everything},
+			{name: "workspace build", workspace: "ws", finishedAgo: finishedRunGrace + time.Second, wantClaims: []string{"other", "ws-cache"}},
+			{name: "workspace build that just finished", workspace: "ws", finishedAgo: time.Second,
+				wantRuns: []string{"run"}, wantClaims: everything, wantWait: true},
+		} {
+			t.Run(phase+" "+tc.name, func(t *testing.T) {
 				build := uploadTestBuild()
-				build.Spec.Workspace = workspace
-				build.Status.Phase = phase
-				want := []string{"other", "pvc-run", "uploads", "ws-cache"}
-				if workspace != "" {
+				build.Spec.Workspace = tc.workspace
+				if tc.workspace != "" {
 					build.Spec.BuildCachePVC = "ws-cache"
-					want = []string{"other", "ws-cache"}
 				}
-				r := newTestReconciler(build, testClaim("test-ns", "ws-cache", ""),
+				build.Status.Phase = phase
+				build.Status.PipelineRunName = "run"
+				build.Status.CompletionTime = new(metav1.NewTime(time.Now().Add(-tc.finishedAgo)))
+				run := &tektonv1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: "test-ns"}}
+				r := newTestReconciler(build, run, testClaim("test-ns", "ws-cache", ""),
 					buildClaim("uploads", "b"), buildClaim("pvc-run", "b"), buildClaim("other", "other-build"))
-				if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(build)}); err != nil {
+				result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(build)})
+				if err != nil {
 					t.Fatal(err)
 				}
+				if tc.wantWait && (result.RequeueAfter <= 0 || result.RequeueAfter > finishedRunGrace) {
+					t.Errorf("requeue after %v, want a requeue within %v", result.RequeueAfter, finishedRunGrace)
+				}
+				runs := &tektonv1.PipelineRunList{}
 				claims := &corev1.PersistentVolumeClaimList{}
+				if err := r.List(context.Background(), runs); err != nil {
+					t.Fatal(err)
+				}
 				if err := r.List(context.Background(), claims); err != nil {
 					t.Fatal(err)
 				}
-				var got []string
-				for _, claim := range claims.Items {
-					got = append(got, claim.Name)
+				var gotRuns, gotClaims []string
+				for _, run := range runs.Items {
+					gotRuns = append(gotRuns, run.Name)
 				}
-				if !reflect.DeepEqual(got, want) {
-					t.Errorf("PVCs = %v, want %v", got, want)
+				for _, claim := range claims.Items {
+					gotClaims = append(gotClaims, claim.Name)
+				}
+				if !reflect.DeepEqual(gotRuns, tc.wantRuns) {
+					t.Errorf("PipelineRuns = %v, want %v", gotRuns, tc.wantRuns)
+				}
+				if !reflect.DeepEqual(gotClaims, tc.wantClaims) {
+					t.Errorf("PVCs = %v, want %v", gotClaims, tc.wantClaims)
 				}
 			})
 		}
