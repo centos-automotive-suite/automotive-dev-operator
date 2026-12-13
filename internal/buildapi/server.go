@@ -129,7 +129,7 @@ type APIServer struct {
 	log                 logr.Logger
 	limits              APILimits
 	internalJWT         *internalJWTConfig
-	externalJWT         authenticator.Token
+	externalJWT         *externalAuthenticator
 	internalPrefix      string
 	authConfig          *AuthenticationConfiguration // Store raw config for API exposure
 	oidcClientID        string
@@ -141,6 +141,61 @@ type APIServer struct {
 	// shellPingInterval is how often a workspace shell's client is pinged;
 	// zero means defaultShellPingInterval.
 	shellPingInterval time.Duration
+}
+
+// externalAuthenticator is an OIDC authenticator and the function that stops
+// its background issuer discovery. Requests hold a reference while they use it,
+// so replacing the config stops it only after they finish rather than
+// mid-request, which could reject a token whose signing key is not cached yet.
+type externalAuthenticator struct {
+	authn authenticator.Token
+	stop  func()
+
+	mu      sync.Mutex
+	refs    int
+	retired bool
+	stopped bool
+}
+
+func newExternalAuthenticator(authn authenticator.Token, stop func()) *externalAuthenticator {
+	if authn == nil {
+		return nil
+	}
+	return &externalAuthenticator{authn: authn, stop: stop}
+}
+
+// acquire registers a request using the authenticator. The caller reads the
+// pointer under authConfigMu, which a config change also holds when it retires
+// the authenticator, so an acquire cannot miss the retirement.
+func (a *externalAuthenticator) acquire() {
+	a.mu.Lock()
+	a.refs++
+	a.mu.Unlock()
+}
+
+func (a *externalAuthenticator) release() {
+	a.mu.Lock()
+	a.refs--
+	a.stopIfIdleLocked()
+	a.mu.Unlock()
+}
+
+// retire ends discovery once no request is still using the authenticator.
+func (a *externalAuthenticator) retire() {
+	a.mu.Lock()
+	a.retired = true
+	a.stopIfIdleLocked()
+	a.mu.Unlock()
+}
+
+func (a *externalAuthenticator) stopIfIdleLocked() {
+	if !a.retired || a.refs > 0 || a.stopped {
+		return
+	}
+	a.stopped = true
+	if a.stop != nil {
+		a.stop()
+	}
 }
 
 //go:embed openapi.yaml
@@ -175,17 +230,17 @@ func NewAPIServerWithLimits(addr string, logger logr.Logger, limits APILimits) *
 	logger.Info("attempting to load authentication config from OperatorConfig", "namespace", namespace)
 	k8sClient, err := a.deps.getCatalogClient()
 	if err == nil {
-		// IMPORTANT: Use context.Background() without cancel - the OIDC authenticator does lazy
-		// initialization in the background and needs the context to remain valid after this function returns.
-		// Using a cancellable context would kill the background JWKS fetch.
-		cfg, authn, prefix, err := loadAuthenticationConfigurationFromOperatorConfig(context.Background(), k8sClient, namespace)
+		// The authenticator discovers its issuers in the background, so it
+		// outlives this call. The returned stop ends that discovery when the
+		// config is replaced or the server shuts down.
+		cfg, authn, stop, prefix, err := loadAuthenticationConfigurationFromOperatorConfig(context.Background(), k8sClient, namespace)
 		if err != nil {
 			// If OperatorConfig doesn't exist or can't be read, log and continue without OIDC
 			// This allows kubeconfig fallback to work
 			logger.Info("failed to load authentication config from OperatorConfig, will use kubeconfig fallback", "namespace", namespace, "error", err)
 		} else if cfg != nil {
 			a.authConfig = cfg
-			a.externalJWT = authn
+			a.externalJWT = newExternalAuthenticator(authn, stop)
 			a.internalPrefix = prefix
 			if cfg.ClientID != "" {
 				a.oidcClientID = cfg.ClientID
@@ -247,6 +302,11 @@ func (a *APIServer) Start(ctx context.Context) error {
 
 	<-ctx.Done()
 	a.log.Info("shutting down build-api server...")
+	// The watcher's refreshes run under ctx, which is canceled by now, so none
+	// installs an authenticator after this retires the active one. Start does
+	// not wait for the watcher: a refresh can block in API discovery, which
+	// ignores cancellation.
+	defer a.stopExternalJWT()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -257,6 +317,19 @@ func (a *APIServer) Start(ctx context.Context) error {
 	}
 	a.log.Info("build-api server exited")
 	return nil
+}
+
+// stopExternalJWT ends the active OIDC authenticator's background issuer
+// discovery once requests still using it finish. Start calls it after canceling
+// the watcher's context, so no watcher refresh installs one afterwards.
+func (a *APIServer) stopExternalJWT() {
+	a.authConfigMu.Lock()
+	external := a.externalJWT
+	a.externalJWT = nil
+	a.authConfigMu.Unlock()
+	if external != nil {
+		external.retire()
+	}
 }
 
 func (a *APIServer) createRouter() *gin.Engine {

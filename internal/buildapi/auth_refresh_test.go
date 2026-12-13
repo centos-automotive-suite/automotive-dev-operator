@@ -55,7 +55,7 @@ func TestRefreshAuthConfigReportsAReadFailure(t *testing.T) {
 		},
 	})
 	a := &APIServer{log: logr.Discard()}
-	if _, err := a.refreshAuthConfig(c, "ado"); !errors.Is(err, readErr) {
+	if _, err := a.refreshAuthConfig(t.Context(), c, "ado"); !errors.Is(err, readErr) {
 		t.Fatalf("got error %v, want %v", err, readErr)
 	}
 }
@@ -79,7 +79,7 @@ func TestWatcherRetriesAFailedRefresh(t *testing.T) {
 	a := &APIServer{log: logr.Discard()}
 
 	const interval = 300 * time.Millisecond
-	go a.watchResources(t.Context(), c, "ado", func() ([]caRef, error) { return a.refreshAuthConfig(c, "ado") }, interval)
+	go a.watchResources(t.Context(), c, "ado", func(ctx context.Context) ([]caRef, error) { return a.refreshAuthConfig(ctx, c, "ado") }, interval)
 
 	time.Sleep(interval / 3)
 	if n := configReads.Load(); n != 1 {
@@ -124,14 +124,14 @@ func TestRefreshesDoNotOverlap(t *testing.T) {
 
 	firstDone := make(chan struct{})
 	go func() {
-		_, _ = a.refreshAuthConfig(c, "ado")
+		_, _ = a.refreshAuthConfig(t.Context(), c, "ado")
 		close(firstDone)
 	}()
 	<-firstInside
 
 	secondDone := make(chan struct{})
 	go func() {
-		_, _ = a.refreshAuthConfig(c, "ado")
+		_, _ = a.refreshAuthConfig(t.Context(), c, "ado")
 		close(secondDone)
 	}()
 	time.Sleep(100 * time.Millisecond)

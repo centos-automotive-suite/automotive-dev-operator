@@ -189,20 +189,24 @@ func authConfigsEqual(a, b *AuthenticationConfiguration) bool {
 
 // newJWTAuthenticator builds an authenticator for each issuer, each of which
 // discovers its provider in the background for as long as its context lasts.
-// The authenticator returned keeps them running for the rest of lifecycleCtx;
-// a construction that fails stops the ones it started.
-func newJWTAuthenticator(lifecycleCtx context.Context, config AuthenticationConfiguration) (_ authenticator.Token, err error) {
+// The returned stop function cancels that context: callers must call it once
+// the authenticator is replaced or no longer needed, or its discovery keeps
+// retrying (and logging) for a config that is no longer active. stop is nil
+// when no authenticator is returned. A construction that fails stops the ones
+// it started.
+func newJWTAuthenticator(lifecycleCtx context.Context, config AuthenticationConfiguration) (_ authenticator.Token, stop func(), err error) {
+	logger := log.FromContext(lifecycleCtx)
+	if len(config.JWT) == 0 {
+		logger.Info("No JWT issuers configured")
+		return nil, nil, nil
+	}
+
 	ctx, cancel := context.WithCancel(lifecycleCtx)
 	defer func() {
 		if err != nil {
 			cancel()
 		}
 	}()
-	logger := log.FromContext(ctx)
-	if len(config.JWT) == 0 {
-		logger.Info("No JWT issuers configured")
-		return nil, nil
-	}
 
 	scheme := runtime.NewScheme()
 	_ = apiserver.AddToScheme(scheme)
@@ -231,14 +235,14 @@ func newJWTAuthenticator(lifecycleCtx context.Context, config AuthenticationConf
 			}
 			if oidcCAError != nil {
 				logger.Error(oidcCAError, "Failed to load CA certificate", "issuer", issuerURL)
-				return nil, oidcCAError
+				return nil, nil, oidcCAError
 			}
 		}
 
 		var jwtAuthenticatorUnversioned apiserver.JWTAuthenticator
 		if err := scheme.Convert(&jwtAuthenticator, &jwtAuthenticatorUnversioned, nil); err != nil {
 			logger.Error(err, "Failed to convert JWT authenticator config", "issuer", issuerURL)
-			return nil, err
+			return nil, nil, err
 		}
 
 		oidcAuth, err := oidcauth.New(ctx, oidcauth.Options{
@@ -248,33 +252,35 @@ func newJWTAuthenticator(lifecycleCtx context.Context, config AuthenticationConf
 		})
 		if err != nil {
 			logger.Error(err, "Failed to create OIDC authenticator", "issuer", issuerURL)
-			return nil, err
+			return nil, nil, err
 		}
 		jwtAuthenticators = append(jwtAuthenticators, oidcAuth)
 	}
 	logger.Info("JWT authenticators configured", "count", len(jwtAuthenticators))
-	return tokenunion.NewFailOnError(jwtAuthenticators...), nil
+	return tokenunion.NewFailOnError(jwtAuthenticators...), cancel, nil
 }
 
 // loadAuthenticationConfigurationFromOperatorConfig loads authentication configuration directly from OperatorConfig CRD.
 // CA certificates referenced via CertificateAuthoritySecret or CertificateAuthorityConfigMap are resolved
 // at load time so that CA rotations are picked up on each refresh cycle.
-func loadAuthenticationConfigurationFromOperatorConfig(ctx context.Context, k8sClient client.Client, namespace string) (*AuthenticationConfiguration, authenticator.Token, string, error) {
+// The returned stop function ends the authenticator's background issuer discovery
+// and must be called once the authenticator is no longer used.
+func loadAuthenticationConfigurationFromOperatorConfig(ctx context.Context, k8sClient client.Client, namespace string) (*AuthenticationConfiguration, authenticator.Token, func(), string, error) {
 	logger := log.FromContext(ctx)
 
 	operatorConfig := &automotivev1alpha1.OperatorConfig{}
 	key := types.NamespacedName{Name: "config", Namespace: namespace}
 
 	if err := k8sClient.Get(ctx, key, operatorConfig); err != nil {
-		return nil, nil, "", fmt.Errorf("failed to get OperatorConfig %s/%s: %w", namespace, "config", err)
+		return nil, nil, nil, "", fmt.Errorf("failed to get OperatorConfig %s/%s: %w", namespace, "config", err)
 	}
 
 	// Check if authentication is configured
 	if operatorConfig.Spec.BuildAPI == nil {
-		return nil, nil, "", nil
+		return nil, nil, nil, "", nil
 	}
 	if operatorConfig.Spec.BuildAPI.Authentication == nil {
-		return nil, nil, "", nil
+		return nil, nil, nil, "", nil
 	}
 
 	auth := operatorConfig.Spec.BuildAPI.Authentication
@@ -310,12 +316,12 @@ func loadAuthenticationConfigurationFromOperatorConfig(ctx context.Context, k8sC
 	}
 
 	// Build authenticator from JWT configuration
-	authn, err := newJWTAuthenticator(ctx, *config)
+	authn, stop, err := newJWTAuthenticator(ctx, *config)
 	if err != nil {
 		logger.Error(err, "failed to create JWT authenticator, will fall back to kubeconfig authentication", "namespace", namespace)
 		// Return config with nil authenticator - kubeconfig fallback remains available.
-		return config, nil, config.Internal.Prefix, nil
+		return config, nil, nil, config.Internal.Prefix, nil
 	}
 
-	return config, authn, config.Internal.Prefix, nil
+	return config, authn, stop, config.Internal.Prefix, nil
 }
