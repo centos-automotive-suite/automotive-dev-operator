@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/tasks"
@@ -15,11 +16,27 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 // errBuildCacheUnbound reports a cache PVC that has not bound and binds on its
 // own, so where it can be mounted is unknown until it does.
 var errBuildCacheUnbound = errors.New("build cache PVC is not bound yet")
+
+// buildCacheBindTimeout is how long a build waits for its cache to bind.
+const buildCacheBindTimeout = 10 * time.Minute
+
+// waitForBuildCache retries a build whose cache has not bound, and fails it
+// once the cache has had buildCacheBindTimeout to bind. The build has no pods
+// while it waits, so no upload or Tekton timeout would end it.
+func (r *ImageBuildReconciler) waitForBuildCache(ctx context.Context, imageBuild *automotivev1alpha1.ImageBuild, err error) (ctrl.Result, error) {
+	if time.Since(imageBuild.CreationTimestamp.Time) < buildCacheBindTimeout {
+		r.buildLogger(imageBuild).Info("Waiting for the build cache to bind before placing the build", "reason", err.Error())
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	}
+	return ctrl.Result{}, r.updateStatus(ctx, imageBuild, phaseFailed, fmt.Sprintf(
+		"Build cache PVC %s did not bind within %d minutes", imageBuild.Spec.BuildCachePVC, int(buildCacheBindTimeout.Minutes())))
+}
 
 // buildCacheTaskRunSpecs gives the cache volume to the build task alone: the
 // workspace's build-cache PVC, or an emptyDir when the build keeps no cache.

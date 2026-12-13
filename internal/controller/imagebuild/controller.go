@@ -322,8 +322,7 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 		}
 		if stderrors.Is(phaseErr, errBuildCacheUnbound) {
-			log.Info("Waiting for the build cache to bind before placing the build", "reason", phaseErr.Error())
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+			return r.waitForBuildCache(ctx, imageBuild, phaseErr)
 		}
 		return phaseResult, phaseErr
 	}

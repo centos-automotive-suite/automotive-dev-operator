@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -440,6 +441,7 @@ func TestBuildWaitsForACacheThatBindsOnItsOwn(t *testing.T) {
 	build := uploadTestBuild()
 	build.Spec.AIB = &automotivev1alpha1.AIBSpec{InputFilesServer: true}
 	build.Spec.BuildCachePVC = "ws-cache"
+	build.CreationTimestamp = metav1.Now()
 	r := newTestReconciler(build, unboundClaim("eager"), storageClass("eager", storagev1.VolumeBindingImmediate))
 	result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(build)})
 	if err != nil || result.RequeueAfter == 0 {
@@ -457,6 +459,24 @@ func TestBuildWaitsForACacheThatBindsOnItsOwn(t *testing.T) {
 	pods := &corev1.PodList{}
 	if err := r.List(context.Background(), pods); err != nil || len(pods.Items) > 0 {
 		t.Errorf("pods = %d, %v; want none", len(pods.Items), err)
+	}
+}
+
+// Nothing times a build out before it has pods, so one whose cache has not
+// bound within buildCacheBindTimeout fails, naming the cache.
+func TestBuildFailsWhenItsCacheDoesNotBind(t *testing.T) {
+	build := uploadTestBuild()
+	build.Spec.AIB = &automotivev1alpha1.AIBSpec{InputFilesServer: true}
+	build.Spec.BuildCachePVC = "ws-cache"
+	build.CreationTimestamp = metav1.NewTime(time.Now().Add(-buildCacheBindTimeout - time.Second))
+	r := newTestReconciler(build, unboundClaim("eager"), storageClass("eager", storagev1.VolumeBindingImmediate))
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(build)}); err != nil {
+		t.Fatal(err)
+	}
+	stored := &automotivev1alpha1.ImageBuild{}
+	getObject(t, r, "b", stored)
+	if stored.Status.Phase != phaseFailed || !strings.Contains(stored.Status.Message, "ws-cache") {
+		t.Fatalf("phase = %q, message = %q; want Failed, naming ws-cache", stored.Status.Phase, stored.Status.Message)
 	}
 }
 
