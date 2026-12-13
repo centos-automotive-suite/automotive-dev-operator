@@ -44,7 +44,18 @@ func printLockedBuildFlags(req *buildcontract.BuildRequest, lockfilePath string)
 	if req.LocalRepo {
 		flag = "--local-repo "
 	}
-	clilog.Infof("Build with --lockfile %s %s%s\n", lockfilePath, flag, req.OCIRepoImages[0])
+	clilog.Infof("Build with --lockfile %s %s%s\n", shellQuote(lockfilePath), flag, req.OCIRepoImages[0])
+}
+
+// shellQuote quotes s for a POSIX shell when it holds anything beyond the
+// characters common in paths, so the usual hint stays readable when copied.
+func shellQuote(s string) string {
+	if strings.IndexFunc(s, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("-_./:@+=,", r)
+	}) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func defaultLockfilePath(manifestPath string) string {
