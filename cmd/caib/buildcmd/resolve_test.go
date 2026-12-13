@@ -265,18 +265,20 @@ func TestResolveOCIRepository(t *testing.T) {
 		name      string
 		extra     []string
 		local     string
+		lockDir   string
+		quote     string
 		phase     string
 		wantLocal bool
 		wantFlag  string
 	}{
 		{name: "local repo", local: ref, phase: "Completed", wantLocal: true, wantFlag: "--local-repo " + pinned},
-		{name: "extra repo", extra: []string{"oci:" + ref}, phase: "Completed", wantFlag: "--extra-repo oci:" + pinned},
+		{name: "extra repo, path with a space", extra: []string{"oci:" + ref}, lockDir: "my project", quote: "'", phase: "Completed", wantFlag: "--extra-repo oci:" + pinned},
 		{name: "failed resolution", local: ref, phase: "Failed", wantLocal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			manifest := filepath.Join(dir, "example.aib.yml")
-			lockfile := filepath.Join(dir, "example.aib.lock")
+			lockfile := filepath.Join(dir, tc.lockDir, "example.aib.lock")
 			if err := os.WriteFile(manifest, []byte("name: example\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -333,7 +335,7 @@ func TestResolveOCIRepository(t *testing.T) {
 				t.Fatal(err)
 			}
 			written := strings.Index(out, "Lockfile written to")
-			if written < 0 || strings.Index(out, "Build with --lockfile "+lockfile+" "+tc.wantFlag) < written {
+			if written < 0 || strings.Index(out, "Build with --lockfile "+tc.quote+lockfile+tc.quote+" "+tc.wantFlag) < written {
 				t.Fatalf("build flags not printed after the lockfile:\n%s", out)
 			}
 		})
