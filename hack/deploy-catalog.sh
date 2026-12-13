@@ -2,31 +2,11 @@
 set -e
 
 # Global variables
-SAVED_CONFIG=""
 ORIG_CATALOGSOURCE=""
 ORIG_KUSTOMIZATION=""
 
 # Cleanup function for error handling
 cleanup() {
-    local exit_code=$?
-    if [ "$exit_code" != "0" ] && [ "$KEEP_CONFIG" = true ] && [ -n "$SAVED_CONFIG" ] && [ -f "$SAVED_CONFIG" ]; then
-        echo ""
-        echo "==================== ERROR CLEANUP ===================="
-        echo "⚠ Script failed, but OperatorConfig was saved to:"
-        echo "  $SAVED_CONFIG"
-        echo ""
-        echo "To manually restore your configuration later:"
-        echo "  # Option 1: Direct apply (may have metadata conflicts)"
-        echo "  oc apply -f \"$SAVED_CONFIG\""
-        echo ""
-        echo "  # Option 2: Clean apply with yq (recommended)"
-        echo "  yq eval 'del(.items[].metadata.resourceVersion, .items[].metadata.uid, .items[].metadata.creationTimestamp, .items[].metadata.generation, .items[].metadata.managedFields, .items[].status)' \"$SAVED_CONFIG\" | oc apply -f -"
-        echo ""
-        echo "Or copy to a safe location before next deployment attempt:"
-        echo "  cp \"$SAVED_CONFIG\" ~/my-operatorconfig.yaml"
-        echo "========================================================"
-    fi
-
     # Restore git-tracked files modified during build
     if [ -n "$ORIG_CATALOGSOURCE" ] && [ -f "$ORIG_CATALOGSOURCE" ]; then
         cp "$ORIG_CATALOGSOURCE" catalogsource.yaml
@@ -54,8 +34,7 @@ Commands:
 
 Flags:
   -y, --yes        Skip confirmation prompt
-  --keep-config    Save and restore OperatorConfig during redeploy
-                   (backup saved to /tmp/operatorconfig-backup-YYYYMMDD-HHMMSS.yaml)
+  --keep-config    Keep the existing OperatorConfig instead of deleting it
 
 Examples:
   $0              # Full redeploy (most common)
@@ -157,32 +136,19 @@ uninstall_operator() {
     echo "Uninstalling existing operator"
     echo "=========================================="
 
-    # Save OperatorConfig if --keep-config was specified
+    # No finalizer holds the OperatorConfig, so it can stay for the next install.
     if [ "$KEEP_CONFIG" = true ]; then
-        echo "Saving OperatorConfig CRs..."
-
-        # Check if any OperatorConfig exists first
-        if oc get operatorconfig -n ${NAMESPACE} --no-headers 2>/dev/null | grep -q .; then
-            SAVED_CONFIG="/tmp/operatorconfig-backup-$(date +%Y%m%d-%H%M%S).yaml"
-            if oc get operatorconfig -n ${NAMESPACE} -o yaml > "$SAVED_CONFIG" 2>/dev/null; then
-                echo "  ✓ Saved to $SAVED_CONFIG"
-            else
-                echo "  ✗ Failed to save OperatorConfig"
-                rm -f "$SAVED_CONFIG"
-                SAVED_CONFIG=""
-            fi
-        else
-            echo "  ℹ No OperatorConfig found to save"
-            SAVED_CONFIG=""
-        fi
+        echo "Keeping OperatorConfig CRs (--keep-config)"
+    else
+        # OperatorConfigs from earlier releases still carry a finalizer, which
+        # nothing removes now. Without this, the delete below leaves them Terminating.
+        echo "Removing finalizers from OperatorConfig CRs..."
+        for oc_name in $(oc get operatorconfig -n ${NAMESPACE} -o name 2>/dev/null); do
+            oc patch ${oc_name} -n ${NAMESPACE} --type=merge -p '{"metadata":{"finalizers":[]}}' 2>/dev/null || true
+        done
+        echo "Deleting OperatorConfig CRs..."
+        oc delete operatorconfig --all -n ${NAMESPACE} --ignore-not-found=true --timeout=10s 2>/dev/null || true
     fi
-
-    echo "Removing finalizers from OperatorConfig CRs..."
-    for oc_name in $(oc get operatorconfig -n ${NAMESPACE} -o name 2>/dev/null); do
-        oc patch ${oc_name} -n ${NAMESPACE} --type=merge -p '{"metadata":{"finalizers":[]}}' 2>/dev/null || true
-    done
-    echo "Deleting OperatorConfig CRs..."
-    oc delete operatorconfig --all -n ${NAMESPACE} --ignore-not-found=true --timeout=10s 2>/dev/null || true
 
     echo "Deleting subscription (if exists)..."
     oc delete subscriptions.operators.coreos.com automotive-dev-operator -n ${NAMESPACE} --ignore-not-found=true
@@ -205,9 +171,16 @@ uninstall_operator() {
     oc delete serviceaccount ado-build-controller -n ${NAMESPACE} --ignore-not-found=true 2>/dev/null || true
 
     # Cluster-scoped, so neither OLM nor namespace deletion removes them, and the
-    # operator's own cleanup was skipped when the OperatorConfig finalizer was cleared.
-    echo "Deleting admission policies..."
+    # operator may be gone before its own cleanup runs.
+    echo "Deleting admission policies and metrics binding..."
     oc delete validatingadmissionpolicybinding,validatingadmissionpolicy "ado-build-pod-patch-${NAMESPACE}" "ado-workload-accounts-${NAMESPACE}" --ignore-not-found=true 2>/dev/null || true
+    oc delete clusterrolebinding "ado-metrics-reader-${NAMESPACE}" --ignore-not-found=true 2>/dev/null || true
+
+    # Every install shares these by name. Uninstall keeps them: an install
+    # starting while this runs could lose objects it has just created.
+    echo "Keeping cluster objects shared by all installs (ClusterRoles ado-build-privileged,"
+    echo "ado-workspace-privileged and SCC ado-workspace-scc). To delete them after the last"
+    echo "install, see \"Cluster-scoped objects\" in README.md."
 
     echo "Cleaning up legacy kustomize RBAC (pre-OLM)..."
     oc delete clusterrole ado-manager-role --ignore-not-found=true 2>/dev/null || true
@@ -498,43 +471,10 @@ if [ "$COMMAND" = "redeploy" ]; then
     done
 
     echo ""
-    if [ "$KEEP_CONFIG" = true ] && [ -n "${SAVED_CONFIG:-}" ] && [ -s "$SAVED_CONFIG" ]; then
-        echo "Restoring saved OperatorConfig from: $SAVED_CONFIG"
-
-        # Check if yq is available for clean restoration
-        if command -v yq &> /dev/null; then
-            # Strip resourceVersion/uid/creationTimestamp so apply works cleanly
-            if yq eval 'del(.items[].metadata.resourceVersion, .items[].metadata.uid, .items[].metadata.creationTimestamp, .items[].metadata.generation, .items[].metadata.managedFields, .items[].status)' "$SAVED_CONFIG" | oc apply -f -; then
-                echo "  ✓ OperatorConfig restored successfully"
-                rm -f "$SAVED_CONFIG"
-            else
-                echo "  ✗ Failed to restore OperatorConfig with yq, trying direct apply..."
-                if oc apply -f "$SAVED_CONFIG"; then
-                    echo "  ✓ OperatorConfig restored via direct apply"
-                    rm -f "$SAVED_CONFIG"
-                else
-                    echo "  ✗ Failed to restore OperatorConfig"
-                    echo "  ℹ Config preserved at: $SAVED_CONFIG"
-                    echo "  ℹ You may need to manually edit and apply it"
-                fi
-            fi
-        else
-            echo "  ⚠ yq not found, attempting direct apply (may have metadata conflicts)..."
-            if oc apply -f "$SAVED_CONFIG"; then
-                echo "  ✓ OperatorConfig restored"
-                rm -f "$SAVED_CONFIG"
-            else
-                echo "  ✗ Failed to restore OperatorConfig"
-                echo "  ℹ Config preserved at: $SAVED_CONFIG"
-                echo "  ℹ Install yq or manually edit the file to remove metadata fields"
-            fi
-        fi
+    if [ "$KEEP_CONFIG" = true ] && oc get operatorconfig -n ${NAMESPACE} -o name 2>/dev/null | grep -q .; then
+        echo "Keeping the existing OperatorConfig"
     else
-        if [ "$KEEP_CONFIG" = true ]; then
-            echo "No saved OperatorConfig to restore, creating default..."
-        else
-            echo "Creating sample OperatorConfig..."
-        fi
+        echo "Creating sample OperatorConfig..."
         oc apply -f config/samples/automotive_v1_operatorconfig.yaml
     fi
 

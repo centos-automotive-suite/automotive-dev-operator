@@ -322,12 +322,6 @@ const (
 	LabelSourceType = "automotive.sdv.cloud.redhat.com/source-type"
 )
 
-// Finalizer for CatalogImage
-const (
-	// CatalogImageFinalizer is the finalizer for CatalogImage cleanup
-	CatalogImageFinalizer = "catalogimage.automotive.sdv.cloud.redhat.com/finalizer"
-)
-
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Registry",type=string,JSONPath=`.spec.registryUrl`,priority=0
