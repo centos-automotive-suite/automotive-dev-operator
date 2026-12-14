@@ -259,6 +259,15 @@ const (
 	VolumeNameBuildCache = "build-cache"
 	// BuildCacheMountPath is where the build step sees its cache volume.
 	BuildCacheMountPath = "/var/cache/ado"
+	// VolumeNameSeed is the build step's read-only seed volume. Like the
+	// cache, the PipelineRun gives it to the build task alone: an image
+	// volume holding the seed, or an emptyDir when the build has none.
+	VolumeNameSeed = "seed"
+	// SeedMountPath is where the build step sees the seed.
+	SeedMountPath = "/var/cache/ado-seed"
+	// SeedStreamName is the ImageStream builds publish seeds to, one tag per
+	// distro, architecture, kind of build and AIB image.
+	SeedStreamName = "aib-seed"
 )
 
 // DefaultTrustedCABundleConfigMap is the default ConfigMap name for trusted CA bundles.
@@ -850,6 +859,24 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 					},
 				},
 				{
+					Name:        "seed-ref",
+					Type:        tektonv1.ParamTypeString,
+					Description: "Digest reference of the shared osbuild seed mounted at the seed volume, or empty for none",
+					Default: &tektonv1.ParamValue{
+						Type:      tektonv1.ParamTypeString,
+						StringVal: "",
+					},
+				},
+				{
+					Name:        "seed-publish-ref",
+					Type:        tektonv1.ParamTypeString,
+					Description: "Registry reference this build publishes its build root to as a seed, or empty for none",
+					Default: &tektonv1.ParamValue{
+						Type:      tektonv1.ParamTypeString,
+						StringVal: "",
+					},
+				},
+				{
 					Name:        "yq-helper-image",
 					Type:        tektonv1.ParamTypeString,
 					Description: "Container image for yq helper steps",
@@ -1008,6 +1035,10 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 						taskParamEnvVar("REPRODUCIBLE", "reproducible"),
 						taskParamEnvVar("SECURE_BUILD", "secure-build"),
 						taskParamEnvVar("RESTORE_SOURCES_REF", "restore-sources-ref"),
+						taskParamEnvVar("SEED_REF", "seed-ref"),
+						taskParamEnvVar("SEED_PUBLISH_REF", "seed-publish-ref"),
+						corev1.EnvVar{Name: "SEED_PATH", Value: SeedMountPath},
+						taskScriptsDirEnv(),
 						taskParamEnvVar("HERMETO_IMAGE", "hermeto-image"),
 						taskParamEnvVar("OCI_REPO_IMAGE", "oci-repo-image"),
 						taskParamEnvVar("HERMETO_PREFETCH", "hermeto-prefetch"),
@@ -1056,6 +1087,11 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 						{
 							Name:      VolumeNameBuildCache,
 							MountPath: BuildCacheMountPath,
+						},
+						{
+							Name:      VolumeNameSeed,
+							MountPath: SeedMountPath,
+							ReadOnly:  true,
 						},
 						scriptsVolumeMount(),
 					},
@@ -1615,6 +1651,24 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 					},
 				},
 				{
+					Name:        "seed-ref",
+					Type:        tektonv1.ParamTypeString,
+					Description: "Digest reference of the shared osbuild seed mounted at the seed volume, or empty for none",
+					Default: &tektonv1.ParamValue{
+						Type:      tektonv1.ParamTypeString,
+						StringVal: "",
+					},
+				},
+				{
+					Name:        "seed-publish-ref",
+					Type:        tektonv1.ParamTypeString,
+					Description: "Registry reference this build publishes its build root to as a seed, or empty for none",
+					Default: &tektonv1.ParamValue{
+						Type:      tektonv1.ParamTypeString,
+						StringVal: "",
+					},
+				},
+				{
 					Name:        "custom-defines",
 					Type:        tektonv1.ParamTypeString,
 					Description: "Newline-separated custom build definitions (key=value pairs)",
@@ -1712,6 +1766,7 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 								"export-oci", "builder-image", "cluster-registry-route",
 								"container-ref", "rebuild-builder", "builder-cache-policy", "use-persistent-cache",
 								"yq-helper-image", "hermeto-image", "oci-repo-image", "hermeto-prefetch", "resolve-only", "secure-build", "reproducible", "restore-sources-ref", "insecure-registry",
+								"seed-ref", "seed-publish-ref",
 							),
 							traceIDPipelineParam(),
 						)...,
