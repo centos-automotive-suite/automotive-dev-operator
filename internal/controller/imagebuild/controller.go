@@ -1217,7 +1217,7 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 	if err != nil {
 		return err
 	}
-	seed, err := r.resolveSeed(ctx, imageBuild)
+	seed, err := r.resolveSeed(ctx, imageBuild, operatorConfig.Spec.OSBuilds)
 	if err != nil {
 		return err
 	}

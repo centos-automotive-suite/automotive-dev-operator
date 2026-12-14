@@ -925,6 +925,11 @@ type OSBuildsConfig struct {
 	// +optional
 	BuilderCacheTTL string `json:"builderCacheTTL,omitempty"`
 
+	// SharedBuildCache configures the cache of osbuild build roots that image,
+	// package and bootc builds share through the aib-seed ImageStream.
+	// +optional
+	SharedBuildCache *SharedBuildCacheConfig `json:"sharedBuildCache,omitempty"`
+
 	// MaxBuildTTL is the maximum TTL that users can request for individual builds.
 	// Build requests specifying a TTL greater than this value are rejected.
 	// Set to "0" for no maximum. Uses Go duration format (e.g. "168h" for 1 week).
@@ -937,6 +942,15 @@ type OSBuildsConfig struct {
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	RegistryTokenLifetimeSeconds int64 `json:"registryTokenLifetimeSeconds,omitempty"`
+}
+
+// SharedBuildCacheConfig configures the shared build cache: the build roots
+// that builds publish to the aib-seed ImageStream and mount from it.
+type SharedBuildCacheConfig struct {
+	// Enabled lets builds mount and publish the shared build cache. Turning it
+	// off keeps the cache's images.
+	// +kubebuilder:default=true
+	Enabled bool `json:"enabled"`
 }
 
 // CertificateSourceRef references a Secret or ConfigMap that contains trusted CA certificates.
@@ -991,6 +1005,12 @@ func (c *OSBuildsConfig) GetBuilderCacheTTL() (time.Duration, error) {
 		return 0, fmt.Errorf("invalid builderCacheTTL %q", value)
 	}
 	return ttl, nil
+}
+
+// SharedBuildCacheEnabled reports whether builds use the shared build cache,
+// which is on unless an OperatorConfig turns it off.
+func (c *OSBuildsConfig) SharedBuildCacheEnabled() bool {
+	return c == nil || c.SharedBuildCache == nil || c.SharedBuildCache.Enabled
 }
 
 // GetMaxBuildTTL returns the max build TTL string, or empty if no max is set

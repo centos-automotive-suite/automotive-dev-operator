@@ -15,10 +15,11 @@ import (
 
 // resolveSeed decides a build's seed. A build a seed applies to is offered
 // the seed published for its tag, and publishes its build root to that tag
-// if the seed lacks it. Other builds, and every build on a cluster without the
-// ImageStream API, have none (nil).
-func (r *ImageBuildReconciler) resolveSeed(ctx context.Context, build *automotivev1alpha1.ImageBuild) (*automotivev1alpha1.BuildSeedStatus, error) {
-	if !seed.Applies(&build.Spec) {
+// if the seed lacks it. Other builds, every build while config turns the
+// shared build cache off, and every build on a cluster without the
+// ImageStream API have none (nil).
+func (r *ImageBuildReconciler) resolveSeed(ctx context.Context, build *automotivev1alpha1.ImageBuild, config *automotivev1alpha1.OSBuildsConfig) (*automotivev1alpha1.BuildSeedStatus, error) {
+	if !seed.Applies(&build.Spec) || !config.SharedBuildCacheEnabled() {
 		return nil, nil
 	}
 	tag := seed.Tag(&build.Spec)
