@@ -1233,7 +1233,7 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 		manifestConfigMap: manifestConfigMapName(imageBuild),
 		flashAuthSecret:   flashAuthSecret,
 		cacheAffinity:     cacheAffinity,
-		seed:              r.resolveSeed(ctx, imageBuild),
+		seed:              r.resolveSeed(ctx, imageBuild, operatorConfig.Spec.OSBuilds),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to plan PipelineRun: %w", err)

@@ -733,6 +733,20 @@ spec:
                       RuntimeClassName specifies the runtime class to use for the build pod
                       More info: https://kubernetes.io/docs/concepts/containers/runtime-class/
                     type: string
+                  sharedBuildCache:
+                    description: |-
+                      SharedBuildCache configures the cache of osbuild build roots that
+                      package and bootc builds share through the aib-seed ImageStream.
+                    properties:
+                      enabled:
+                        default: true
+                        description: |-
+                          Enabled lets builds mount and publish the shared build cache. Turning it
+                          off keeps the cache's images.
+                        type: boolean
+                    required:
+                    - enabled
+                    type: object
                   storageClass:
                     description: |-
                       StorageClass specifies the storage class for build PVCs
