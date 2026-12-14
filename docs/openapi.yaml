@@ -833,7 +833,6 @@ components:
           description: Omission uses the server default.
           enum:
             - package
-            - image
             - bootc
             - disk
             - ""

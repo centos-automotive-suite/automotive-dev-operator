@@ -94,10 +94,9 @@ spec:
                     type: boolean
                   buildMode:
                     description: BuildMode indicates the AIB build mode used (bootc,
-                      image, package)
+                      package)
                     enum:
                     - bootc
-                    - image
                     - package
                     type: string
                   distro:

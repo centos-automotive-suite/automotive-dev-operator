@@ -50,7 +50,7 @@ spec:
   aib:
     distro: autosd
     target: qemu
-    mode: image
+    mode: package
     manifest: |
       name: ttl-default-test
 `, buildName, testNamespace, arch)
@@ -99,7 +99,7 @@ spec:
   aib:
     distro: autosd
     target: qemu
-    mode: image
+    mode: package
     manifest: |
       name: expiry-test
 `, buildName, testNamespace, arch)

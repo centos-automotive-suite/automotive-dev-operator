@@ -69,7 +69,6 @@ bin/caib build-dev simple.aib.yml \
   --name "$BUILD_NAME" \
   --arch arm64 \
   --target qemu \
-  --mode image \
   --format qcow2 \
   --compress gzip \
   --push "$PUSH_IMAGE" \

@@ -11,7 +11,7 @@ func TestResolveRequest(t *testing.T) {
 		valid  bool
 	}{
 		{"valid", func(r *buildcontract.BuildRequest) {}, true},
-		{"image assembly", func(r *buildcontract.BuildRequest) { r.Mode = buildcontract.ModeImage }, false},
+		{"bootc", func(r *buildcontract.BuildRequest) { r.Mode = buildcontract.ModeBootc }, false},
 		{"input lock", func(r *buildcontract.BuildRequest) { r.Lockfile = `{"version":1}` }, false},
 		{"restore", func(r *buildcontract.BuildRequest) { r.RestoreSourcesRef = "registry/sources:latest" }, false},
 		{"flash", func(r *buildcontract.BuildRequest) { r.FlashEnabled = true }, false},

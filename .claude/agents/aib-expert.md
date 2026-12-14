@@ -36,13 +36,13 @@ AIB (automotive-image-builder) is a tool for creating automotive OS images based
 
 **Primary Commands:**
 - `aib` - Main command for bootc container and disk image builds
-- `aib-dev` - Development command for ostree and package-based images
+- `aib-dev` - Development command for package-based images
 
 **Build Pipeline:**
 1. **Manifest Processing** - Parse .aib.yml, validate schema, resolve variables
 2. **Dependency Resolution** - Resolve RPM packages, repos, container images
 3. **Build Environment Setup** - Prepare build root, mount points, package caches
-4. **Image Construction** - Execute build using selected backend (bootc, ostree, or package)
+4. **Image Construction** - Execute build using selected backend (bootc or package)
 5. **Post-processing** - Apply customizations, generate artifacts
 
 ## AIB CLI Deep Dive
@@ -82,12 +82,11 @@ aib-dev build [OPTIONS] <manifest.aib.yml> <output-file>
 
 # Examples
 aib-dev build --distro autosd --format qcow2 manifest.aib.yml disk.qcow2
-aib-dev build --distro autosd --format raw --mode package manifest.aib.yml disk.raw
+aib-dev build --distro autosd --format raw manifest.aib.yml disk.raw
 ```
 
-**Build Modes:**
-- **image mode**: Creates ostree-based images (mutable but versioned)
-- **package mode**: Creates traditional package-based images (fully mutable)
+**Build Mode:** aib-dev builds package mode only: traditional, fully mutable
+package-based images. AIB no longer has the ostree-based image mode.
 
 **Internal Process:**
 1. **Build Root Creation** - Sets up clean build environment
@@ -130,12 +129,6 @@ AIB uses different backends depending on build type:
 - **Base Image**: Starts from bootc-compatible base (CentOS/AutoSD)
 - **Layer Management**: Optimizes container layers for size
 - **Registry Integration**: Handles push/pull operations with authentication
-
-#### OSTree Backend (aib-dev image mode)
-- **Repository Management**: Creates/manages ostree repositories
-- **Commit Creation**: Generates ostree commits with metadata
-- **Branch Management**: Handles ostree branch references
-- **Atomic Updates**: Supports rpm-ostree for package layering
 
 #### Package Backend (aib-dev package mode)
 - **DNF Integration**: Direct package installation using dnf/yum

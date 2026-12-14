@@ -136,16 +136,8 @@ var _ = Describe("Internal Registry", func() {
 	Describe("Mode helpers", func() {
 		It("should identify bootc mode", func() {
 			Expect(buildcontract.ModeBootc.IsBootc()).To(BeTrue())
-			Expect(buildcontract.ModeImage.IsBootc()).To(BeFalse())
 			Expect(buildcontract.ModePackage.IsBootc()).To(BeFalse())
 			Expect(buildcontract.ModeDisk.IsBootc()).To(BeFalse())
-		})
-
-		It("should identify traditional modes", func() {
-			Expect(buildcontract.ModeImage.IsTraditional()).To(BeTrue())
-			Expect(buildcontract.ModePackage.IsTraditional()).To(BeTrue())
-			Expect(buildcontract.ModeBootc.IsTraditional()).To(BeFalse())
-			Expect(buildcontract.ModeDisk.IsTraditional()).To(BeFalse())
 		})
 	})
 

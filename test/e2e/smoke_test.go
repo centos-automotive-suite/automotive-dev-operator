@@ -205,7 +205,7 @@ spec:
   aib:
     distro: autosd
     target: qemu
-    mode: image
+    mode: package
     manifest: |
       name: smoke-test
 `, buildName, testNamespace, arch)
@@ -295,7 +295,7 @@ spec:
   aib:
     distro: autosd
     target: qemu
-    mode: image
+    mode: package
     manifest: |
       name: invalid-test
 `, buildName, testNamespace, arch)
@@ -338,7 +338,7 @@ spec:
   aib:
     distro: autosd
     target: qemu
-    mode: image
+    mode: package
     manifest: |
       name: cleanup-test
 `, imageBuildName, testNamespace, arch)

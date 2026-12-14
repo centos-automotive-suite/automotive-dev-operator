@@ -401,7 +401,7 @@ func TestResolvedExportFormatForCatalog(t *testing.T) {
 		{
 			name: "disk-only build shows resolved format",
 			spec: automotivev1alpha1.ImageBuildSpec{
-				AIB: &automotivev1alpha1.AIBSpec{Mode: "image"},
+				AIB: &automotivev1alpha1.AIBSpec{Mode: "package"},
 				Export: &automotivev1alpha1.ExportSpec{
 					Format: "simg",
 					Disk:   &automotivev1alpha1.DiskExport{OCI: "quay.io/test/disk:latest"},
@@ -414,7 +414,7 @@ func TestResolvedExportFormatForCatalog(t *testing.T) {
 		{
 			name: "disk-only build uses status resolved format over spec",
 			spec: automotivev1alpha1.ImageBuildSpec{
-				AIB: &automotivev1alpha1.AIBSpec{Mode: "image"},
+				AIB: &automotivev1alpha1.AIBSpec{Mode: "package"},
 				Export: &automotivev1alpha1.ExportSpec{
 					Format: "qcow2",
 					Disk:   &automotivev1alpha1.DiskExport{OCI: "quay.io/test/disk:latest"},
@@ -427,7 +427,7 @@ func TestResolvedExportFormatForCatalog(t *testing.T) {
 		{
 			name: "image mode with container push still shows oci",
 			spec: automotivev1alpha1.ImageBuildSpec{
-				AIB: &automotivev1alpha1.AIBSpec{Mode: "image"},
+				AIB: &automotivev1alpha1.AIBSpec{Mode: "package"},
 				Export: &automotivev1alpha1.ExportSpec{
 					Container: "quay.io/test/img:latest",
 					Format:    "simg",

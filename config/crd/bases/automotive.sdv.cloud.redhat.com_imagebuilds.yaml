@@ -133,11 +133,10 @@ spec:
                       when writing it to disk before invoking automotive-image-builder
                     type: string
                   mode:
-                    default: image
+                    default: package
                     description: Mode specifies the build mode
                     enum:
                     - package
-                    - image
                     - bootc
                     - disk
                     type: string

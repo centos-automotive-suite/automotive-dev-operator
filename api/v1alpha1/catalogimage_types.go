@@ -101,8 +101,8 @@ type CatalogImageMetadata struct {
 	// +optional
 	Bootc bool `json:"bootc,omitempty"`
 
-	// BuildMode indicates the AIB build mode used (bootc, image, package)
-	// +kubebuilder:validation:Enum=bootc;image;package
+	// BuildMode indicates the AIB build mode used (bootc, package)
+	// +kubebuilder:validation:Enum=bootc;package
 	// +optional
 	BuildMode string `json:"buildMode,omitempty"`
 

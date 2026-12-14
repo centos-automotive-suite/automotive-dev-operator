@@ -213,7 +213,7 @@ func estimateBuildSteps(build *automotivev1alpha1.ImageBuild, hasClusterRegistry
 		total++
 	}
 
-	if build.Spec.GetBuildDiskImage() || mode == buildcontract.ModeImage || mode == buildcontract.ModePackage || mode == buildcontract.ModeDisk {
+	if build.Spec.GetBuildDiskImage() || mode == buildcontract.ModePackage || mode == buildcontract.ModeDisk {
 		total++
 	}
 

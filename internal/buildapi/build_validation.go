@@ -243,7 +243,7 @@ func applyBuildDefaults(req *buildcontract.BuildRequest) error {
 	}
 	// ExportFormat validation removed - allow AIB to handle format validation
 	if !req.Mode.IsValid() {
-		return fmt.Errorf("mode cannot be empty")
+		return fmt.Errorf("invalid mode %q: must be bootc, package or disk", req.Mode)
 	}
 	if req.AutomotiveImageBuilder == "" {
 		req.AutomotiveImageBuilder = automotivev1alpha1.DefaultAutomotiveImageBuilderImage

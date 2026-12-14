@@ -68,12 +68,11 @@ caib image build manifest.aib.yml \
 
 ### Build a Development (Non-Bootc) Image
 
-Build an ostree-based or package-based disk image for development:
+Build a package-based disk image for development:
 
 ```bash
 caib image build-dev manifest.aib.yml \
   --arch arm64 \
-  --mode image \
   --format qcow2 \
   -o ./output/disk.qcow2
 ```
@@ -301,7 +300,7 @@ caib image disk quay.io/myorg/my-os:v1 \
 
 ### image build-dev
 
-Builds a disk image (ostree or package-based) for development workflows. Creates standalone disk images without bootc container integration.
+Builds a package-based disk image for development workflows. Creates standalone disk images without bootc container integration.
 
 ```bash
 caib image build-dev <manifest.aib.yml> [flags]
@@ -312,7 +311,6 @@ caib image build-dev <manifest.aib.yml> [flags]
 **Required flags:**
 | Flag | Description |
 |------|-------------|
-| `--mode` | Build mode: `image` (ostree) or `package` |
 | `--format` | Export format: `qcow2`, `raw`, `simg`, etc. |
 
 **Optional flags:**
@@ -356,17 +354,15 @@ caib image build-dev <manifest.aib.yml> [flags]
 **Examples:**
 
 ```bash
-# Build ostree-based image and download
+# Build and download
 caib image build-dev my-manifest.aib.yml \
   --arch arm64 \
-  --mode image \
   --format qcow2 \
   -o ./disk.qcow2
 
 # Build and push to OCI registry (requires REGISTRY_USERNAME/REGISTRY_PASSWORD env vars)
 caib image build-dev my-manifest.aib.yml \
   --arch arm64 \
-  --mode image \
   --format qcow2 \
   --push quay.io/myorg/disk-image:v1.0
 ```
@@ -631,7 +627,7 @@ caib image cancel <build-name> [flags]
 | Output | Container image (+ optional disk) | Disk image only |
 | Update mechanism | `bootc switch/upgrade` | Requires re-imaging |
 | Use case | OTA-updatable systems | Development/standalone disk images |
-| Mode | Always `bootc` | `image` or `package` |
+| Mode | Always `bootc` | Always `package` |
 
 ## Building from Git
 
@@ -651,7 +647,7 @@ caib image build images/demo.aib.yml \
 
 caib image build-dev images/dev.aib.yml \
   --git-url https://git.example.com/team/os.git \
-  --git-ref main --mode package -o dev.raw
+  --git-ref main -o dev.raw
 ```
 
 For a private repository, a cluster administrator must create a `kubernetes.io/basic-auth` Secret in the build namespace. The Secret must have `tekton.dev/git-0` set to the repository's HTTPS origin and `automotive.sdv.cloud.redhat.com/requested-by` set to the requesting identity as reported by the API. The API checks both annotations; the controller enforces the host binding for ImageBuild resources created directly. The CLI does not create this Secret.

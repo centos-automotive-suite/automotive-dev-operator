@@ -55,7 +55,7 @@ func TestManifestBuildSubmission(t *testing.T) {
 				defer srv.Close()
 				opts := newTestOpts()
 				opts.Connection.ServerURL, opts.Connection.AuthToken = srv.URL, "test-token"
-				opts.Build.Name, opts.Build.Mode = "test-build", "package"
+				opts.Build.Name = "test-build"
 				opts.Build.BuilderImage, opts.Build.RebuildBuilder = "builder.example/image:latest", true
 				opts.Build.BuilderCachePolicy = "reuse"
 				opts.Build.AIBExtraArgs, opts.Build.CustomDefs = []string{"user-arg"}, []string{"user=value"}

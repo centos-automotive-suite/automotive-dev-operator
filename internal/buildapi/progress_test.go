@@ -113,7 +113,7 @@ func TestBuildProgressAcrossPodTransitions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			build := &automotivev1alpha1.ImageBuild{
 				Spec: automotivev1alpha1.ImageBuildSpec{
-					AIB:       &automotivev1alpha1.AIBSpec{Mode: "image"},
+					AIB:       &automotivev1alpha1.AIBSpec{Mode: "package"},
 					SecretRef: "registry-auth",
 					Export:    &automotivev1alpha1.ExportSpec{Disk: &automotivev1alpha1.DiskExport{OCI: "registry.example/test"}},
 				},
@@ -133,7 +133,7 @@ func TestBuildProgressAcrossPodTransitions(t *testing.T) {
 func TestBuildProgressIncludesS3BeforeItsPodExists(t *testing.T) {
 	build := &automotivev1alpha1.ImageBuild{
 		Spec: automotivev1alpha1.ImageBuildSpec{
-			AIB: &automotivev1alpha1.AIBSpec{Mode: "image"},
+			AIB: &automotivev1alpha1.AIBSpec{Mode: "package"},
 			Export: &automotivev1alpha1.ExportSpec{Disk: &automotivev1alpha1.DiskExport{
 				S3: &automotivev1alpha1.S3Export{Bucket: "test-bucket"},
 			}},

@@ -10,7 +10,7 @@ spec:
   target: "edge-simplified-installer"
   architecture: "aarch64"
   exportFormat: "iso"
-  mode: "image"
+  mode: "package"
   version: "2.0.1"
   description: "Fedora 40 Edge Simplified Installer for ARM64"
   tags:
@@ -47,7 +47,7 @@ spec:
   target: "edge-commit"
   architecture: "x86_64"
   exportFormat: "image"
-  mode: "image"
+  mode: "package"
   version: "3.1.0"
   description: "CentOS Stream 9 Edge Commit stored in Container Registry"
   tags:

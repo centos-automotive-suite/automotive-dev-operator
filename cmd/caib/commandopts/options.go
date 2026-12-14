@@ -84,7 +84,6 @@ type Build struct {
 	Target                 string
 	Architecture           string
 	ExportFormat           string
-	Mode                   string
 	AutomotiveImageBuilder string
 	StorageClass           string
 	CustomDefs             []string

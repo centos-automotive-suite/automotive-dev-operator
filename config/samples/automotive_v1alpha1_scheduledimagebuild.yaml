@@ -23,7 +23,7 @@ spec:
       aib:
         distro: autosd
         target: qemu
-        mode: image
+        mode: package
         manifest: |
           name: qa
           content:

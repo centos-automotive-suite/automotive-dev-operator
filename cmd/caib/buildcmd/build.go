@@ -797,17 +797,6 @@ func resolveRepoFlags(extraRepos []string, localRepoFlag string) (workspaceRepos
 	return workspaceRepos, []string{localRef}, true, "", nil
 }
 
-func parseDevMode(mode string) (buildcontract.Mode, error) {
-	switch mode {
-	case "image":
-		return buildcontract.ModeImage, nil
-	case "package":
-		return buildcontract.ModePackage, nil
-	default:
-		return "", fmt.Errorf("invalid --mode %q (expected: %q or %q)", mode, buildcontract.ModeImage, buildcontract.ModePackage)
-	}
-}
-
 func (h *Handler) resolveManifestBuildName(manifestPath string) error {
 	if h.opts.Build.Name != "" {
 		return common.ValidateBuildName(h.opts.Build.Name)
@@ -1014,7 +1003,7 @@ func (h *Handler) validateBuildDevOptions(manifestPath string) error {
 	return h.validateSecurityFlags()
 }
 
-// RunBuildDev handles `caib image build-dev` (traditional ostree/package builds).
+// RunBuildDev handles `caib image build-dev` (package-based builds).
 func (h *Handler) RunBuildDev(cmd *cobra.Command, args []string) {
 	h.applyWaitFollowDefaults(cmd, true)
 
@@ -1087,11 +1076,7 @@ func (h *Handler) runManifestBuild(ctx context.Context, cmd *cobra.Command, mani
 	exportFormat := h.opts.Build.DiskFormat
 	pushFlag := "--push-disk"
 	if development {
-		mode, err = parseDevMode(h.opts.Build.Mode)
-		if err != nil {
-			h.handleError(err)
-			return
-		}
+		mode = buildcontract.ModePackage
 		exportFormat = h.opts.Build.ExportFormat
 		pushFlag = "--push"
 	}
