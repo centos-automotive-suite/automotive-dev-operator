@@ -686,7 +686,7 @@ func (a *APIServer) setupInternalRegistryBuild(
 	// When ContainerPush is already set (hybrid: external container push),
 	// keep it and only generate internal URLs for what's missing.
 	externalContainerPush := req.ContainerPush != ""
-	if req.Mode.IsBootc() {
+	if req.Mode.IsBootc() && !req.ResolveOnly {
 		if !externalContainerPush {
 			bootcTag := tag
 			if bootcTag == "" {
@@ -706,7 +706,8 @@ func (a *APIServer) setupInternalRegistryBuild(
 			req.ExportOCI = generateRegistryImageRef(defaultInternalRegistryURL, namespace, imageName, diskTag)
 		}
 	} else {
-		// Traditional/disk modes: push disk image as OCI artifact
+		// Traditional and disk builds push their disk image, and resolutions
+		// in any mode their lockfile, as an OCI artifact.
 		diskTag := tag
 		if diskTag == "" {
 			diskTag = "disk"

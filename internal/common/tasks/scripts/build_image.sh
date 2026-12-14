@@ -205,7 +205,7 @@ validate_config() {
   fi
   validate_boolean "resolve-only" "$RESOLVE_ONLY"
   if [ "$RESOLVE_ONLY" = "true" ]; then
-    [ "$BUILD_MODE" = "package" ] || fail "resolve-only requires package mode"
+    [ "$BUILD_MODE" = "package" ] || [ "$BUILD_MODE" = "bootc" ] || fail "resolve-only requires package or bootc mode"
     [ "$SECURE_BUILD" = "false" ] && [ "$REPRODUCIBLE" = "false" ] && [ -z "$RESTORE_SOURCES_REF" ] || fail "resolve-only cannot consume restored or reproducible inputs"
   fi
   validate_boolean "hermeto-prefetch" "$HERMETO_PREFETCH"

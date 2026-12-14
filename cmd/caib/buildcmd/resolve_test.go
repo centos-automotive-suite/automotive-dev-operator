@@ -167,6 +167,7 @@ func TestResolveSubmitsClusterOperation(t *testing.T) {
 			opts.Build.Target = "qemu"
 			opts.Build.Name = "resolve-test"
 			opts.Build.AutomotiveImageBuilder = "quay.io/example/aib:latest"
+			opts.Build.Mode = "package"
 			opts.Output.Timeout = 1
 			opts.Build.TTL = "0"
 			opts.Build.DefineFiles = []string{}
@@ -389,6 +390,49 @@ func TestResolveForwardsWorkspaceRepos(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got.ExtraRepos, tc.extra) || got.LocalWorkspaceRepo != tc.local {
 				t.Fatalf("workspace repos not forwarded: extra=%v local=%q", got.ExtraRepos, got.LocalWorkspaceRepo)
+			}
+		})
+	}
+}
+
+func TestResolveSubmitsMode(t *testing.T) {
+	for _, mode := range []buildcontract.Mode{buildcontract.ModePackage, buildcontract.ModeBootc} {
+		t.Run(string(mode), func(t *testing.T) {
+			manifest := filepath.Join(t.TempDir(), "example.aib.yml")
+			if err := os.WriteFile(manifest, []byte("name: example\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var got buildcontract.BuildRequest
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/builds" {
+					_, _ = fmt.Fprint(w, `{}`)
+					return
+				}
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Error(err)
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprint(w, `{"error":"stop"}`)
+			}))
+			defer srv.Close()
+			opts := newTestOpts()
+			opts.Connection.ServerURL = srv.URL
+			opts.Connection.AuthToken = "test-token"
+			opts.Build.Architecture = "arm64"
+			opts.Build.Distro = "autosd"
+			opts.Build.Target = "qemu"
+			opts.Build.Name = "resolve-test"
+			opts.Build.Mode = string(mode)
+			opts.Output.Timeout = 1
+			opts.Build.DefineFiles = []string{}
+			opts.Build.CustomDefs = []string{}
+			err := NewHandler(opts).resolveLockfile(context.Background(), &cobra.Command{}, manifest)
+			if err == nil || !strings.Contains(err.Error(), "stop") {
+				t.Fatalf("err = %v", err)
+			}
+			if got.Mode != mode {
+				t.Fatalf("mode = %q, want %q", got.Mode, mode)
 			}
 		})
 	}

@@ -195,6 +195,8 @@ after writing the lockfile, prints the flags to build with.
 AIB matches each locked depsolve by its request, which includes the repository
 list and priorities but not the image reference:
 
+- Resolve for the mode you build in: the default `--mode package` for
+  `caib image build-dev`, or `--mode bootc` for `caib image build`.
 - Use the same flag for resolution and build. Switching between `--local-repo`
   and `--extra-repo oci:`, or adding a repository to a lockfile resolved without
   it, is a lockfile miss.

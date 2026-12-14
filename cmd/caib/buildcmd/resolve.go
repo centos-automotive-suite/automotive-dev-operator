@@ -129,7 +129,7 @@ func (h *Handler) resolveLockfile(ctx context.Context, cmd *cobra.Command, manif
 		Name:                   h.opts.Build.Name,
 		Manifest:               string(manifest),
 		ManifestFileName:       filepath.Base(manifestPath),
-		Mode:                   buildcontract.ModePackage,
+		Mode:                   buildcontract.Mode(h.opts.Build.Mode),
 		ResolveOnly:            true,
 		Distro:                 buildcontract.Distro(h.opts.Build.Distro),
 		Target:                 buildcontract.Target(h.opts.Build.Target),

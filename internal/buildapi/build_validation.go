@@ -155,8 +155,9 @@ func validateResolveOnlyRequest(req *buildcontract.BuildRequest) error {
 	if !req.ResolveOnly {
 		return nil
 	}
-	if req.Mode != buildcontract.ModePackage {
-		return fmt.Errorf("resolveOnly requires package mode")
+	// aib resolve locks bootc depsolves and aib-dev resolve package ones.
+	if req.Mode != buildcontract.ModePackage && req.Mode != buildcontract.ModeBootc {
+		return fmt.Errorf("resolveOnly requires package or bootc mode")
 	}
 	if req.Lockfile != "" || req.RestoreSourcesRef != "" || req.Reproducible || req.SecureBuild || req.BuildDiskImage || req.FlashEnabled || req.ContainerRef != "" || req.ContainerPush != "" {
 		return fmt.Errorf("resolveOnly cannot be combined with a lockfile, restored sources, secure/reproducible builds, flashing, or container operations")
