@@ -372,12 +372,19 @@ jobs:
                   make kustomize
                   pushd config/manager >/dev/null
                   ../../bin/kustomize edit set image controller=${{ env.OPERATOR_IMAGE }}:${TAG}
+                  # The operator runs the workspace agent and the build task's scripts from
+                  # OPERATOR_IMAGE, so that has to be this release as well.
+                  sed -i "s|value: quay.io/rh-sdv-cloud/automotive-dev-operator:latest|value: ${{ env.OPERATOR_IMAGE }}:${TAG}|" manager.yaml build_controller.yaml
                   popd >/dev/null
                   pushd config/build-api >/dev/null
                   ../../bin/kustomize edit set image controller=${{ env.OPERATOR_IMAGE }}:${TAG}
                   popd >/dev/null
                   mkdir -p dist
                   ./bin/kustomize build config/default > dist/install-${TAG}.yaml
+                  if grep -n 'automotive-dev-operator:latest' dist/install-${TAG}.yaml; then
+                      echo "the installer still refers to the operator's :latest image" >&2
+                      exit 1
+                  fi
 
             - name: Create Release
               id: create_release
