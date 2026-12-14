@@ -616,6 +616,13 @@ spec:
                   PreviousPhase is the phase the build was in before transitioning to Expired.
                   Used to determine whether an expired build originally succeeded or failed.
                 type: string
+              publishedSeed:
+                description: |-
+                  PublishedSeed is the digest reference of the seed this build published:
+                  the seed it was offered, or none, plus its own build root. It is empty
+                  when the build reused its build root, used a repository of its own,
+                  found its build root already on the tag, or could not publish.
+                type: string
               pvcName:
                 description: PVCName is the name of the PVC where the artifact is
                   stored
@@ -626,6 +633,44 @@ spec:
                   Persisted so the push task uses the same format even if the
                   aib-target-defaults ConfigMap changes between build and push.
                 type: string
+              seed:
+                description: |-
+                  Seed records the shared osbuild seed the build was offered and what
+                  osbuild did with it. It is absent for builds no seed applies to:
+                  secure, reproducible, disk and lockfile-only builds, and builds with a
+                  workspace cache or restored sources. A build that ran without the shared
+                  build cache because its ImageStream could not be read or created has none
+                  either.
+                properties:
+                  image:
+                    description: |-
+                      Image is the digest reference of the seed the build was given. It is
+                      empty when no seed was published for Tag.
+                    type: string
+                  message:
+                    description: Message explains a rejection or a miss.
+                    maxLength: 1024
+                    type: string
+                  result:
+                    description: |-
+                      SeedResult is what became of the shared osbuild seed for a build's distro,
+                      architecture, kind of build and AIB image.
+                    enum:
+                    - Unavailable
+                    - Offered
+                    - Rejected
+                    - Hit
+                    - Miss
+                    type: string
+                  tag:
+                    description: |-
+                      Tag is the seed's tag in the aib-seed ImageStream: the build's distro,
+                      architecture, kind of build and AIB image.
+                    type: string
+                required:
+                - result
+                - tag
+                type: object
               sourceCommit:
                 description: SourceCommit pins the checkout for this build and any
                   execution retries.
