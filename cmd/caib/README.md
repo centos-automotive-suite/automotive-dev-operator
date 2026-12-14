@@ -647,7 +647,7 @@ caib image build images/demo.aib.yml \
 
 caib image build-dev images/dev.aib.yml \
   --git-url https://git.example.com/team/os.git \
-  --git-ref main --mode package -o dev.raw
+  --git-ref main -o dev.raw
 ```
 
 For a private repository, a cluster administrator must create a `kubernetes.io/basic-auth` Secret in the build namespace. The Secret must have `tekton.dev/git-0` set to the repository's HTTPS origin and `automotive.sdv.cloud.redhat.com/requested-by` set to the requesting identity as reported by the API. The API checks both annotations; the controller enforces the host binding for ImageBuild resources created directly. The CLI does not create this Secret.
