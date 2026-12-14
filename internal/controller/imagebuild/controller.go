@@ -221,6 +221,8 @@ type hydrateJob struct {
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups="",namespace=system,resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",namespace=system,resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get
 // +kubebuilder:rbac:groups="",namespace=system,resources=secrets,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",namespace=system,resources=serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",namespace=system,resources=serviceaccounts/token,resourceNames=ado-registry-pull,verbs=create
@@ -304,6 +306,11 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		} else if cleanupErr := r.cleanupTransientSecrets(ctx, imageBuild, r.Log); cleanupErr != nil {
 			log.Error(cleanupErr, "Failed to cleanup transient secrets, will retry")
 			phaseResult = ctrl.Result{RequeueAfter: secretCleanupRequeue}
+		} else if wait, cleanupErr := r.cleanupWorkspaceBuild(ctx, imageBuild); cleanupErr != nil {
+			log.Error(cleanupErr, "Failed to clean up the workspace build, will retry")
+			phaseResult = ctrl.Result{RequeueAfter: secretCleanupRequeue}
+		} else {
+			phaseResult = ctrl.Result{RequeueAfter: wait}
 		}
 	default:
 		log.Info("Unknown phase", "phase", imageBuild.Status.Phase)
@@ -315,6 +322,9 @@ func (r *ImageBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if phaseErr != nil {
 		if stderrors.Is(phaseErr, errTerminalResultsPending) {
 			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
+		if stderrors.Is(phaseErr, errBuildCacheUnbound) {
+			return r.waitForBuildCache(ctx, imageBuild, phaseErr)
 		}
 		return phaseResult, phaseErr
 	}
@@ -464,6 +474,9 @@ func (r *ImageBuildReconciler) handleInitialState(
 
 	if imageBuild.Spec.GetInputFilesServer() {
 		if err := r.createUploadPod(ctx, imageBuild); err != nil {
+			if failed, statusErr := r.failOnTerminalConfig(ctx, imageBuild, err); failed {
+				return ctrl.Result{}, statusErr
+			}
 			return ctrl.Result{}, fmt.Errorf("failed to create upload server: %w", err)
 		}
 		if err := r.updateStatus(ctx, imageBuild, phaseUploading, "Waiting for file uploads"); err != nil {
@@ -873,8 +886,8 @@ func (r *ImageBuildReconciler) updateExpiresAt(
 	return r.Status().Update(ctx, fresh)
 }
 
-// secretCleanupRequeue is the interval for retrying transient secret deletion
-// in terminal state handlers.
+// secretCleanupRequeue is the interval for retrying the deletion of transient
+// secrets and of a workspace build's run and PVCs in terminal state handlers.
 const secretCleanupRequeue = 30 * time.Second
 
 func (r *ImageBuildReconciler) handleCompletedState(
@@ -884,7 +897,50 @@ func (r *ImageBuildReconciler) handleCompletedState(
 	if err := r.cleanupTransientSecrets(ctx, imageBuild, r.Log); err != nil {
 		return ctrl.Result{RequeueAfter: secretCleanupRequeue}
 	}
-	return ctrl.Result{}
+	wait, err := r.cleanupWorkspaceBuild(ctx, imageBuild)
+	if err != nil {
+		r.buildLogger(imageBuild).Error(err, "Failed to clean up the workspace build, will retry")
+		return ctrl.Result{RequeueAfter: secretCleanupRequeue}
+	}
+	return ctrl.Result{RequeueAfter: wait}
+}
+
+// finishedRunGrace is how long a finished workspace build keeps its
+// PipelineRun. Deleting the run deletes its task pods, and a client following
+// the build's logs reads the last tasks' output from them.
+const finishedRunGrace = 5 * time.Minute
+
+// cleanupWorkspaceBuild deletes what held a finished workspace build's files,
+// finishedRunGrace after it finished: its PipelineRun, whose task pods keep
+// the run's PVC in use until they are gone, and the PVCs labelled with its
+// name, its uploads' and its run's. Other builds keep theirs until they
+// expire, but workspace builds never do. The build's logs go with the task
+// pods. The workspace's build-cache PVC carries no build's name, so it stays.
+// It returns how long until the cleanup is due.
+func (r *ImageBuildReconciler) cleanupWorkspaceBuild(ctx context.Context, imageBuild *automotivev1alpha1.ImageBuild) (time.Duration, error) {
+	if imageBuild.Spec.Workspace == "" {
+		return 0, nil
+	}
+	if wait := finishedRunGrace - time.Since(imageBuild.Status.CompletionTime.Time); wait > 0 {
+		return wait, nil
+	}
+	if name := imageBuild.Status.PipelineRunName; name != "" {
+		run := &tektonv1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: imageBuild.Namespace}}
+		if err := r.Delete(ctx, run); err != nil && !errors.IsNotFound(err) {
+			return 0, fmt.Errorf("deleting PipelineRun %s: %w", name, err)
+		}
+	}
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := r.List(ctx, claims, client.InNamespace(imageBuild.Namespace),
+		client.MatchingLabels{automotivev1alpha1.LabelImageBuildName: imageBuild.Name}); err != nil {
+		return 0, fmt.Errorf("listing the build's PVCs: %w", err)
+	}
+	for i := range claims.Items {
+		if err := r.Delete(ctx, &claims.Items[i]); err != nil && !errors.IsNotFound(err) {
+			return 0, fmt.Errorf("deleting PVC %s: %w", claims.Items[i].Name, err)
+		}
+	}
+	return 0, nil
 }
 
 func (r *ImageBuildReconciler) handleExpiredState(
@@ -925,11 +981,7 @@ func (r *ImageBuildReconciler) handleExpiredState(
 		}
 	}
 	if name := imageBuild.Status.PVCName; name != "" {
-		if name == imageBuild.Spec.BuildCachePVC {
-			log.Info("Skipping PVC deletion: shared build-cache PVC", "pvc", name)
-		} else {
-			deleteObj(&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}, "PVC")
-		}
+		deleteObj(&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}, "PVC")
 	}
 
 	cmName := safeDerivedName(imageBuild.Name, "-manifest")
@@ -1079,6 +1131,16 @@ func (r *ImageBuildReconciler) checkBuildProgress(
 	return ctrl.Result{}, nil
 }
 
+// failOnTerminalConfig fails the build when err is a terminal configuration
+// error, which no retry can fix, and reports whether it did.
+func (r *ImageBuildReconciler) failOnTerminalConfig(ctx context.Context, imageBuild *automotivev1alpha1.ImageBuild, err error) (bool, error) {
+	if !stderrors.Is(err, errTerminalConfig) {
+		return false, nil
+	}
+	msg := strings.TrimSuffix(err.Error(), ": "+errTerminalConfig.Error())
+	return true, r.updateStatus(ctx, imageBuild, phaseFailed, msg)
+}
+
 func (r *ImageBuildReconciler) startNewBuild(
 	ctx context.Context,
 	imageBuild *automotivev1alpha1.ImageBuild,
@@ -1089,12 +1151,8 @@ func (r *ImageBuildReconciler) startNewBuild(
 	// PVC is now created via VolumeClaimTemplate in createBuildPipelineRun
 	// to ensure proper zone affinity with WaitForFirstConsumer
 	if err := r.createBuildPipelineRun(ctx, imageBuild); err != nil {
-		if stderrors.Is(err, errTerminalConfig) {
-			msg := strings.TrimSuffix(err.Error(), ": "+errTerminalConfig.Error())
-			if statusErr := r.updateStatus(ctx, imageBuild, phaseFailed, msg); statusErr != nil {
-				return ctrl.Result{}, statusErr
-			}
-			return ctrl.Result{}, nil
+		if failed, statusErr := r.failOnTerminalConfig(ctx, imageBuild, err); failed {
+			return ctrl.Result{}, statusErr
 		}
 		return ctrl.Result{}, fmt.Errorf("failed to create build PipelineRun: %w", err)
 	}
@@ -1155,6 +1213,10 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 	if err != nil {
 		return err
 	}
+	cacheAffinity, err := r.buildCacheNodeAffinity(ctx, imageBuild)
+	if err != nil {
+		return err
+	}
 	flashAuthSecret := ""
 	if creds != nil {
 		flashAuthSecret = flashOCIAuthSecretName(imageBuild)
@@ -1169,6 +1231,7 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 		flash:             flash,
 		manifestConfigMap: manifestConfigMapName(imageBuild),
 		flashAuthSecret:   flashAuthSecret,
+		cacheAffinity:     cacheAffinity,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to plan PipelineRun: %w", err)
@@ -1662,24 +1725,24 @@ func (r *ImageBuildReconciler) createUploadPod(ctx context.Context, imageBuild *
 		return fmt.Errorf("error checking for existing pod: %w", err)
 	}
 
-	// When a build-cache PVC exists (from --workspace), use it for uploads too
-	// so files land on the same PVC the TaskRun will mount as shared-workspace.
-	var workspacePVCName string
-	if imageBuild.Spec.BuildCachePVC != "" {
-		pvc := &corev1.PersistentVolumeClaim{}
-		if err := r.Get(ctx, types.NamespacedName{
-			Name:      imageBuild.Spec.BuildCachePVC,
-			Namespace: imageBuild.Namespace,
-		}, pvc); err != nil {
-			return fmt.Errorf("buildCachePVC %q is not available: %w", imageBuild.Spec.BuildCachePVC, err)
-		}
-		workspacePVCName = pvc.Name
-	} else {
-		var err error
-		workspacePVCName, err = r.getOrCreateWorkspacePVC(ctx, imageBuild)
-		if err != nil {
-			return err
-		}
+	// Fetch OperatorConfig to inherit nodeSelector and tolerations for the upload pod.
+	operatorConfig := &automotivev1alpha1.OperatorConfig{}
+	if err := r.Get(ctx, types.NamespacedName{Name: "config", Namespace: controllerutils.OperatorNamespace()}, operatorConfig); err != nil && !errors.IsNotFound(err) {
+		return fmt.Errorf("failed to get OperatorConfig: %w", err)
+	}
+	// The upload pod is the first consumer of the per-build PVC, which binds
+	// where the pod runs, so the pod runs where the build can also mount the
+	// workspace's build-cache PVC. Reading it first leaves nothing behind when
+	// the cache is gone.
+	cacheAffinity, err := r.buildCacheNodeAffinity(ctx, imageBuild)
+	if err != nil {
+		return err
+	}
+	// Uploads land on a per-build PVC, which becomes the build's shared workspace.
+	// A workspace's build-cache PVC never does: only the build task mounts it.
+	workspacePVCName, err := r.getOrCreateWorkspacePVC(ctx, imageBuild)
+	if err != nil {
+		return err
 	}
 
 	if imageBuild.Status.PVCName != workspacePVCName {
@@ -1705,13 +1768,6 @@ func (r *ImageBuildReconciler) createUploadPod(ctx context.Context, imageBuild *
 		uploadAgentLabel:                                  agentService,
 	}
 
-	// Fetch OperatorConfig to inherit nodeSelector and tolerations for the upload pod.
-	// This ensures the upload pod (the PVC's first consumer) schedules in the same
-	// availability zone as the build pod.
-	operatorConfig := &automotivev1alpha1.OperatorConfig{}
-	if err := r.Get(ctx, types.NamespacedName{Name: "config", Namespace: controllerutils.OperatorNamespace()}, operatorConfig); err != nil && !errors.IsNotFound(err) {
-		return fmt.Errorf("failed to get OperatorConfig: %w", err)
-	}
 	if err := r.ensureUploadAgentAccess(ctx, imageBuild, agentService); err != nil {
 		return err
 	}
@@ -1813,23 +1869,25 @@ func (r *ImageBuildReconciler) createUploadPod(ctx context.Context, imageBuild *
 	if operatorConfig.Spec.OSBuilds != nil && len(operatorConfig.Spec.OSBuilds.Tolerations) > 0 {
 		pod.Spec.Tolerations = operatorConfig.Spec.OSBuilds.Tolerations
 	}
+	required := cacheAffinity
 	if imageBuild.Spec.Architecture != "" {
-		pod.Spec.Affinity = &corev1.Affinity{
-			NodeAffinity: &corev1.NodeAffinity{
-				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
-					NodeSelectorTerms: []corev1.NodeSelectorTerm{
+		required = andNodeSelectors(&corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{
+				{
+					MatchExpressions: []corev1.NodeSelectorRequirement{
 						{
-							MatchExpressions: []corev1.NodeSelectorRequirement{
-								{
-									Key:      corev1.LabelArchStable,
-									Operator: corev1.NodeSelectorOpIn,
-									Values:   []string{controllerutils.NormalizeArchToK8s(imageBuild.Spec.Architecture)},
-								},
-							},
+							Key:      corev1.LabelArchStable,
+							Operator: corev1.NodeSelectorOpIn,
+							Values:   []string{controllerutils.NormalizeArchToK8s(imageBuild.Spec.Architecture)},
 						},
 					},
 				},
 			},
+		}, cacheAffinity)
+	}
+	if required != nil {
+		pod.Spec.Affinity = &corev1.Affinity{
+			NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: required},
 		}
 	}
 

@@ -29,11 +29,13 @@ func newExpiryReconciler(objs ...automotivev1alpha1.ImageBuild) *ImageBuildRecon
 		builder = builder.WithStatusSubresource(&objs[i])
 		builder = builder.WithObjects(&objs[i])
 	}
+	c := builder.Build()
 	return &ImageBuildReconciler{
-		Client:   builder.Build(),
-		Scheme:   scheme,
-		Log:      logr.Discard(),
-		Recorder: record.NewEventRecorderAdapter(record.NewFakeRecorder(10)),
+		Client:    c,
+		APIReader: c,
+		Scheme:    scheme,
+		Log:       logr.Discard(),
+		Recorder:  record.NewEventRecorderAdapter(record.NewFakeRecorder(10)),
 	}
 }
 
@@ -540,45 +542,6 @@ func TestResolveEffectiveTTL(t *testing.T) {
 				t.Errorf("expected %v, got %v", tc.expectedTTL, ttl)
 			}
 		})
-	}
-}
-
-func TestHandleExpiredState_SkipsSharedBuildCachePVC(t *testing.T) {
-	ib := newTestImageBuild("cache-build", automotivev1alpha1.ImageBuildPhaseExpired, "1h", 2*time.Hour)
-	ib.Spec.BuildCachePVC = "shared-cache"
-	ib.Status.PVCName = "shared-cache"
-
-	pvc := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: "shared-cache", Namespace: "test-ns"},
-		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{
-					corev1.ResourceStorage: resource.MustParse("10Gi"),
-				},
-			},
-		},
-	}
-
-	scheme := newTestSchemeWithTekton()
-	fakeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(&ib, pvc).
-		WithStatusSubresource(&ib).
-		Build()
-
-	r := &ImageBuildReconciler{
-		Client:   fakeClient,
-		Scheme:   scheme,
-		Log:      logr.Discard(),
-		Recorder: record.NewEventRecorderAdapter(record.NewFakeRecorder(10)),
-	}
-
-	r.handleExpiredState(context.Background(), &ib) //nolint:errcheck
-
-	got := &corev1.PersistentVolumeClaim{}
-	if err := r.Get(context.Background(), types.NamespacedName{Name: "shared-cache", Namespace: "test-ns"}, got); err != nil {
-		t.Fatalf("shared build-cache PVC should NOT be deleted: %v", err)
 	}
 }
 
