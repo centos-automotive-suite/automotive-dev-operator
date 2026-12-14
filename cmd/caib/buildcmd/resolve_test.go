@@ -277,9 +277,12 @@ func TestResolveOCIRepository(t *testing.T) {
 		{name: "failed resolution", local: ref, phase: "Failed", wantLocal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// A relative output path keeps the printed hint independent of
+			// where the temporary directory lives.
 			dir := t.TempDir()
+			t.Chdir(dir)
 			manifest := filepath.Join(dir, "example.aib.yml")
-			lockfile := filepath.Join(dir, tc.lockDir, "example.aib.lock")
+			lockfile := filepath.Join(tc.lockDir, "example.aib.lock")
 			if err := os.WriteFile(manifest, []byte("name: example\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
