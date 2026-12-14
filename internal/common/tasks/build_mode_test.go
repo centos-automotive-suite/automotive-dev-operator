@@ -40,3 +40,18 @@ func TestBuildModes(t *testing.T) {
 		})
 	}
 }
+
+// A pipeline run that omits the mode must still pass the task's validation.
+func TestPipelineModeDefault(t *testing.T) {
+	mode, ok := paramDefault(GenerateTektonPipeline("test", "test", nil).Spec.Params, "mode")
+	if !ok {
+		t.Fatal("pipeline mode default missing")
+	}
+	cmd := exec.Command("bash", "-c", validateConfigScript(t))
+	cmd.Env = append(os.Environ(), "BUILD_MODE="+mode, "RESOLVE_ONLY=false", "SECURE_BUILD=false", "REPRODUCIBLE=false",
+		"DISTRO=autosd", "TARGET=qemu", "TARGET_ARCH=arm64", "AIB_IMAGE_REF=registry/aib@sha256:example", "HERMETO_IMAGE=registry/hermeto:latest",
+		"COMPRESSION=gzip", "CONTAINER_REF=registry/container:latest")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("default mode %q rejected: %v %s", mode, err, out)
+	}
+}

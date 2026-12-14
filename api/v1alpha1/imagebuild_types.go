@@ -507,7 +507,7 @@ func (s *ImageBuildSpec) GetTarget() string {
 	return ""
 }
 
-// GetMode returns the mode from AIB spec, or "image" as default
+// GetMode returns the mode from AIB spec, or "package" as default
 func (s *ImageBuildSpec) GetMode() string {
 	if s.AIB != nil && s.AIB.Mode != "" {
 		return s.AIB.Mode

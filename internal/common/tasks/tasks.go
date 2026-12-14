@@ -1287,9 +1287,9 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 					Type: tektonv1.ParamTypeString,
 					Default: &tektonv1.ParamValue{
 						Type:      tektonv1.ParamTypeString,
-						StringVal: "image",
+						StringVal: "package",
 					},
-					Description: "Build this image mode (package, image)",
+					Description: "Build mode (bootc, package, disk)",
 				},
 				{
 					Name: "compression",
