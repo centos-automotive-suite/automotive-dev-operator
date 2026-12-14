@@ -645,7 +645,7 @@ spec:
                   image:
                     description: |-
                       Image is the digest reference of the seed the build was given. It is
-                      empty when no seed was published for Tag.
+                      empty when no seed was published for Tag or it had expired.
                     type: string
                   message:
                     description: Message explains a rejection or a miss.

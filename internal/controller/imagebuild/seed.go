@@ -5,6 +5,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"strings"
+	"time"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/seed"
@@ -25,7 +26,7 @@ func (r *ImageBuildReconciler) resolveSeed(ctx context.Context, build *automotiv
 	if !seed.Applies(&build.Spec) || !config.SharedBuildCacheEnabled() {
 		return nil
 	}
-	status, err := r.publishedSeed(ctx, build)
+	status, err := r.publishedSeed(ctx, build, config)
 	if err != nil {
 		r.buildLogger(build).Error(err, "Building without the shared build cache")
 		r.emitEventf(build, corev1.EventTypeWarning, eventReasonSeedSkipped, "Building without the shared build cache: %v", err)
@@ -36,9 +37,13 @@ func (r *ImageBuildReconciler) resolveSeed(ctx context.Context, build *automotiv
 
 // publishedSeed is the seed published for a build's tag, or nil on a cluster
 // without the ImageStream API.
-func (r *ImageBuildReconciler) publishedSeed(ctx context.Context, build *automotivev1alpha1.ImageBuild) (*automotivev1alpha1.BuildSeedStatus, error) {
+func (r *ImageBuildReconciler) publishedSeed(ctx context.Context, build *automotivev1alpha1.ImageBuild, config *automotivev1alpha1.OSBuildsConfig) (*automotivev1alpha1.BuildSeedStatus, error) {
+	ttl, err := config.GetSharedBuildCacheTTL()
+	if err != nil {
+		return nil, err
+	}
 	tag := seed.Tag(&build.Spec)
-	published, err := seed.ListPublished(ctx, r.APIReader, build.Namespace)
+	published, err := seed.ListPublished(ctx, r.APIReader, build.Namespace, time.Now(), ttl)
 	if stderrors.Is(err, seed.ErrNoImageStreams) {
 		return nil, nil
 	}

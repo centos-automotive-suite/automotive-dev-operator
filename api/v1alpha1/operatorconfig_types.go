@@ -948,9 +948,15 @@ type OSBuildsConfig struct {
 // that builds publish to the aib-seed ImageStream and mount from it.
 type SharedBuildCacheConfig struct {
 	// Enabled lets builds mount and publish the shared build cache. Turning it
-	// off keeps the cache's images.
+	// off keeps the cache's images; TTL still removes them once unused.
 	// +kubebuilder:default=true
 	Enabled bool `json:"enabled"`
+
+	// TTL removes cache tags that no build has used for this long. Uses Go
+	// duration format; "0" disables expiry. Default: "720h" (30 days).
+	// +kubebuilder:validation:Pattern=`^0$|^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
+	// +optional
+	TTL string `json:"ttl,omitempty"`
 }
 
 // CertificateSourceRef references a Secret or ConfigMap that contains trusted CA certificates.
@@ -1011,6 +1017,20 @@ func (c *OSBuildsConfig) GetBuilderCacheTTL() (time.Duration, error) {
 // which is on unless an OperatorConfig turns it off.
 func (c *OSBuildsConfig) SharedBuildCacheEnabled() bool {
 	return c == nil || c.SharedBuildCache == nil || c.SharedBuildCache.Enabled
+}
+
+// GetSharedBuildCacheTTL returns how long a shared build cache tag no build
+// uses is kept; zero disables expiry.
+func (c *OSBuildsConfig) GetSharedBuildCacheTTL() (time.Duration, error) {
+	value := "720h"
+	if c != nil && c.SharedBuildCache != nil && c.SharedBuildCache.TTL != "" {
+		value = c.SharedBuildCache.TTL
+	}
+	ttl, err := time.ParseDuration(value)
+	if err != nil || ttl < 0 {
+		return 0, fmt.Errorf("invalid sharedBuildCache.ttl %q", value)
+	}
+	return ttl, nil
 }
 
 // GetMaxBuildTTL returns the max build TTL string, or empty if no max is set

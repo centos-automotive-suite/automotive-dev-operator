@@ -2,10 +2,12 @@ package imagebuild
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/seed"
@@ -129,6 +131,49 @@ func TestResolveSeed(t *testing.T) {
 			}
 			if err := c.Get(context.Background(), types.NamespacedName{Namespace: build.Namespace, Name: tasks.SeedStreamName}, &imagev1.ImageStream{}); err != nil {
 				t.Fatalf("seed stream: %v", err)
+			}
+		})
+	}
+}
+
+// Expiry may remove a tag no build has used for the TTL at any moment, and the
+// registry then no longer serves its image, so a build is not given such a tag.
+// One the seedcache controller has not recorded yet has not expired.
+func TestResolveSeedSkipsAnExpiredTag(t *testing.T) {
+	daysAgo := func(days int) time.Time { return time.Now().Add(-time.Duration(days) * 24 * time.Hour) }
+	build := seedTestBuild()
+	tag := seed.Tag(&build.Spec)
+	for _, tc := range []struct {
+		name     string
+		ttl      string
+		pushed   time.Time
+		lastUsed map[string]time.Time
+		want     automotivev1alpha1.SeedResult
+	}{
+		{name: "unused past the TTL", pushed: daysAgo(40), lastUsed: map[string]time.Time{tag: daysAgo(31)}, want: automotivev1alpha1.SeedUnavailable},
+		{name: "used within the TTL", pushed: daysAgo(40), lastUsed: map[string]time.Time{tag: daysAgo(29)}, want: automotivev1alpha1.SeedOffered},
+		{name: "pushed since its recorded use", pushed: daysAgo(1), lastUsed: map[string]time.Time{tag: daysAgo(40)}, want: automotivev1alpha1.SeedOffered},
+		{name: "not recorded yet", pushed: daysAgo(40), want: automotivev1alpha1.SeedOffered},
+		{name: "shorter TTL", ttl: "24h", pushed: daysAgo(2), lastUsed: map[string]time.Time{tag: daysAgo(2)}, want: automotivev1alpha1.SeedUnavailable},
+		{name: "expiry off", ttl: "0", pushed: daysAgo(40), lastUsed: map[string]time.Time{tag: daysAgo(40)}, want: automotivev1alpha1.SeedOffered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := seedStream(build.Namespace, map[string]string{tag: "sha256:" + strings.Repeat("b", 64)})
+			stream.Status.Tags[0].Items[0].Created = metav1.NewTime(tc.pushed)
+			if tc.lastUsed != nil {
+				value, err := json.Marshal(tc.lastUsed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stream.Annotations = map[string]string{seed.LastUsedAnnotation: string(value)}
+			}
+			scheme := newTestSchemeWithTekton()
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stream).Build()
+			r := &ImageBuildReconciler{Client: c, APIReader: c, Scheme: scheme, Log: ctrl.Log.WithName("test")}
+			got := r.resolveSeed(t.Context(), build, &automotivev1alpha1.OSBuildsConfig{
+				SharedBuildCache: &automotivev1alpha1.SharedBuildCacheConfig{Enabled: true, TTL: tc.ttl}})
+			if got == nil || got.Result != tc.want || (got.Image != "") != (tc.want == automotivev1alpha1.SeedOffered) {
+				t.Fatalf("seed = %+v, want %s", got, tc.want)
 			}
 		})
 	}

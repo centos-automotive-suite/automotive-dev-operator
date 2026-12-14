@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/tasks"
@@ -112,7 +113,7 @@ func TestListPublished(t *testing.T) {
 	}
 	elsewhere := NewStream("elsewhere")
 	c := fake.NewClientBuilder().WithScheme(imageStreamScheme()).WithObjects(stream, elsewhere).Build()
-	published, err := ListPublished(context.Background(), c, "builds")
+	published, err := ListPublished(context.Background(), c, "builds", time.Now(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestListPublished(t *testing.T) {
 	if !maps.Equal(published, want) {
 		t.Fatalf("published = %v, want %v", published, want)
 	}
-	if none, err := ListPublished(context.Background(), c, "empty"); err != nil || len(none) != 0 {
+	if none, err := ListPublished(context.Background(), c, "empty", time.Now(), 0); err != nil || len(none) != 0 {
 		t.Errorf("a namespace without the stream: %v %v, want no seeds", none, err)
 	}
 	noAPI := fake.NewClientBuilder().WithScheme(imageStreamScheme()).WithInterceptorFuncs(interceptor.Funcs{
@@ -128,7 +129,7 @@ func TestListPublished(t *testing.T) {
 			return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "image.openshift.io", Kind: "ImageStream"}}
 		},
 	}).Build()
-	if _, err := ListPublished(context.Background(), noAPI, "builds"); !errors.Is(err, ErrNoImageStreams) {
+	if _, err := ListPublished(context.Background(), noAPI, "builds", time.Now(), 0); !errors.Is(err, ErrNoImageStreams) {
 		t.Errorf("without the ImageStream API: %v, want ErrNoImageStreams", err)
 	}
 }
