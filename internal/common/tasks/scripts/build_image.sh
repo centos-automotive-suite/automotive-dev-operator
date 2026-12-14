@@ -20,7 +20,7 @@ BUILD_START_TIME=$(date +%s)
 : "${CONTAINER_PUSH:=}"
 : "${CONTAINER_REF:=}"
 : "${RESTORE_SOURCES_REF:=}"
-: "${SEED_REF:=}" "${SEED_PUBLISH_REF:=}" "${SEED_PATH:=}"
+: "${SEED_REF:=}" "${SEED_PUBLISH_REF:=}" "${SEED_PATH:=}" "${SEED_REPOSITORIES:=}"
 : "${EXPORT_FORMAT:=}"
 : "${HERMETO_PREFETCH:=false}"
 : "${RESOLVE_ONLY:=false}"
@@ -482,15 +482,20 @@ seed_tag() {
 }
 
 # push_seed packs the seed in $1 and pushes it, unless the build used a
-# repository of its own or the tag already holds its build root.
+# repository of its own or the tag already holds its build root. Where AIB
+# cannot compose the reference, as without a subscription to the distro's
+# repositories, only the mirrors the OperatorConfig shares count.
 push_seed() {
   local d="$1" previous="" state
   [ -z "$SEED_REF" ] || previous="$SEED_PATH"
   mkdir -p "$d"
-  seed_reference "$d" || return 1
+  if ! seed_reference "$d"; then
+    echo "WARNING: AIB could not name the repositories of the distro and target; only the mirrors the OperatorConfig shares count"
+    : > "$d/reference.out"
+  fi
   seed_tag > "$d/tag.json"
   state=$(python3 "$TASK_SCRIPTS_DIR/seed_publish.py" "$BUILD_DIR/osbuild_store" "$BUILD_DIR/image.json" "$SEED_BUILD_ROOT" \
-    "$d/reference.out" "$d/tag.json" "$previous" "$(seed_builder)" "$AIB_IMAGE_PINNED" "$(date -u +%FT%TZ)" "$d/layout") || return 1
+    "$d/reference.out" "$SEED_REPOSITORIES" "$d/tag.json" "$previous" "$(seed_builder)" "$AIB_IMAGE_PINNED" "$(date -u +%FT%TZ)" "$d/layout") || return 1
   [ "$state" = packed ] || return 0
   copy_to_registry "oci:$d/layout" "$SEED_PUBLISH_REF" "$d/digest" || return 1
   PUBLISHED_SEED="${SEED_PUBLISH_REF%:*}@$(cat "$d/digest")"

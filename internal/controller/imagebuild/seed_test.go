@@ -345,6 +345,37 @@ func TestBuildRunsWithoutAnUnreachableCache(t *testing.T) {
 	}
 }
 
+// A build that may publish learns the repositories the OperatorConfig
+// shares, which count as the distro's; a build without a seed publishes
+// nothing and gets none.
+func TestPipelineRunPassesTheSharedRepositories(t *testing.T) {
+	build := seedTestBuild()
+	config := &automotivev1alpha1.OperatorConfig{Spec: automotivev1alpha1.OperatorConfigSpec{OSBuilds: &automotivev1alpha1.OSBuildsConfig{
+		SharedBuildCache: &automotivev1alpha1.SharedBuildCacheConfig{Enabled: true, Repositories: []string{"https://mirror.example.com/autosd/", "https://other.example.com"}},
+	}}}
+	for _, tc := range []struct {
+		name string
+		seed *automotivev1alpha1.BuildSeedStatus
+		want string
+	}{
+		{name: "publishing", seed: &automotivev1alpha1.BuildSeedStatus{Tag: "t", Result: automotivev1alpha1.SeedUnavailable},
+			want: "https://mirror.example.com/autosd/ https://other.example.com"},
+		{name: "no seed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run, err := newPipelineRun(pipelineRunInputs{
+				build: build, operatorConfig: config, buildConfig: buildConfigFromOperatorConfig(config), exportFormat: "qcow2", seed: tc.seed,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := planParamValues(run)["seed-repositories"]; got != tc.want {
+				t.Fatalf("seed-repositories = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The build task alone mounts the seed, read-only and pinned by digest. A
 // build without one gets an empty directory, so the Task stays the same.
 func TestPipelineRunMountsTheOfferedSeed(t *testing.T) {

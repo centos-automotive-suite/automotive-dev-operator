@@ -212,7 +212,14 @@ cache. Set `OperatorConfig.spec.osBuilds.sharedBuildCache.enabled` to `false` to
 turn the cache off. The controller removes cache tags no build has used for
 `sharedBuildCache.ttl` (default `720h`; `0` disables expiry), recording last
 use in an ImageStream annotation as for the builder cache, and gives no build a
-tag that has expired.
+tag that has expired. Builds that get the
+distro's packages from a mirror publish only when the mirror is listed in
+`sharedBuildCache.repositories`, for example
+`["https://mirror.example.com/autosd/"]`: a build cannot tell a mirror from a
+repository of its own, so only the cluster's admin can vouch for one. Taking a
+mirror off the list does not remove its packages from the cache: to do that,
+delete the `aib-seed` ImageStream while no builds run, and the next build starts
+a new one.
 
 **Examples:**
 
