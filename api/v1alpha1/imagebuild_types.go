@@ -374,8 +374,8 @@ type BuildCost struct {
 type SeedResult string
 
 const (
-	// SeedUnavailable means no seed is published for the build's tag, so the
-	// build started from an empty osbuild store.
+	// SeedUnavailable means no seed is published for the build's tag, or only
+	// one that has expired, so the build started from an empty osbuild store.
 	SeedUnavailable SeedResult = "Unavailable"
 	// SeedOffered means the build was given the seed and has not reported what
 	// osbuild did with it: it is running, or it failed before osbuild ran.
@@ -396,7 +396,7 @@ type BuildSeedStatus struct {
 	// architecture, kind of build and AIB image.
 	Tag string `json:"tag"`
 	// Image is the digest reference of the seed the build was given. It is
-	// empty when no seed was published for Tag.
+	// empty when no seed was published for Tag or it had expired.
 	// +optional
 	Image  string     `json:"image,omitempty"`
 	Result SeedResult `json:"result"`

@@ -201,6 +201,19 @@ blocking cleanup. The `BuilderCacheCleanupDeferred` condition on OperatorConfig
 reports safety deferrals and clears when they are resolved. Cache pull failures fall
 back to rebuilding, including with `--builder-cache-policy reuse`.
 
+**Shared build cache:** Package and bootc builds without a workspace cache,
+and that are neither secure nor reproducible, share osbuild's build root.
+`caib image resolve` makes no image, so it does not use the cache. Each
+build mounts the cache image for its distro, architecture, kind of build and AIB
+image from the namespace's `aib-seed` repository, and publishes its build root
+there when the cache lacks it and the build used only the distro's and target's
+repositories. A build's `status.seed` says whether its build root came from the
+cache. Set `OperatorConfig.spec.osBuilds.sharedBuildCache.enabled` to `false` to
+turn the cache off. The controller removes cache tags no build has used for
+`sharedBuildCache.ttl` (default `720h`; `0` disables expiry), recording last
+use in an ImageStream annotation as for the builder cache, and gives no build a
+tag that has expired.
+
 **Examples:**
 
 ```bash
