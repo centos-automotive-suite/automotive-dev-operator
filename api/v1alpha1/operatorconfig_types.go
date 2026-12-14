@@ -957,6 +957,16 @@ type SharedBuildCacheConfig struct {
 	// +kubebuilder:validation:Pattern=`^0$|^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
 	// +optional
 	TTL string `json:"ttl,omitempty"`
+
+	// Repositories are mirrors of the distro's and targets' repositories,
+	// such as a cluster's own copy of them. A build publishes to the cache
+	// only packages from the repositories AIB names for its distro and
+	// target, and a build cannot tell a mirror from a repository of its own,
+	// so packages from a mirror count only when it is listed here. Each URL
+	// covers its path and everything below it; a bare host covers the host.
+	// +kubebuilder:validation:items:Pattern=`^https?://\S+$`
+	// +optional
+	Repositories []string `json:"repositories,omitempty"`
 }
 
 // CertificateSourceRef references a Secret or ConfigMap that contains trusted CA certificates.
@@ -1017,6 +1027,16 @@ func (c *OSBuildsConfig) GetBuilderCacheTTL() (time.Duration, error) {
 // which is on unless an OperatorConfig turns it off.
 func (c *OSBuildsConfig) SharedBuildCacheEnabled() bool {
 	return c == nil || c.SharedBuildCache == nil || c.SharedBuildCache.Enabled
+}
+
+// GetSharedBuildCacheRepositories returns the mirrors whose packages builds
+// may publish to the shared build cache, besides the distro's and target's
+// own repositories.
+func (c *OSBuildsConfig) GetSharedBuildCacheRepositories() []string {
+	if c == nil || c.SharedBuildCache == nil {
+		return nil
+	}
+	return c.SharedBuildCache.Repositories
 }
 
 // GetSharedBuildCacheTTL returns how long a shared build cache tag no build

@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -43,6 +44,25 @@ func TestGetSharedBuildCacheTTL(t *testing.T) {
 			got, err := tc.config.GetSharedBuildCacheTTL()
 			if got != tc.want || (err != nil) != tc.wantError {
 				t.Fatalf("got %s, %v; want %s, error=%v", got, err, tc.want, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestGetSharedBuildCacheRepositories(t *testing.T) {
+	shared := []string{"https://mirror.example.com/autosd/"}
+	for _, tc := range []struct {
+		name   string
+		config *OSBuildsConfig
+		want   []string
+	}{
+		{"no osBuilds", nil, nil},
+		{"not configured", &OSBuildsConfig{}, nil},
+		{"shared", &OSBuildsConfig{SharedBuildCache: &SharedBuildCacheConfig{Enabled: true, Repositories: shared}}, shared},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.config.GetSharedBuildCacheRepositories(); !slices.Equal(got, tc.want) {
+				t.Fatalf("GetSharedBuildCacheRepositories() = %v, want %v", got, tc.want)
 			}
 		})
 	}

@@ -69,16 +69,18 @@ func seedMount(status *automotivev1alpha1.BuildSeedStatus) string {
 	return status.Image
 }
 
-// seedParams pass the build's seed to the build task: the image it mounts and
-// the tag it publishes to.
-func seedParams(namespace string, status *automotivev1alpha1.BuildSeedStatus) []tektonv1.Param {
-	publish := ""
+// seedParams pass the build's seed to the build task: the image it mounts,
+// the tag it publishes to and the mirrors whose packages it may publish.
+func seedParams(namespace string, status *automotivev1alpha1.BuildSeedStatus, repositories []string) []tektonv1.Param {
+	publish, shared := "", ""
 	if status != nil {
 		publish = seed.Repository(namespace) + ":" + status.Tag
+		shared = strings.Join(repositories, " ")
 	}
 	return []tektonv1.Param{
 		stringParam("seed-ref", seedMount(status)),
 		stringParam("seed-publish-ref", publish),
+		stringParam("seed-repositories", shared),
 	}
 }
 
