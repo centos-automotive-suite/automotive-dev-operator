@@ -123,7 +123,7 @@ func TestResolveSeed(t *testing.T) {
 			scheme := newTestSchemeWithTekton()
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tc.objects...).Build()
 			r := &ImageBuildReconciler{Client: c, APIReader: c, Scheme: scheme, Log: ctrl.Log.WithName("test")}
-			got := r.resolveSeed(context.Background(), build)
+			got := r.resolveSeed(context.Background(), build, nil)
 			if got == nil || *got != *tc.want {
 				t.Fatalf("seed = %+v, want %+v", got, tc.want)
 			}
@@ -134,8 +134,9 @@ func TestResolveSeed(t *testing.T) {
 	}
 }
 
-// A build a seed does not apply to, or on a cluster without the ImageStream
-// API, has no seed: it is neither offered one nor publishes one.
+// A build a seed does not apply to, a build while the OperatorConfig turns the
+// shared build cache off, and a build on a cluster without the ImageStream API
+// have no seed: they are neither offered one nor publish one.
 func TestResolveSeedSkipsOtherBuilds(t *testing.T) {
 	disk := seedTestBuild()
 	disk.Spec.AIB.Mode = "disk"
@@ -148,14 +149,17 @@ func TestResolveSeedSkipsOtherBuilds(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		build  *automotivev1alpha1.ImageBuild
+		config *automotivev1alpha1.OSBuildsConfig
 		client client.Client
 	}{
 		{name: "disk build", build: disk, client: fake.NewClientBuilder().WithScheme(scheme).Build()},
+		{name: "cache turned off", build: seedTestBuild(), client: fake.NewClientBuilder().WithScheme(scheme).Build(),
+			config: &automotivev1alpha1.OSBuildsConfig{SharedBuildCache: &automotivev1alpha1.SharedBuildCacheConfig{Enabled: false}}},
 		{name: "no ImageStream API", build: seedTestBuild(), client: noAPI},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &ImageBuildReconciler{Client: tc.client, APIReader: tc.client, Scheme: scheme, Log: ctrl.Log.WithName("test")}
-			if got := r.resolveSeed(context.Background(), tc.build); got != nil {
+			if got := r.resolveSeed(context.Background(), tc.build, tc.config); got != nil {
 				t.Fatalf("seed = %+v, want none", got)
 			}
 		})

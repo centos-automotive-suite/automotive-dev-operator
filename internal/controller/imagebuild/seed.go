@@ -16,12 +16,13 @@ import (
 
 // resolveSeed decides a build's seed. A build a seed applies to is offered
 // the seed published for its tag, and publishes its build root to that tag
-// if the seed lacks it. Other builds, and every build on a cluster without the
-// ImageStream API, have none (nil). A seed only makes a build faster, so one
+// if the seed lacks it. Other builds, every build while config turns the
+// shared build cache off, and every build on a cluster without the
+// ImageStream API have none (nil). A seed only makes a build faster, so one
 // whose ImageStream cannot be read or created runs without it, and an event
 // says why.
-func (r *ImageBuildReconciler) resolveSeed(ctx context.Context, build *automotivev1alpha1.ImageBuild) *automotivev1alpha1.BuildSeedStatus {
-	if !seed.Applies(&build.Spec) {
+func (r *ImageBuildReconciler) resolveSeed(ctx context.Context, build *automotivev1alpha1.ImageBuild, config *automotivev1alpha1.OSBuildsConfig) *automotivev1alpha1.BuildSeedStatus {
+	if !seed.Applies(&build.Spec) || !config.SharedBuildCacheEnabled() {
 		return nil
 	}
 	status, err := r.publishedSeed(ctx, build)
