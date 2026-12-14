@@ -32,7 +32,7 @@ type ExportFormat string
 // Compression represents the artifact compression algorithm.
 type Compression string
 
-// Mode represents the build mode (bootc, image, package, or disk).
+// Mode represents the build mode (bootc, package, or disk).
 type Mode string
 
 // Supported CPU architectures.
@@ -50,8 +50,6 @@ const (
 const (
 	// ModeBootc creates immutable, container-based OS images using bootc (default)
 	ModeBootc Mode = "bootc"
-	// ModeImage creates traditional ostree-based disk images
-	ModeImage Mode = "image"
 	// ModePackage creates traditional, mutable, package-based disk images
 	ModePackage Mode = "package"
 	// ModeDisk creates a disk image from an existing bootc container
@@ -102,17 +100,12 @@ func (c Compression) IsValid() bool {
 	return false
 }
 
-// IsValid returns true if the mode value is non-empty.
-func (m Mode) IsValid() bool { return IsValid(string(m)) }
+// IsValid reports whether m is a mode the build task runs.
+func (m Mode) IsValid() bool { return m == ModeBootc || m == ModePackage || m == ModeDisk }
 
 // IsBootc returns true if this is bootc mode
 func (m Mode) IsBootc() bool {
 	return m == ModeBootc
-}
-
-// IsTraditional returns true if this is a traditional (non-bootc) mode
-func (m Mode) IsTraditional() bool {
-	return m == ModeImage || m == ModePackage
 }
 
 // ParseDistro parses a distro string and validates it.
@@ -149,16 +142,6 @@ func ParseExportFormat(s string) (ExportFormat, error) {
 		return "", fmt.Errorf("exportFormat cannot be empty")
 	}
 	return e, nil
-}
-
-// ParseMode parses a mode string, defaulting to bootc if empty.
-func ParseMode(s string) (Mode, error) {
-	m := Mode(s)
-	if !m.IsValid() {
-		// Default to bootc if not specified
-		return ModeBootc, nil
-	}
-	return m, nil
 }
 
 // BuildRequest is the payload to create a build via the REST API

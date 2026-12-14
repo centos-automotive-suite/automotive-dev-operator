@@ -68,12 +68,11 @@ caib image build manifest.aib.yml \
 
 ### Build a Development (Non-Bootc) Image
 
-Build an ostree-based or package-based disk image for development:
+Build a package-based disk image for development:
 
 ```bash
 caib image build-dev manifest.aib.yml \
   --arch arm64 \
-  --mode image \
   --format qcow2 \
   -o ./output/disk.qcow2
 ```
@@ -301,7 +300,7 @@ caib image disk quay.io/myorg/my-os:v1 \
 
 ### image build-dev
 
-Builds a disk image (ostree or package-based) for development workflows. Creates standalone disk images without bootc container integration.
+Builds a package-based disk image for development workflows. Creates standalone disk images without bootc container integration.
 
 ```bash
 caib image build-dev <manifest.aib.yml> [flags]
@@ -312,7 +311,6 @@ caib image build-dev <manifest.aib.yml> [flags]
 **Required flags:**
 | Flag | Description |
 |------|-------------|
-| `--mode` | Build mode: `image` (ostree) or `package` |
 | `--format` | Export format: `qcow2`, `raw`, `simg`, etc. |
 
 **Optional flags:**
@@ -356,17 +354,15 @@ caib image build-dev <manifest.aib.yml> [flags]
 **Examples:**
 
 ```bash
-# Build ostree-based image and download
+# Build and download
 caib image build-dev my-manifest.aib.yml \
   --arch arm64 \
-  --mode image \
   --format qcow2 \
   -o ./disk.qcow2
 
 # Build and push to OCI registry (requires REGISTRY_USERNAME/REGISTRY_PASSWORD env vars)
 caib image build-dev my-manifest.aib.yml \
   --arch arm64 \
-  --mode image \
   --format qcow2 \
   --push quay.io/myorg/disk-image:v1.0
 ```

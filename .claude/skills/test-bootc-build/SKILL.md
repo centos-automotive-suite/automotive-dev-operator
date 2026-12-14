@@ -151,12 +151,11 @@ caib disk <container-ref> \
   --format <qcow2|raw|simg>      # Disk format (default: qcow2)
 ```
 
-### build-legacy
-Traditional ostree/package-based builds (for backwards compatibility).
+### build-dev
+Package-based builds without bootc.
 
 ```bash
-caib build-legacy <manifest.aib.yml> \
-  --mode <image|package>          # Required: build mode
+caib image build-dev <manifest.aib.yml> \
   --format <qcow2|raw|simg>       # Required: export format
   --name <build-name>             # Required: build name
 ```

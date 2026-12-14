@@ -150,7 +150,6 @@ var _ = Describe("Build API", Label("operator"), Ordered, func() {
 				caibBuildManifest,
 				"--name", "e2e-api-ownership",
 				"--arch", arch,
-				"--mode", "image",
 				"--internal-registry",
 				"--wait=false",
 			)

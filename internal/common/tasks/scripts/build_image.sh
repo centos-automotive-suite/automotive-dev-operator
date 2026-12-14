@@ -187,8 +187,8 @@ validate_config() {
   [ -n "$HERMETO_IMAGE" ] || fail "hermeto-image is required"
 
   case "$BUILD_MODE" in
-    bootc|image|package|disk) ;;
-    *) fail "unknown build mode '$BUILD_MODE'; expected bootc, image, package, or disk" ;;
+    bootc|package|disk) ;;
+    *) fail "unknown build mode '$BUILD_MODE'; expected bootc, package, or disk" ;;
   esac
   case "$COMPRESSION" in
     gzip|xz) ;;
@@ -227,7 +227,7 @@ NETWORK_RX_START=$(network_rx_bytes /proc/net)
 
 NEEDS_DISK=false
 case "$BUILD_MODE" in
-  image|package|disk) NEEDS_DISK=true ;;
+  package|disk) NEEDS_DISK=true ;;
   bootc) [ "$BUILD_DISK_IMAGE" = "true" ] && NEEDS_DISK=true ;;
 esac
 
@@ -996,7 +996,7 @@ log_elapsed "Setup phase" "$BUILD_START_TIME" "$AIB_INVOKE_TIME"
 
 case "$BUILD_MODE" in
   bootc) run_bootc ;;
-  image|package) run_traditional ;;
+  package) run_traditional ;;
   disk) run_disk ;;
 esac
 

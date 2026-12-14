@@ -533,7 +533,7 @@ func TestBuildMetricStatus(t *testing.T) {
 func TestInitialReplayDoesNotSeedCounters(t *testing.T) {
 	// Use unique label values to avoid interference from other tests
 	buildLabels := []string{"bootc", "fedora", "seed-target", "raw", "arm64", "success"}
-	failLabels := []string{"image", "fedora", "seed-target", "qcow2", "amd64", "failure"}
+	failLabels := []string{"package", "fedora", "seed-target", "qcow2", "amd64", "failure"}
 	flashLabels := []string{"seed-target", "success"}
 
 	beforeBuild := counterValue(BuildTotal, buildLabels...)
@@ -585,7 +585,7 @@ func TestInitialReplayDoesNotSeedCounters(t *testing.T) {
 		{
 			Spec: automotivev1alpha1.ImageBuildSpec{
 				Architecture: "amd64",
-				AIB:          &automotivev1alpha1.AIBSpec{Distro: "fedora", Target: "seed-target", Mode: "image"},
+				AIB:          &automotivev1alpha1.AIBSpec{Distro: "fedora", Target: "seed-target", Mode: "package"},
 				Export:       &automotivev1alpha1.ExportSpec{Format: "qcow2"},
 			},
 			Status: automotivev1alpha1.ImageBuildStatus{
@@ -596,7 +596,7 @@ func TestInitialReplayDoesNotSeedCounters(t *testing.T) {
 		{
 			Spec: automotivev1alpha1.ImageBuildSpec{
 				Architecture: "amd64",
-				AIB:          &automotivev1alpha1.AIBSpec{Distro: "fedora", Target: "seed-target", Mode: "image"},
+				AIB:          &automotivev1alpha1.AIBSpec{Distro: "fedora", Target: "seed-target", Mode: "package"},
 				Export:       &automotivev1alpha1.ExportSpec{Format: "qcow2"},
 			},
 			Status: automotivev1alpha1.ImageBuildStatus{
@@ -608,7 +608,7 @@ func TestInitialReplayDoesNotSeedCounters(t *testing.T) {
 		{
 			Spec: automotivev1alpha1.ImageBuildSpec{
 				Architecture: "amd64",
-				AIB:          &automotivev1alpha1.AIBSpec{Distro: "fedora", Target: "seed-target", Mode: "image"},
+				AIB:          &automotivev1alpha1.AIBSpec{Distro: "fedora", Target: "seed-target", Mode: "package"},
 			},
 			Status: automotivev1alpha1.ImageBuildStatus{
 				Phase: "Building",

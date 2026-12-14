@@ -188,8 +188,8 @@ type AIBSpec struct {
 	Target string `json:"target"`
 
 	// Mode specifies the build mode
-	// +kubebuilder:validation:Enum=package;image;bootc;disk
-	// +kubebuilder:default=image
+	// +kubebuilder:validation:Enum=package;bootc;disk
+	// +kubebuilder:default=package
 	Mode string `json:"mode,omitempty"`
 
 	// Manifest holds the inline AIB manifest YAML content
@@ -512,7 +512,7 @@ func (s *ImageBuildSpec) GetMode() string {
 	if s.AIB != nil && s.AIB.Mode != "" {
 		return s.AIB.Mode
 	}
-	return "image"
+	return "package"
 }
 
 // GetManifest returns the inline manifest YAML content from AIB spec

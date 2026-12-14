@@ -46,7 +46,7 @@ func TestBuildAIBSpec(t *testing.T) {
 			req: &buildcontract.BuildRequest{
 				Distro:       "autosd",
 				Target:       "qemu",
-				Mode:         buildcontract.ModeImage,
+				Mode:         buildcontract.ModePackage,
 				CustomDefs:   []string{"FOO=bar", "BAZ=qux"},
 				AIBExtraArgs: []string{"--verbose", "--no-cache"},
 			},
@@ -54,7 +54,7 @@ func TestBuildAIBSpec(t *testing.T) {
 			manifestFileName: "defs.aib.yml",
 			wantDistro:       "autosd",
 			wantTarget:       "qemu",
-			wantMode:         "image",
+			wantMode:         "package",
 			wantManifest:     "name: with-defs\n",
 			wantFileName:     "defs.aib.yml",
 			wantCustomDefs:   []string{"FOO=bar", "BAZ=qux"},

@@ -1094,7 +1094,7 @@ spec:
   aib:
     distro: autosd
     target: qemu
-    mode: image
+    mode: package
     manifest: |
       name: %s
 `, name, testNamespace, arch, name)
@@ -1153,7 +1153,6 @@ func createBuildViaCaib(name string) string {
 		caibBuildManifest,
 		"--name", name,
 		"--arch", arch,
-		"--mode", "image",
 		"--internal-registry",
 		"--wait=false",
 	)

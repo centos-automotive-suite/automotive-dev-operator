@@ -20,7 +20,7 @@ spec:
   aib:
     distro: "autosd"           # required: distribution to build
     target: "qemu"          # required: target platform
-    mode: "image"           # package, image, bootc, disk
+    mode: "package"         # package, bootc, disk
     manifest: |
       # Sample AIB manifest
       # Replace with actual manifest content

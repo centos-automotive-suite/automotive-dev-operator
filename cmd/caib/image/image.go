@@ -226,7 +226,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 	diskCmd.Flags().StringVar(&opts.Registry.InternalRegistryTag, "image-tag", "", "tag for internal registry image (default: disk)")
 	addS3Flags(diskCmd, opts)
 
-	// build-dev command flags (traditional ostree/package builds)
+	// build-dev command flags (package-based builds)
 	buildDevCmd.Flags().StringVar(&opts.Connection.ServerURL, "server", defaultServer, "REST API server base URL")
 	buildDevCmd.Flags().StringVar(&opts.Connection.AuthToken, "token", os.Getenv("CAIB_TOKEN"), "Bearer token for authentication")
 	addNotificationFlags(buildDevCmd, opts)
@@ -234,7 +234,6 @@ func NewImageCmd(opts Options) *cobra.Command {
 	buildDevCmd.Flags().StringVarP(&opts.Build.Distro, "distro", "d", "autosd", "distribution to build")
 	buildDevCmd.Flags().StringVarP(&opts.Build.Target, "target", "t", "", "target platform (default: from manifest, or qemu)")
 	buildDevCmd.Flags().StringVarP(&opts.Build.Architecture, "arch", "a", opts.GetDefaultArch(), "architecture (amd64, arm64)")
-	buildDevCmd.Flags().StringVar(&opts.Build.Mode, "mode", "package", "build mode: image (ostree) or package (package-based)")
 	buildDevCmd.Flags().StringVar(&opts.Build.ExportFormat, "format", "", "export format: qcow2, raw, simg")
 	buildDevCmd.Flags().StringVarP(&opts.Output.Dir, "output", "o", "", "download artifact to file from registry (uses --internal-registry when no --push given)")
 	buildDevCmd.Flags().StringVar(&opts.Build.CompressionAlgo, "compress", "gzip", "compression algorithm (gzip, xz)")
@@ -444,19 +443,15 @@ image that can be flashed onto hardware.`,
 func newBuildDevCmd(opts Options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "build-dev <manifest.aib.yml>",
-		Short: "Build disk image for development (ostree or package-based)",
-		Long: `Build a disk image using ostree or package-based mode for development workflows.
+		Short: "Build a package-based disk image for development",
+		Long: `Build a package-based disk image for development workflows.
 
 This creates standalone disk images without bootc container integration.
 With --git-url, the manifest path is relative to the repository root.`,
-		Example: `  # Ostree-based image
-  caib image build-dev manifest.aib.yml --mode image --format qcow2 -o disk.qcow2
-
-  # Package-based image
-  caib image build-dev manifest.aib.yml --mode package --format raw -o disk.raw
+		Example: `  caib image build-dev manifest.aib.yml --format qcow2 -o disk.qcow2
 
   # Build development image from Git
-  caib image build-dev images/dev.aib.yml --git-url https://git.example.com/team/os.git --git-ref main --mode package -o disk.raw`,
+  caib image build-dev images/dev.aib.yml --git-url https://git.example.com/team/os.git --git-ref main -o disk.raw`,
 		Args: manifestArgument("caib image build-dev manifest.aib.yml -o disk.qcow2"),
 		Run:  opts.RunBuildDev,
 	}

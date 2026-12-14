@@ -120,7 +120,7 @@ caib image build manifest.aib.yml \
 
 # Works with build-dev too
 caib image build-dev manifest.aib.yml \
-  --mode image --format qcow2 \
+  --format qcow2 \
   --extra-repo oci:quay.io/myorg/my-rpms:latest \
   -o ./disk.qcow2
 ```
@@ -149,7 +149,7 @@ local repo too, so they win over distro packages with a higher version:
 
 ```bash
 caib image build-dev manifest.aib.yml \
-  --mode image --format qcow2 \
+  --format qcow2 \
   --local-repo my-ws:/workspace/export/my-app \
   -o ./disk.qcow2
 ```
@@ -195,7 +195,7 @@ OCI repos can be combined with workspace-served repos in the same build:
 
 ```bash
 caib image build-dev manifest.aib.yml \
-  --mode image --format qcow2 \
+  --format qcow2 \
   --extra-repo my-ws:/workspace/export/rpms \
   --extra-repo oci:quay.io/myorg/my-rpms:latest \
   -o ./disk.qcow2
