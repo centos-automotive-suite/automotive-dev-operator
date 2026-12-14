@@ -627,7 +627,7 @@ caib image cancel <build-name> [flags]
 | Output | Container image (+ optional disk) | Disk image only |
 | Update mechanism | `bootc switch/upgrade` | Requires re-imaging |
 | Use case | OTA-updatable systems | Development/standalone disk images |
-| Mode | Always `bootc` | `image` or `package` |
+| Mode | Always `bootc` | Always `package` |
 
 ## Building from Git
 
