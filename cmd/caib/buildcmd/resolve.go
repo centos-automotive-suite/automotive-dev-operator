@@ -20,6 +20,8 @@ import (
 
 const defaultResolveTimeoutMinutes = 30
 
+var pullResolvedLockfileFn = common.PullOCIArtifactWithContext
+
 func resolveArchitecture(architecture string) (string, error) {
 	switch architecture {
 	case "amd64", "x86_64":
@@ -29,6 +31,31 @@ func resolveArchitecture(architecture string) (string, error) {
 	default:
 		return "", fmt.Errorf("invalid --arch %q (expected: amd64 or arm64)", architecture)
 	}
+}
+
+// printLockedBuildFlags tells the user how to build with the new lockfile. AIB
+// keys each locked depsolve by its repository list and priority, so the build
+// must mount the same OCI repository with the same flag.
+func printLockedBuildFlags(req *buildcontract.BuildRequest, lockfilePath string) {
+	if len(req.OCIRepoImages) == 0 {
+		return
+	}
+	flag := "--extra-repo oci:"
+	if req.LocalRepo {
+		flag = "--local-repo "
+	}
+	clilog.Infof("Build with --lockfile %s %s%s\n", shellQuote(lockfilePath), flag, req.OCIRepoImages[0])
+}
+
+// shellQuote quotes s for a POSIX shell when it holds anything beyond the
+// characters common in paths, so the usual hint stays readable when copied.
+func shellQuote(s string) string {
+	if strings.IndexFunc(s, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("-_./:@+=,", r)
+	}) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func defaultLockfilePath(manifestPath string) string {
@@ -84,6 +111,10 @@ func (h *Handler) resolveLockfile(ctx context.Context, cmd *cobra.Command, manif
 	if err != nil {
 		return err
 	}
+	workspaceRepos, ociRepoImages, localRepo, localWorkspaceRepo, err := resolveRepoFlags(h.opts.Build.ExtraRepos, h.opts.Build.LocalRepo)
+	if err != nil {
+		return err
+	}
 	timeoutMinutes := resolveTimeoutMinutes(cmd, h.opts.Output.Timeout)
 	if timeoutMinutes <= 0 {
 		return fmt.Errorf("--timeout must be positive")
@@ -98,7 +129,7 @@ func (h *Handler) resolveLockfile(ctx context.Context, cmd *cobra.Command, manif
 		Name:                   h.opts.Build.Name,
 		Manifest:               string(manifest),
 		ManifestFileName:       filepath.Base(manifestPath),
-		Mode:                   buildcontract.ModePackage,
+		Mode:                   buildcontract.Mode(h.opts.Build.Mode),
 		ResolveOnly:            true,
 		Distro:                 buildcontract.Distro(h.opts.Build.Distro),
 		Target:                 buildcontract.Target(h.opts.Build.Target),
@@ -106,6 +137,10 @@ func (h *Handler) resolveLockfile(ctx context.Context, cmd *cobra.Command, manif
 		AutomotiveImageBuilder: h.opts.Build.AutomotiveImageBuilder,
 		CustomDefs:             definitions,
 		AIBExtraArgs:           h.opts.Build.AIBExtraArgs,
+		ExtraRepos:             workspaceRepos,
+		OCIRepoImages:          ociRepoImages,
+		LocalRepo:              localRepo,
+		LocalWorkspaceRepo:     localWorkspaceRepo,
 		UseInternalRegistry:    true,
 		TTL:                    h.opts.Build.TTL,
 	}
@@ -114,6 +149,7 @@ func (h *Handler) resolveLockfile(ctx context.Context, cmd *cobra.Command, manif
 		return err
 	}
 	ApplyTargetDefaults(cmd, operatorConfig, &req)
+	h.pinOCIRepoImages(ctx, &req)
 	refs, err := h.prepareManifestUploads(&req, manifestPath)
 	if err != nil {
 		return fmt.Errorf("prepare manifest uploads: %w", err)
@@ -157,7 +193,11 @@ func (h *Handler) resolveLockfile(ctx context.Context, cmd *cobra.Command, manif
 				if outputPath == "" {
 					outputPath = defaultLockfilePath(manifestPath)
 				}
-				return downloadResolvedLockfile(ctx, st.LockfileArtifact, st.RegistryToken, outputPath, h.opts.Connection.InsecureSkipTLS, common.PullOCIArtifactWithContext)
+				if err := downloadResolvedLockfile(ctx, st.LockfileArtifact, st.RegistryToken, outputPath, h.opts.Connection.InsecureSkipTLS, pullResolvedLockfileFn); err != nil {
+					return err
+				}
+				printLockedBuildFlags(&req, outputPath)
+				return nil
 			case "Failed", "Cancelled", "Expired":
 				return fmt.Errorf("resolution %s %s: %s", resp.Name, st.Phase, st.Message)
 			}
