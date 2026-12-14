@@ -53,6 +53,10 @@ func observeTask(status *api.ImageBuildStatus, tr *tekton.TaskRun, stage string)
 		}
 		if timing, ok := parseBuildTiming(terminal.TaskResult(tr, "build-timing")); ok {
 			status.Cost = timing.cost()
+			observeSeed(status, timing.Seed)
+			if timing.PublishedSeed != "" {
+				status.PublishedSeed = timing.PublishedSeed
+			}
 		}
 	case pipelineTaskPushDisk:
 		addArtifact(status, "disk", terminal.TaskResult(tr, "IMAGE_URL"), terminal.TaskResult(tr, "IMAGE_DIGEST"))
@@ -63,15 +67,15 @@ func observeTask(status *api.ImageBuildStatus, tr *tekton.TaskRun, stage string)
 		status.Flash = &api.FlashOutcomeStatus{Enabled: true, State: terminal.FlashState(phase), Message: message, LeaseID: terminal.TaskResult(tr, "lease-id")}
 		// The flash task reuses the workspace's lease only when it fits the
 		// target; a flash that holds another lease replaced it.
-		if workspaceLease := taskParam(tr, tasks.FlashWorkspaceLeaseParam); workspaceLease != "" && status.Flash.LeaseID != "" && workspaceLease != status.Flash.LeaseID {
+		if workspaceLease := paramValue(tr.Spec.Params, tasks.FlashWorkspaceLeaseParam); workspaceLease != "" && status.Flash.LeaseID != "" && workspaceLease != status.Flash.LeaseID {
 			status.Flash.ReplacedWorkspaceLease = workspaceLease
 		}
 		status.LeaseID = status.Flash.LeaseID
 	}
 }
 
-func taskParam(tr *tekton.TaskRun, name string) string {
-	for _, param := range tr.Spec.Params {
+func paramValue(params tekton.Params, name string) string {
+	for _, param := range params {
 		if param.Name == name {
 			return param.Value.StringVal
 		}
@@ -253,7 +257,7 @@ func (r *ImageBuildReconciler) handleCancellation(ctx context.Context, ib *api.I
 	}
 	if ib.Status.PipelineRunName == "" && len(prs.Items) > 0 {
 		latest := latestPipelineRun(prs.Items)
-		if err := r.updateStatus(ctx, ib, ib.Status.Phase, ib.Status.Message, func(fresh *api.ImageBuild) { fresh.Status.PipelineRunName = latest.Name }); err != nil {
+		if err := r.updateStatus(ctx, ib, ib.Status.Phase, ib.Status.Message, func(fresh *api.ImageBuild) { recordPipelineRun(fresh, latest) }); err != nil {
 			return ctrl.Result{}, err
 		}
 	}

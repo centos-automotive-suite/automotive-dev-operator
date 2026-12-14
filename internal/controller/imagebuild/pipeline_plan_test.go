@@ -327,7 +327,7 @@ func TestFlashWorkspaceLeaseParam(t *testing.T) {
 						return c.Get(ctx, key, obj, opts...)
 					},
 				}).Build()
-			r := &ImageBuildReconciler{Client: fakeClient, Scheme: scheme, Log: logr.Discard()}
+			r := &ImageBuildReconciler{Client: fakeClient, APIReader: fakeClient, Scheme: scheme, Log: logr.Discard()}
 
 			err := r.createBuildPipelineRun(t.Context(), &build)
 			runs := &tektonv1.PipelineRunList{}

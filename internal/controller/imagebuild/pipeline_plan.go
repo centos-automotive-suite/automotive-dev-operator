@@ -48,11 +48,14 @@ type pipelineRunInputs struct {
 	flashAuthSecret   string
 	// cacheAffinity is the nodes that can mount the build cache (see buildCacheNodeAffinity).
 	cacheAffinity *corev1.NodeSelector
+	// seed is the build's osbuild seed, or nil for none (see resolveSeed).
+	seed *automotivev1alpha1.BuildSeedStatus
 }
 
 func newPipelineRun(in pipelineRunInputs) (*tektonv1.PipelineRun, error) {
 	params := baseParams(in.build, in.operatorConfig, in.exportFormat, in.extraArgs, in.buildConfig)
 	params = append(params, registryParams(in.build, in.registryRoute)...)
+	params = append(params, seedParams(in.build.Namespace, in.seed)...)
 	if in.flash != nil {
 		params = append(params, flashParams(in.build, in.operatorConfig, in.flash)...)
 	}
@@ -62,7 +65,7 @@ func newPipelineRun(in pipelineRunInputs) (*tektonv1.PipelineRun, error) {
 	}
 	workspaces := workspaceBindings(in.build, in.flash, shared, in.manifestConfigMap, in.flashAuthSecret)
 	run := pipelineRunObject(in.build, in.operatorConfig, in.buildConfig, params, workspaces, in.cacheAffinity)
-	run.Spec.TaskRunSpecs = buildCacheTaskRunSpecs(in.build)
+	run.Spec.TaskRunSpecs = buildTaskRunSpecs(in.build, in.seed)
 	return run, nil
 }
 
@@ -214,7 +217,7 @@ func uploadsClaim(imageBuild *automotivev1alpha1.ImageBuild) string {
 // sharedWorkspace selects an existing PVC or a claim template.
 func sharedWorkspace(imageBuild *automotivev1alpha1.ImageBuild, operatorConfig *automotivev1alpha1.OperatorConfig) (tektonv1.WorkspaceBinding, error) {
 	// Determine the shared-workspace binding. A workspace's build-cache PVC is never
-	// the shared workspace: the build task alone mounts it (see buildCacheTaskRunSpecs).
+	// the shared workspace: the build task alone mounts it (see buildTaskRunSpecs).
 	// - If InputFilesServer is enabled and a PVC already exists (from upload phase), use it
 	// - Otherwise, use VolumeClaimTemplate to create a new PVC with proper zone affinity
 	var sharedWorkspaceBinding tektonv1.WorkspaceBinding
