@@ -2,7 +2,9 @@
 layers the registry lacks.
 
 Arguments: the store, the build's osbuild manifest, the build root's ID, what
-AIB printed for a reference compose with --dump-variables, what skopeo
+AIB printed for a reference compose with --dump-variables (empty when it
+could not compose one), the mirrors the OperatorConfig shares, separated by
+spaces, what skopeo
 inspect printed for the seed's tag (empty before the first publish), the
 mount of the seed the build started from ("" for none), the builder, the AIB
 image, the publication time and the layout directory. Prints "private" when
@@ -12,7 +14,9 @@ layout, whose manifest names reused layers by digest.
 
 A seed is shared by every build of its tag, so it holds only packages from
 the repositories the distro and target define, as the reference compose,
-which has none of the build's inputs, names them. The build's osbuild
+which has none of the build's inputs, names them, and from the mirrors the
+OperatorConfig shares: a build cannot tell a mirror from a repository of its
+own, so only the cluster's admin can vouch for one. The build's osbuild
 manifest names every source the build used: each file it downloaded must
 come from one of those repositories, without credentials. A source of a kind
 the check does not know might feed the build root, so it makes the build
@@ -56,7 +60,7 @@ STOCK_REPOS = ["distro_repos", "distro_devel_repos", "distro_debug_repos", "targ
 UNPUBLISHED = {"org.osbuild.inline", "org.osbuild.skopeo", "org.osbuild.skopeo-index", "org.osbuild.containers-storage",
                "org.osbuild.ostree"}
 
-store, manifest, build_root, reference, tag, previous, builder, aib_image, published, layout = sys.argv[1:]
+store, manifest, build_root, reference, shared, tag, previous, builder, aib_image, published, layout = sys.argv[1:]
 blobs = os.path.join(layout, "blobs", "sha256")
 
 with open(manifest) as f:
@@ -67,6 +71,8 @@ def stock_repos():
     """The URLs of the distro's and target's repositories, from the variables AIB printed."""
     with open(reference) as f:
         printed = f.read()
+    if not printed:
+        return []
     # AIB prints the variables, indented, before the RPMs.
     start = ("\n" + printed).index("\n{\n")
     variables, _ = json.JSONDecoder().raw_decode(printed[start:])
@@ -76,12 +82,13 @@ def stock_repos():
 
 def under(url, repo):
     path = posixpath.normpath(unquote(url.path))
-    return (url.scheme, url.netloc) == (repo.scheme, repo.netloc) and path.startswith(posixpath.normpath(unquote(repo.path)).rstrip("/") + "/")
+    # A bare host has no path: it covers the whole host.
+    return (url.scheme, url.netloc) == (repo.scheme, repo.netloc) and path.startswith(posixpath.normpath(unquote(repo.path) or "/").rstrip("/") + "/")
 
 
 def own_source():
-    """The first source the build did not get from the distro or target, or None."""
-    repos = stock_repos()
+    """The first source the build did not get from the distro, the target or a shared mirror, or None."""
+    repos = stock_repos() + [urlsplit(url) for url in shared.split()]
     for name, kind in described["sources"].items():
         if name in UNPUBLISHED:
             continue
@@ -98,7 +105,7 @@ def own_source():
 
 own = own_source()
 if own:
-    print(f"seed: not published: the build used {own}, from outside the repositories of the distro and target", file=sys.stderr)
+    print(f"seed: not published: the build used {own}, from outside the repositories of the distro and target and the mirrors the OperatorConfig shares", file=sys.stderr)
     print("private")
     sys.exit(0)
 

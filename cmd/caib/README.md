@@ -210,7 +210,11 @@ repositories. A build's `status.seed` says whether its build root came from the
 cache. Set `OperatorConfig.spec.osBuilds.sharedBuildCache.enabled` to `false` to
 turn the cache off. The controller removes cache tags no build has used for
 `sharedBuildCache.ttl` (default `720h`; `0` disables expiry), recording last
-use in an ImageStream annotation as for the builder cache.
+use in an ImageStream annotation as for the builder cache. Builds that get the
+distro's packages from a mirror publish only when the mirror is listed in
+`sharedBuildCache.repositories`, for example
+`["https://mirror.example.com/autosd/"]`: a build cannot tell a mirror from a
+repository of its own, so only the cluster's admin can vouch for one.
 
 **Examples:**
 

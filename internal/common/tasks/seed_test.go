@@ -50,6 +50,7 @@ func TestBuildStepMountsTheSeedReadOnly(t *testing.T) {
 			{"SEED_PATH", SeedMountPath},
 			{"SEED_REF", taskParamEnvVar("SEED_REF", "seed-ref").Value},
 			{"SEED_PUBLISH_REF", taskParamEnvVar("SEED_PUBLISH_REF", "seed-publish-ref").Value},
+			{"SEED_REPOSITORIES", taskParamEnvVar("SEED_REPOSITORIES", "seed-repositories").Value},
 			{"TASK_SCRIPTS_DIR", "/ado-operator/task-scripts"},
 		} {
 			if !slices.ContainsFunc(step.Env, func(env corev1.EnvVar) bool { return env.Name == want.name && env.Value == want.value }) {
@@ -60,7 +61,7 @@ func TestBuildStepMountsTheSeedReadOnly(t *testing.T) {
 	if !slices.Equal(mountedBy, []string{PipelineTaskBuildImage}) {
 		t.Fatalf("seed mounted by steps %v, want only %s", mountedBy, PipelineTaskBuildImage)
 	}
-	for _, name := range []string{"seed-ref", "seed-publish-ref"} {
+	for _, name := range []string{"seed-ref", "seed-publish-ref", "seed-repositories"} {
 		if !slices.ContainsFunc(task.Spec.Params, func(p tektonv1.ParamSpec) bool {
 			return p.Name == name && p.Default != nil && p.Default.StringVal == ""
 		}) {
@@ -68,7 +69,7 @@ func TestBuildStepMountsTheSeedReadOnly(t *testing.T) {
 		}
 	}
 	pipeline := GenerateTektonPipeline("automotive-build-pipeline", "test-ns", &BuildConfig{})
-	for _, name := range []string{"seed-ref", "seed-publish-ref"} {
+	for _, name := range []string{"seed-ref", "seed-publish-ref", "seed-repositories"} {
 		if !slices.ContainsFunc(pipeline.Spec.Params, func(p tektonv1.ParamSpec) bool { return p.Name == name }) {
 			t.Errorf("pipeline does not declare %s", name)
 		}
@@ -123,10 +124,13 @@ func fakeTools(t *testing.T) string {
 		filepath.Join(dir, "osbuild"): "#!/bin/bash\n[ \"$1\" = --inspect ] && exec cat \"$2\"\nexit 1\n",
 		// aib-dev records its arguments and manifest, logs to stderr and
 		// prints the variables of the distro and target, then the RPMs.
+		// With $TEST_AIB_FAILS it fails, as without a subscription to the
+		// distro's repositories.
 		filepath.Join(dir, "aib-dev"): `#!/bin/bash
 printf '%s\n' "$@" > "$0.args"
 cat "${@: -1}" > "$0.manifest"
 echo "INFO composing" >&2
+[ -z "$TEST_AIB_FAILS" ] || { echo "ERROR: no subscription" >&2; exit 1; }
 cat "$0.variables"
 echo kernel-6.12.0-1.el10.x86_64
 `,
@@ -895,6 +899,49 @@ func TestPublishSeedOnlyFromTheDistroAndTarget(t *testing.T) {
 			}
 			if !tc.published && (!strings.Contains(publication.log, "seed: not published: the build used") || strings.Contains(publication.log, "WARNING")) {
 				t.Errorf("a build with a repository of its own failed to publish instead of declining:\n%s", publication.log)
+			}
+		})
+	}
+}
+
+// A cluster may get the distro's packages through a mirror, which AIB does
+// not name. A build cannot tell a mirror from a repository of its own, so
+// only the repositories the OperatorConfig shares count as the distro's: a URL
+// covers that path and below, a bare host the whole host. Where AIB cannot
+// name the distro's repositories at all, as without a subscription to them,
+// the build warns and the shared repositories alone count.
+func TestPublishSeedFromTheSharedRepositories(t *testing.T) {
+	const mirrored = "https://mirror.example.com/autosd/AutoSD/x86_64/os/Packages/mine-1-1.x86_64.rpm"
+	for _, tc := range []struct {
+		name, shared, item string
+		aibFails           bool
+		published          bool
+	}{
+		{name: "a mirror the OperatorConfig shares", shared: "https://mirror.example.com/autosd/", item: mirrored, published: true},
+		{name: "a mirror shared by its host", shared: "https://mirror.example.com", item: mirrored, published: true},
+		{name: "one of several shared repositories", shared: "https://other.example.com/x/ https://mirror.example.com/autosd/", item: mirrored, published: true},
+		{name: "a mirror no one shares", item: mirrored},
+		{name: "outside the shared path", shared: "https://mirror.example.com/autosd/", item: "https://mirror.example.com/private/mine-1-1.x86_64.rpm"},
+		{name: "leaving the shared path", shared: "https://mirror.example.com/autosd/", item: "https://mirror.example.com/autosd/../private/mine-1-1.x86_64.rpm"},
+		{name: "AIB names no repositories, all shared", shared: "https://autosd.example.com/ https://mirror.example.com/", item: mirrored, aibFails: true, published: true},
+		{name: "AIB names no repositories, none shared", item: distroRepo + "Packages/mine-1-1.x86_64.rpm", aibFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			build := builtStore(t, seedObject, map[string]string{"sha256:aa": sudoRPM})
+			withSource(t, build, "org.osbuild.curl", "sha256:"+strings.Repeat("f", 64), tc.item)
+			env := []string{"SEED_REPOSITORIES=" + tc.shared}
+			if tc.aibFails {
+				env = append(env, "TEST_AIB_FAILS=1")
+			}
+			publication := publishSeed(t, build, offeredSeed{}, builder, "2026-12-10T03:00:00Z", env...)
+			if got := publication.layout != "" && publication.ref != ""; got != tc.published {
+				t.Fatalf("published %q (pushed %t), want published %t\n%s", publication.ref, publication.layout != "", tc.published, publication.log)
+			}
+			if !tc.published && !strings.Contains(publication.log, "seed: not published: the build used") {
+				t.Errorf("the build did not say why it published nothing:\n%s", publication.log)
+			}
+			if warned := strings.Contains(publication.log, "WARNING: AIB could not name the repositories"); warned != tc.aibFails {
+				t.Errorf("warned that AIB named no repositories: %t, want %t\n%s", warned, tc.aibFails, publication.log)
 			}
 		})
 	}
