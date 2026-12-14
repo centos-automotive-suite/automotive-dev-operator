@@ -1016,6 +1016,13 @@ caib workspace sync <name> [directory]
 
 If no directory is specified, the current directory is used.
 
+Sync never writes or deletes files inside a git work tree in the workspace: a
+directory holding `.git`, such as a repository cloned there from an IDE or a
+shell. An upload that would is refused and changes nothing. Clone repositories
+outside `/workspace/src`, for example under `/workspace/projects`. A work tree
+the sync doesn't touch, such as a dependency CMake fetched under `build/`,
+doesn't stop it.
+
 ### workspace exec
 
 Execute a durable command in `/workspace/src`. Everything after `--` is passed

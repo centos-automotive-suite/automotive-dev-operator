@@ -1053,3 +1053,108 @@ func TestSyncUploadTimesOutAStalledRequest(t *testing.T) {
 		t.Errorf("stalled client got %s, want a 408", resp.Status)
 	}
 }
+
+// wantClonesRefused fails unless err is a 409 naming, in full, the git work
+// tree at each of dirs.
+func wantClonesRefused(t *testing.T, a *Agent, err error, dirs ...string) {
+	t.Helper()
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusConflict {
+		t.Fatalf("err = %v, want a 409", err)
+	}
+	for _, dir := range dirs {
+		if want := fmt.Sprintf("%q", filepath.Join(a.workdir, dir)); !strings.Contains(apiErr.Message, want) {
+			t.Errorf("message %q doesn't name %s", apiErr.Message, want)
+		}
+	}
+}
+
+// Sync never changes a git work tree in the workspace, such as a repository
+// cloned there from an IDE. Sync uploads only tracked files, so it never made
+// the .git, and the next sync --delete would remove the clone.
+func TestSyncUploadRefusesToChangeAGitWorkTree(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tree    map[string]string
+		upload  []tarEntry
+		delete  []string
+		absent  []string
+		workDir []string
+	}{
+		"a file into a clone at the top": {
+			tree:    map[string]string{".git/HEAD": "ref: refs/heads/main\n", "main.c": "mine"},
+			upload:  []tarEntry{entry(tarFile("main.c", "theirs", 0o644)), entry(tarFile("new.c", "new", 0o644))},
+			absent:  []string{"new.c"},
+			workDir: []string{"."},
+		},
+		"a file into a clone in a subdirectory": {
+			tree:    map[string]string{"app/.git/HEAD": "ref: refs/heads/main\n", "app/src/main.c": "mine"},
+			upload:  []tarEntry{entry(tarFile("app/src/main.c", "theirs", 0o644)), entry(tarFile("app/new.c", "new", 0o644))},
+			absent:  []string{"app/new.c"},
+			workDir: []string{"app"},
+		},
+		"deletes in a clone": {
+			tree:    map[string]string{"app/.git/HEAD": "ref: refs/heads/main\n", "app/main.c": "mine"},
+			delete:  []string{"app/.git/HEAD", "app/main.c"},
+			workDir: []string{"app"},
+		},
+		"a file into a worktree or submodule, whose .git is a file": {
+			tree:    map[string]string{"sub/.git": "gitdir: ../.git/modules/sub\n", "sub/x.c": "mine"},
+			upload:  []tarEntry{entry(tarFile("sub/x.c", "theirs", 0o644))},
+			workDir: []string{"sub"},
+		},
+		"files into two clones": {
+			tree:    map[string]string{"a/.git/HEAD": "ref: refs/heads/main\n", "b/.git/HEAD": "ref: refs/heads/main\n"},
+			upload:  []tarEntry{entry(tarFile("a/x.c", "x", 0o644)), entry(tarFile("b/y.c", "y", 0o644))},
+			absent:  []string{"a/x.c", "b/y.c"},
+			workDir: []string{"a", "b"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestAgent(t)
+			writeTree(t, a.workdir, tc.tree)
+			_, err := a.SyncUpload(SyncUploadRequest{Delete: tc.delete}, bytes.NewReader(archive(t, tc.upload...)))
+			wantClonesRefused(t, a, err, tc.workDir...)
+			for name, content := range tc.tree {
+				if got := readFile(t, filepath.Join(a.workdir, name)); got != content {
+					t.Errorf("%s = %q, want %q kept", name, got, content)
+				}
+			}
+			notApplied(t, a.workdir, tc.absent...)
+			noTempFiles(t, a.workdir)
+		})
+	}
+}
+
+// A git work tree the upload doesn't touch, such as a dependency CMake's
+// FetchContent cloned under build/, doesn't stop a sync of the files around
+// it.
+func TestSyncUploadChangesFilesBesideAGitWorkTree(t *testing.T) {
+	a := newTestAgent(t)
+	writeTree(t, a.workdir, map[string]string{
+		"build/_deps/fmt-src/.git/HEAD": "ref: refs/heads/main\n",
+		"src/main.c":                    "old",
+		"stale.c":                       "gone on the laptop",
+	})
+	if _, err := a.SyncUpload(SyncUploadRequest{Delete: []string{"stale.c"}}, bytes.NewReader(archive(t,
+		entry(tarFile("src/main.c", "new", 0o644)),
+	))); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(a.workdir, "src/main.c")); got != "new" {
+		t.Errorf("src/main.c = %q, want new", got)
+	}
+	notApplied(t, a.workdir, "stale.c")
+}
+
+// A build's upload pod holds no clone to protect, and one upload of a build
+// may bring a .git tree that a later one writes into.
+func TestSyncUploadForABuildWritesIntoAGitWorkTree(t *testing.T) {
+	a := newTestAgent(t)
+	a.TakeBuildUploads()
+	writeTree(t, a.workdir, map[string]string{"src/.git/HEAD": "ref: refs/heads/main\n"})
+	if _, err := a.SyncUpload(SyncUploadRequest{}, bytes.NewReader(archive(t,
+		entry(tarFile("src/main.c", "c", 0o644)),
+	))); err != nil {
+		t.Errorf("a build's upload was refused: %v", err)
+	}
+}
