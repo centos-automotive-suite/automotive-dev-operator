@@ -46,6 +46,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
+var _ = Describe("OS builds task configuration", func() {
+	It("runs the build task's scripts from the operator's own image", func() {
+		const image = "registry.example/ado/operator@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		GinkgoT().Setenv("OPERATOR_IMAGE", image)
+		config := &automotivev1alpha1.OperatorConfig{
+			Spec: automotivev1alpha1.OperatorConfigSpec{OSBuilds: &automotivev1alpha1.OSBuildsConfig{Enabled: true}},
+		}
+		Expect(osBuildsBuildConfig(config).ScriptsImage).To(Equal(image))
+	})
+})
+
 var _ = Describe("workspace infrastructure reconciliation", func() {
 	var (
 		r      *OperatorConfigReconciler

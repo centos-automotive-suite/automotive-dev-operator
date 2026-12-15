@@ -3,8 +3,7 @@
 
 set -o pipefail
 
-WORKSPACE_PATH="$(workspaces.shared-workspace.path)"
-MANIFEST_CONFIG_PATH="$(workspaces.manifest-config-workspace.path)"
+# WORKSPACE_PATH and MANIFEST_CONFIG_PATH are the Task's workspaces, from the step's env.
 BUILD_START_TIME=$(date +%s)
 
 : "${BUILD_MODE:=bootc}"
@@ -21,6 +20,7 @@ BUILD_START_TIME=$(date +%s)
 : "${CONTAINER_PUSH:=}"
 : "${CONTAINER_REF:=}"
 : "${RESTORE_SOURCES_REF:=}"
+: "${SEED_REF:=}" "${SEED_PUBLISH_REF:=}" "${SEED_PATH:=}" "${SEED_REPOSITORIES:=}"
 : "${EXPORT_FORMAT:=}"
 : "${HERMETO_PREFETCH:=false}"
 : "${RESOLVE_ONLY:=false}"
@@ -46,6 +46,7 @@ WORKSPACE_PEAK_FILE="/tmp/workspace-peak-bytes"
 WORKSPACE_SAMPLER_PID=""
 NETWORK_RX_START=""
 CONTAINER_IMAGE_BYTES=""
+SEED_RESULT="" SEED_MESSAGE="" SEED_BUILD_ROOT="" SEED_OUTCOME=null PUBLISHED_SEED=""
 
 cleanup() {
   local status=$?
@@ -174,9 +175,12 @@ json_number_or_null() {
   if [[ "$1" =~ ^[0-9]+$ ]]; then printf '%s' "$1"; else printf 'null'; fi
 }
 
+# $8 is the seed outcome as JSON, $9 a published seed's reference.
 build_timing_json() {
-  printf '{"setup_s":%d,"build_s":%d,"post_build_s":%d,"total_s":%d,"artifact_bytes":%s,"downloaded_bytes":%s,"peak_workspace_bytes":%s}' \
-    "$1" "$2" "$3" "$4" "$(json_number_or_null "$5")" "$(json_number_or_null "$6")" "$(json_number_or_null "$7")"
+  local seed="${8:-null}" published=null
+  [ -z "${9:-}" ] || published="\"$9\""
+  printf '{"setup_s":%d,"build_s":%d,"post_build_s":%d,"total_s":%d,"artifact_bytes":%s,"downloaded_bytes":%s,"peak_workspace_bytes":%s,"seed":%s,"published_seed":%s}' \
+    "$1" "$2" "$3" "$4" "$(json_number_or_null "$5")" "$(json_number_or_null "$6")" "$(json_number_or_null "$7")" "$seed" "$published"
 }
 
 validate_config() {
@@ -210,6 +214,12 @@ validate_config() {
   fi
   validate_boolean "hermeto-prefetch" "$HERMETO_PREFETCH"
   validate_boolean "insecure-registry" "$INSECURE_REGISTRY"
+  if [ -n "$SEED_REF$SEED_PUBLISH_REF" ]; then
+    [[ "$BUILD_MODE" =~ ^(image|package|bootc)$ && "$USE_PERSISTENT_CACHE$SECURE_BUILD$REPRODUCIBLE" = falsefalsefalse && -z "$RESTORE_SOURCES_REF" ]] \
+      || fail "seeds apply only to image, package and bootc builds without a persistent cache, restored sources or secure build"
+    [ -z "$SEED_REF" ] || validate_container_ref "$SEED_REF"
+    [ -z "$SEED_PUBLISH_REF" ] || validate_container_ref "$SEED_PUBLISH_REF"
+  fi
 
   validate_container_ref "$AIB_IMAGE_REF"
   [ -z "$BUILDER_IMAGE" ] || validate_container_ref "$BUILDER_IMAGE"
@@ -382,8 +392,122 @@ restore_sources_if_requested() {
   echo "Sources restored: $(find "$BUILD_DIR/osbuild_store/sources" -type f | wc -l) blobs"
 }
 
+# Seeds: an osbuild store of build roots that earlier builds of the tag published, mounted
+# read-only. osbuild locks each object it loads, so seeded objects get their own lock and info
+# and link their tree.
+seed_builder() { rpm -q --qf '%{NEVRA}\n' osbuild automotive-image-builder | sort | paste -sd ' ' -; }
+
+link_seed() {
+  [ -n "$SEED_REF" ] || return 0
+  local s="$BUILD_DIR/osbuild_store" o seeded have
+  seeded=$(jq -er .builder "$SEED_PATH/seed.json") || fail "seed $SEED_REF has no seed.json"
+  mkdir -p "$s/objects" "$s/sources"
+  # Sources are named by their checksum, so any builder can use them. The
+  # files input hard-links them into the build, so they are copied.
+  cp -a "$SEED_PATH/sources/." "$s/sources/"
+  have=$(seed_builder)
+  if [ "$seeded" != "$have" ]; then
+    SEED_RESULT=Rejected SEED_MESSAGE="seed was built by $seeded; this build runs $have"
+    echo "WARNING: not using the trees of seed $SEED_REF: $SEED_MESSAGE"
+    return 0
+  fi
+  for o in "$SEED_PATH"/objects/*; do
+    o=${o##*/}
+    mkdir "$s/objects/$o" && : > "$s/objects/$o/object.lock"
+    cp -a "$SEED_PATH/objects/$o/object.info" "$s/objects/$o/"
+    ln -s "$SEED_PATH/objects/$o/data" "$s/objects/$o/data"
+  done
+  SEED_RESULT=Offered
+}
+
+# seed_build_root prints the ID of the build's build root: the tree of its
+# manifest's build pipeline, which osbuild names by the pipeline's last stage.
+seed_build_root() {
+  osbuild --inspect "$BUILD_DIR/image.json" \
+    | jq -er '[.pipelines[] | select(.name == "build")] | if length == 1 then .[0].stages[-1].id else error("no single build pipeline") end'
+}
+
+# seed_outcome finds the build root and whether the offered seed held it, in
+# which case osbuild loaded it from the store instead of building it.
+seed_outcome() {
+  SEED_BUILD_ROOT=$(seed_build_root) || return 1
+  [ "$SEED_RESULT" = Offered ] || return 0
+  if [ -d "$SEED_PATH/objects/$SEED_BUILD_ROOT" ]; then
+    SEED_RESULT=Hit
+  else
+    SEED_RESULT=Miss SEED_MESSAGE="the seed holds no build root for this build's manifest"
+  fi
+}
+
+# seed_report is what the build reports about the seed it was offered.
+seed_report() {
+  [ -n "$SEED_REF" ] || { printf null; return 0; }
+  jq -cn --arg result "$SEED_RESULT" --arg message "$SEED_MESSAGE" \
+    '{result: $result} + (if $message == "" then {} else {message: $message} end)'
+}
+
+# seed_reference has AIB compose, in $1, a manifest for the build's distro,
+# target and architecture with none of the build's own inputs, and keeps the
+# variables it prints: they name the repositories a seed may hold packages
+# from.
+seed_reference() {
+  printf 'name: seed-reference\n' > "$1/reference.aib.yml"
+  aib-dev list-rpms --distro "$DISTRO" --target "$TARGET" --arch "$ARCH" --cache "$BUILD_DIR/dnf-cache" \
+    --dump-variables "$1/reference.aib.yml" > "$1/reference.out"
+}
+
+# A build whose build root was not in its seed adds it to the build roots of
+# the seed it started from and pushes the layers the registry lacks, so nodes
+# pull only those. A build that reused its build root publishes nothing. The
+# image is built either way, so a seed that cannot be published is a warning.
+publish_seed() {
+  [ -n "$SEED_PUBLISH_REF" ] && [ -n "$SEED_BUILD_ROOT" ] && [ "$SEED_RESULT" != Hit ] || return 0
+  local t
+  t=$(date +%s)
+  push_seed "$BUILD_DIR/seed-publish" || echo "WARNING: did not publish the seed to $SEED_PUBLISH_REF"
+  rm -rf "$BUILD_DIR/seed-publish"
+  log_elapsed "Seed publication" "$t"
+}
+
+# seed_tag prints what skopeo inspect shows for the image the seed's tag
+# names now. A tag never pushed names none: the registry answers "manifest
+# unknown", which is how every seed starts and no error. A tag that cannot be
+# read for another reason is a warning and treated alike: the build then
+# pushes, and the last push wins.
+seed_tag() {
+  local auth_file error
+  auth_file=$(mktemp /tmp/seed-auth.XXXXXX)
+  error=$(mktemp /tmp/seed-tag.XXXXXX)
+  create_service_account_auth "${SEED_PUBLISH_REF%%/*}" "$auth_file"
+  skopeo inspect --no-tags "${SKOPEO_INSPECT_TLS_ARGS[@]}" --authfile="$auth_file" "docker://$SEED_PUBLISH_REF" 2> "$error" \
+    || grep -q 'manifest unknown' "$error" \
+    || echo "WARNING: could not read the seed's tag $SEED_PUBLISH_REF: $(sed -E 's/^time="[^"]*" level=[a-z]+ msg="(.*)"$/\1/; s/\\"/"/g' "$error" | paste -sd ' ' -)" >&2
+  rm -f "$auth_file" "$error"
+}
+
+# push_seed packs the seed in $1 and pushes it, unless the build used a
+# repository of its own or the tag already holds its build root. Where AIB
+# cannot compose the reference, as without a subscription to the distro's
+# repositories, only the mirrors the OperatorConfig shares count.
+push_seed() {
+  local d="$1" previous="" state
+  [ -z "$SEED_REF" ] || previous="$SEED_PATH"
+  mkdir -p "$d"
+  if ! seed_reference "$d"; then
+    echo "WARNING: AIB could not name the repositories of the distro and target; only the mirrors the OperatorConfig shares count"
+    : > "$d/reference.out"
+  fi
+  seed_tag > "$d/tag.json"
+  state=$(python3 "$TASK_SCRIPTS_DIR/seed_publish.py" "$BUILD_DIR/osbuild_store" "$BUILD_DIR/image.json" "$SEED_BUILD_ROOT" \
+    "$d/reference.out" "$SEED_REPOSITORIES" "$d/tag.json" "$previous" "$(seed_builder)" "$AIB_IMAGE_PINNED" "$(date -u +%FT%TZ)" "$d/layout") || return 1
+  [ "$state" = packed ] || return 0
+  copy_to_registry "oci:$d/layout" "$SEED_PUBLISH_REF" "$d/digest" || return 1
+  PUBLISHED_SEED="${SEED_PUBLISH_REF%:*}@$(cat "$d/digest")"
+}
+
 prepare_build_directory
 install_custom_ca_certs
+link_seed
 
 cd "$WORKSPACE_PATH" || exit 1
 
@@ -730,6 +854,9 @@ if [ "$USE_PERSISTENT_CACHE" = "true" ]; then
 elif [ "$REPRODUCIBLE" = "true" ]; then
   COMMON_BUILD_ARGS+=(--define "reproducible_image=true")
 fi
+# osbuild keeps no checkpoint in a build directory AIB did not create unless given a size, and a
+# build that may publish its build root needs that checkpoint.
+[ -z "$SEED_PUBLISH_REF" ] || COMMON_BUILD_ARGS+=(--cache-max-size=unlimited)
 
 run_aib_command() {
   run_aib_command_impl true "$@"
@@ -1003,6 +1130,9 @@ esac
 AIB_END_TIME=$(date +%s)
 log_elapsed "AIB build phase" "$AIB_INVOKE_TIME" "$AIB_END_TIME"
 finish_aib_metadata_capture
+# The image is built: a build root that cannot be found leaves the seed Offered.
+[ -z "$SEED_REF$SEED_PUBLISH_REF" ] || seed_outcome || echo "WARNING: no build root found in $BUILD_DIR/image.json"
+SEED_OUTCOME=$(seed_report)
 
 compress_stream() {
   case "$COMPRESSION" in
@@ -1199,6 +1329,7 @@ package_reproducible_inputs() {
 }
 
 package_reproducible_inputs
+publish_seed
 emit_progress "Finalizing build" "$PROGRESS_TOTAL" "$PROGRESS_TOTAL"
 
 BUILD_END_TIME=$(date +%s)
@@ -1219,6 +1350,8 @@ BUILD_TIMING=$(build_timing_json \
   "$((BUILD_END_TIME - BUILD_START_TIME))" \
   "$(artifact_bytes)" \
   "$DOWNLOADED_BYTES" \
-  "$(workspace_peak_bytes)")
+  "$(workspace_peak_bytes)" \
+  "$SEED_OUTCOME" \
+  "$PUBLISHED_SEED")
 echo "Build timing and cost: $BUILD_TIMING"
 write_result build-timing "$BUILD_TIMING"

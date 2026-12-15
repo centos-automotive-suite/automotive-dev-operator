@@ -5,7 +5,7 @@ This directory contains end-to-end tests for the Automotive Dev Operator.
 ## Prerequisites
 
 - [Go](https://golang.org/dl/) (version 1.24+)
-- [Kind](https://kind.sigs.k8s.io/) (Kubernetes in Docker)
+- [Kind](https://kind.sigs.k8s.io/) (Kubernetes in Docker) v0.31+, whose node image runs Kubernetes 1.35+: build pods mount the operator image as an [image volume](https://kubernetes.io/docs/concepts/storage/volumes/#image), on by default from 1.35
 - [kubectl](https://kubernetes.io/docs/tasks/tools/)
 - [Docker](https://www.docker.com/)
 - [Tekton Pipelines](https://tekton.dev/) (will be installed automatically)

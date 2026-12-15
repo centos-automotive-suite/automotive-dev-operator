@@ -12,6 +12,7 @@ COPY vendor/ vendor/
 COPY cmd/main.go cmd/main.go
 COPY cmd/build-api/main.go cmd/build-api/main.go
 COPY cmd/workspace-agent/main.go cmd/workspace-agent/main.go
+COPY cmd/task-scripts/main.go cmd/task-scripts/main.go
 COPY api/ api/
 COPY internal/ internal/
 
@@ -28,6 +29,8 @@ RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -mod=vendor -trimpath \
     -o build-api cmd/build-api/main.go
 # Static, so it runs in any workspace image, including ones without glibc.
 RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -mod=vendor -trimpath -ldflags "-s -w" -o workspace-agent cmd/workspace-agent/main.go
+# The step scripts Tasks run from this image, from the sources the operator embeds.
+RUN go run -mod=vendor ./cmd/task-scripts --root task-scripts-root
 
 FROM --platform=$TARGETPLATFORM registry.access.redhat.com/ubi10/ubi-minimal:latest
 
@@ -49,6 +52,7 @@ WORKDIR /
 COPY --from=builder /workspace/manager .
 COPY --from=builder /workspace/build-api .
 COPY --from=builder /workspace/workspace-agent .
+COPY --from=builder /workspace/task-scripts-root/ /
 USER 65532:65532
 
 ENTRYPOINT ["/manager"]

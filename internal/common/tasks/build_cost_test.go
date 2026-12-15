@@ -33,9 +33,27 @@ func TestBuildTimingReportsUnmeasuredCostAsNull(t *testing.T) {
 	want := map[string]any{
 		"setup_s": float64(2), "build_s": float64(90), "post_build_s": float64(8), "total_s": float64(100),
 		"artifact_bytes": float64(734003200), "downloaded_bytes": nil, "peak_workspace_bytes": float64(0),
+		"seed": nil, "published_seed": nil,
 	}
 	if !reflect.DeepEqual(timing, want) {
 		t.Fatalf("build-timing = %v, want %v", timing, want)
+	}
+}
+
+// A seeded build reports what became of the seed, and the digest of the seed
+// it published, in the build-timing result the controller already reads.
+func TestBuildTimingCarriesTheSeed(t *testing.T) {
+	published := "image-registry.openshift-image-registry.svc:5000/builds/aib-seed@sha256:" + strings.Repeat("d", 64)
+	out := runBuildCostScript(t, `build_timing_json 2 90 8 100 1 2 3 '{"result":"Hit"}' "$TEST_PUBLISHED"`, "TEST_PUBLISHED="+published)
+	var timing struct {
+		Seed          map[string]any `json:"seed"`
+		PublishedSeed string         `json:"published_seed"`
+	}
+	if err := json.Unmarshal([]byte(out), &timing); err != nil {
+		t.Fatalf("build-timing is not JSON: %v: %q", err, out)
+	}
+	if timing.Seed["result"] != "Hit" || timing.PublishedSeed != published {
+		t.Fatalf("build-timing = %s", out)
 	}
 }
 

@@ -53,6 +53,10 @@ func observeTask(status *api.ImageBuildStatus, tr *tekton.TaskRun, stage string)
 		}
 		if timing, ok := parseBuildTiming(terminal.TaskResult(tr, "build-timing")); ok {
 			status.Cost = timing.cost()
+			observeSeed(status, timing.Seed)
+			if timing.PublishedSeed != "" {
+				status.PublishedSeed = timing.PublishedSeed
+			}
 		}
 	case pipelineTaskPushDisk:
 		addArtifact(status, "disk", terminal.TaskResult(tr, "IMAGE_URL"), terminal.TaskResult(tr, "IMAGE_DIGEST"))

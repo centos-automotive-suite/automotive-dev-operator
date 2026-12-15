@@ -1217,6 +1217,10 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 	if err != nil {
 		return err
 	}
+	seed, err := r.resolveSeed(ctx, imageBuild, operatorConfig.Spec.OSBuilds)
+	if err != nil {
+		return err
+	}
 	flashAuthSecret := ""
 	if creds != nil {
 		flashAuthSecret = flashOCIAuthSecretName(imageBuild)
@@ -1232,6 +1236,7 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 		manifestConfigMap: manifestConfigMapName(imageBuild),
 		flashAuthSecret:   flashAuthSecret,
 		cacheAffinity:     cacheAffinity,
+		seed:              seed,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to plan PipelineRun: %w", err)
@@ -1259,6 +1264,7 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 	fresh.Status.PipelineRunName = pipelineRun.Name
 	fresh.Status.ResolvedExportFormat = exportFormat
 	fresh.Status.OCIRepoImagesUsed = append([]string(nil), imageBuild.Spec.GetOCIRepoImages()...)
+	fresh.Status.Seed = seed
 	if err := r.Status().Update(ctx, fresh); err != nil {
 		return fmt.Errorf("failed to update ImageBuild with PipelineRun name: %w", err)
 	}
@@ -1547,12 +1553,14 @@ func taskRunFailureMessage(taskRun *tektonv1.TaskRun, fallback string) string {
 // extractProvenance extracts build provenance information from PipelineRun results
 // buildTiming holds the timing and cost breakdown written by build_image.sh.
 type buildTiming struct {
-	SetupS             float64 `json:"setup_s"`
-	BuildS             float64 `json:"build_s"`
-	PostBuildS         float64 `json:"post_build_s"`
-	ArtifactBytes      *int64  `json:"artifact_bytes"`
-	DownloadedBytes    *int64  `json:"downloaded_bytes"`
-	PeakWorkspaceBytes *int64  `json:"peak_workspace_bytes"`
+	SetupS             float64     `json:"setup_s"`
+	BuildS             float64     `json:"build_s"`
+	PostBuildS         float64     `json:"post_build_s"`
+	ArtifactBytes      *int64      `json:"artifact_bytes"`
+	DownloadedBytes    *int64      `json:"downloaded_bytes"`
+	PeakWorkspaceBytes *int64      `json:"peak_workspace_bytes"`
+	Seed               *seedReport `json:"seed"`
+	PublishedSeed      string      `json:"published_seed"`
 }
 
 func parseBuildTiming(value string) (buildTiming, bool) {

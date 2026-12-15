@@ -368,6 +368,44 @@ type BuildCost struct {
 	PeakWorkspaceBytes *int64 `json:"peakWorkspaceBytes,omitempty"`
 }
 
+// SeedResult is what became of the shared osbuild seed for a build's distro,
+// architecture, kind of build and AIB image.
+// +kubebuilder:validation:Enum=Unavailable;Offered;Rejected;Hit;Miss
+type SeedResult string
+
+const (
+	// SeedUnavailable means no seed is published for the build's tag, so the
+	// build started from an empty osbuild store.
+	SeedUnavailable SeedResult = "Unavailable"
+	// SeedOffered means the build was given the seed and has not reported what
+	// osbuild did with it: it is running, or it failed before osbuild ran.
+	SeedOffered SeedResult = "Offered"
+	// SeedRejected means the seed was built by another osbuild or AIB than the
+	// build runs, so the build ignored its build roots and used only its RPMs.
+	SeedRejected SeedResult = "Rejected"
+	// SeedHit means the seed held the build's build root, the tree of its
+	// osbuild manifest's build pipeline, so osbuild reused it.
+	SeedHit SeedResult = "Hit"
+	// SeedMiss means the seed held no build root for the build's manifest.
+	SeedMiss SeedResult = "Miss"
+)
+
+// BuildSeedStatus records the shared osbuild seed a build was offered.
+type BuildSeedStatus struct {
+	// Tag is the seed's tag in the aib-seed ImageStream: the build's distro,
+	// architecture, kind of build and AIB image.
+	Tag string `json:"tag"`
+	// Image is the digest reference of the seed the build was given. It is
+	// empty when no seed was published for Tag.
+	// +optional
+	Image  string     `json:"image,omitempty"`
+	Result SeedResult `json:"result"`
+	// Message explains a rejection or a miss.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
 // ImageBuildStatus defines the observed state of ImageBuild
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.terminalResult) || has(self.terminalResult)",message="terminal result cannot be removed"
 type ImageBuildStatus struct {
@@ -395,6 +433,18 @@ type ImageBuildStatus struct {
 	// stage fails. Check Phase for the overall build outcome.
 	// +optional
 	Cost *BuildCost `json:"cost,omitempty"`
+	// Seed records the shared osbuild seed the build was offered and what
+	// osbuild did with it. It is absent for builds no seed applies to:
+	// secure, reproducible and disk builds, and builds with a workspace cache
+	// or restored sources.
+	// +optional
+	Seed *BuildSeedStatus `json:"seed,omitempty"`
+	// PublishedSeed is the digest reference of the seed this build published:
+	// the seed it was offered, or none, plus its own build root. It is empty
+	// when the build reused its build root, used a repository of its own,
+	// found its build root already on the tag, or could not publish.
+	// +optional
+	PublishedSeed string `json:"publishedSeed,omitempty"`
 	// ObservedGeneration is the most recent generation observed by the controller.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`

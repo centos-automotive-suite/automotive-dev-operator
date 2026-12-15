@@ -154,6 +154,7 @@ rules:
   - create
   - delete
   - get
+  - patch
   - update
 - apiGroups:
   - image.openshift.io

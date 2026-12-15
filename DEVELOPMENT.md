@@ -33,3 +33,9 @@ kubectl annotate task build-automotive-image \
 ```
 
 This works for both Tasks and Pipelines. The operator logs will show "Skipping update for unmanaged task/pipeline" when it respects the annotation.
+
+## Build task scripts
+
+The `build-automotive-image` Task does not carry its step scripts. The operator image has them under `/task-scripts`, and the Task mounts that image read-only as its `task-scripts` image volume, at `/ado-operator`; each step's inline script only runs its file from there. Editing the Task in place therefore changes a step's env, image or mounts but not its script. To try a script change, deploy an operator image built from your branch, or point the unmanaged Task's `task-scripts` volume at another image with your scripts under `/task-scripts`.
+
+Tekton substitutes variables such as `$(params.x)` and `$(workspaces.x.path)` only in the Task, not in files a step reads, so these scripts take such values from the step's env.
