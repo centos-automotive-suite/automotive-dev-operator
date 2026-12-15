@@ -53,7 +53,7 @@ func (a *APIServer) refreshAuthConfigIfNeeded() {
 	a.lastAuthConfigCheck = time.Now()
 	a.authConfigMu.Unlock()
 
-	_, _ = a.doRefreshAuthConfig()
+	_, _ = a.doRefreshAuthConfig(context.Background())
 }
 
 // caRef identifies a Secret or ConfigMap referenced as a CA certificate by a JWT issuer.
@@ -138,8 +138,8 @@ func (a *APIServer) startResourceWatcher(ctx context.Context) {
 // it references changes, then watches again and polls the CAs the refresh
 // returned, every interval.
 func (a *APIServer) watchResources(ctx context.Context, watchClient client.WithWatch, namespace string,
-	refresh func() ([]caRef, error), interval time.Duration) {
-	caRefs, err := refresh()
+	refresh func(context.Context) ([]caRef, error), interval time.Duration) {
+	caRefs, err := refresh(ctx)
 
 	for {
 		if ctx.Err() != nil {
@@ -174,7 +174,7 @@ func (a *APIServer) watchResources(ctx context.Context, watchClient client.WithW
 		// so the watcher keeps polling the ones the active config was built
 		// from.
 		var refreshed []caRef
-		if refreshed, err = refresh(); err == nil {
+		if refreshed, err = refresh(ctx); err == nil {
 			caRefs = refreshed
 		}
 	}
@@ -274,28 +274,29 @@ func (a *APIServer) pollCARef(ctx context.Context, c client.Reader, ref caRef, i
 // doRefreshAuthConfig reads the OperatorConfig, resolves CA references, and atomically
 // swaps the OIDC authenticator if the config changed. Returns the current CA refs so
 // the caller can poll them without a second fetch, or an error if it could not
-// read the OperatorConfig.
-func (a *APIServer) doRefreshAuthConfig() ([]caRef, error) {
+// read the OperatorConfig. Canceling ctx aborts the reads, so a stopping
+// watcher does not wait out their timeouts.
+func (a *APIServer) doRefreshAuthConfig(ctx context.Context) ([]caRef, error) {
 	namespace := resolveNamespace()
 	k8sClient, err := getKubernetesClient()
 	if err != nil {
 		a.log.Error(err, "failed to get k8s client for auth config refresh", "namespace", namespace)
 		return nil, err
 	}
-	return a.refreshAuthConfig(k8sClient, namespace)
+	return a.refreshAuthConfig(ctx, k8sClient, namespace)
 }
 
 // refreshAuthConfig is doRefreshAuthConfig with its client and namespace.
 // Refreshes run one at a time: each records the CA versions it built from, and
 // an older one finishing after a newer one would install a config other than
 // the one recorded.
-func (a *APIServer) refreshAuthConfig(k8sClient client.Client, namespace string) ([]caRef, error) {
+func (a *APIServer) refreshAuthConfig(ctx context.Context, k8sClient client.Client, namespace string) ([]caRef, error) {
 	a.refreshMu.Lock()
 	defer a.refreshMu.Unlock()
 
 	operatorConfig := &automotivev1alpha1.OperatorConfig{}
 	key := types.NamespacedName{Name: "config", Namespace: namespace}
-	fetchCtx, fetchCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	fetchCtx, fetchCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer fetchCancel()
 	if err := k8sClient.Get(fetchCtx, key, operatorConfig); err != nil {
 		a.log.Error(err, "failed to get OperatorConfig during refresh", "namespace", namespace)
@@ -319,7 +320,7 @@ func (a *APIServer) refreshAuthConfig(k8sClient client.Client, namespace string)
 	if operatorConfig.Spec.BuildAPI != nil && operatorConfig.Spec.BuildAPI.Authentication != nil {
 		auth := operatorConfig.Spec.BuildAPI.Authentication
 
-		refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		refreshCtx, refreshCancel := context.WithTimeout(ctx, 10*time.Second)
 		defer refreshCancel()
 
 		jwtCopy, resolveErr := toUpstreamJWTAuthenticators(refreshCtx, k8sClient, auth.JWT, namespace)
@@ -362,9 +363,10 @@ func (a *APIServer) refreshAuthConfig(k8sClient client.Client, namespace string)
 	// Config changed - build authenticator outside lock to avoid blocking
 	// concurrent requests on slow network or crypto operations.
 	var authn authenticator.Token
+	var stop func()
 	if newConfig != nil {
 		var err error
-		authn, err = newJWTAuthenticator(context.Background(), *newConfig)
+		authn, stop, err = newJWTAuthenticator(context.Background(), *newConfig)
 		if err != nil {
 			a.log.Error(err, "failed to create JWT authenticator during refresh, keeping existing config")
 			return unapplied(refs), nil
@@ -374,19 +376,29 @@ func (a *APIServer) refreshAuthConfig(k8sClient client.Client, namespace string)
 	a.authConfigMu.Lock()
 	defer a.authConfigMu.Unlock()
 
-	// Re-check under lock in case another refresh already applied the same config
-	// while authenticator construction was in flight.
-	if authConfigsEqual(a.authConfig, newConfig) {
-		return refs, nil
+	// A canceled refresh must not apply: the watcher's ctx ends at shutdown,
+	// after which Start retires the active authenticator under this lock.
+	// Installing a new one now would leave its discovery running.
+	if err := ctx.Err(); err != nil {
+		if stop != nil {
+			stop()
+		}
+		return refs, err
 	}
 
 	// Config changed - need to recreate authenticator
 	a.log.Info("auth config changed, recreating OIDC authenticator")
 
+	old := a.externalJWT
 	if newConfig == nil {
 		a.authConfig = nil
 		a.externalJWT = nil
 		a.internalPrefix = ""
+		// Retire the old authenticator; it stops once the requests already
+		// using it finish.
+		if old != nil {
+			old.retire()
+		}
 		return refs, nil
 	}
 
@@ -397,7 +409,10 @@ func (a *APIServer) refreshAuthConfig(k8sClient client.Client, namespace string)
 		a.oidcClientID = newConfig.ClientID
 	}
 
-	a.externalJWT = authn
+	a.externalJWT = newExternalAuthenticator(authn, stop)
+	if old != nil {
+		old.retire()
+	}
 	return refs, nil
 }
 
@@ -420,7 +435,15 @@ func (a *APIServer) authenticateRequest(c *gin.Context) (string, string, *authEr
 	internalJWT := a.internalJWT
 	internalPrefix := a.internalPrefix
 	externalJWT := a.externalJWT
+	if externalJWT != nil {
+		externalJWT.acquire()
+	}
 	a.authConfigMu.RUnlock()
+	if externalJWT != nil {
+		// Keep the authenticator alive until this request finishes, so a config
+		// change cannot stop it mid-authentication.
+		defer externalJWT.release()
+	}
 
 	if internalJWT != nil {
 		authAttempts = append(authAttempts, "internal_jwt")
@@ -435,7 +458,7 @@ func (a *APIServer) authenticateRequest(c *gin.Context) (string, string, *authEr
 
 	if externalJWT != nil {
 		authAttempts = append(authAttempts, "oidc")
-		result := a.authenticateExternalJWT(c, token, externalJWT)
+		result := a.authenticateExternalJWT(c, token, externalJWT.authn)
 		if result.ok {
 			if internalJWT != nil {
 				if err := a.ensureClientTokenSecret(c, result.username, token); err != nil {

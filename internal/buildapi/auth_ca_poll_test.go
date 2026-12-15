@@ -200,7 +200,7 @@ func TestFailedRefreshRetriesAfterAPollInterval(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(config, secret).Build()
 	a := &APIServer{log: logr.Discard()}
 
-	refs, err := a.refreshAuthConfig(c, "ado")
+	refs, err := a.refreshAuthConfig(t.Context(), c, "ado")
 	if err != nil {
 		t.Fatal(err)
 	}
