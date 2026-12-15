@@ -276,15 +276,12 @@ func (h *Handler) resolveTarget(cmd *cobra.Command, manifestTarget string) {
 	h.opts.Build.Target = "qemu"
 }
 
-func (h *Handler) validateManifestSchema(config *buildcontract.OperatorConfigResponse, manifest []byte) bool {
+func (h *Handler) validateManifestSchema(imageRef string, manifest []byte) bool {
 	if os.Getenv("CAIB_SKIP_MANIFEST_VALIDATION") != "" {
 		return true
 	}
 
-	imageRef := h.opts.Build.AutomotiveImageBuilder
-	if imageRef == automotivev1alpha1.DefaultAutomotiveImageBuilderImage && config != nil && config.AutomotiveImageBuilder != "" {
-		imageRef = config.AutomotiveImageBuilder
-	}
+	imageRef = strings.TrimSpace(imageRef)
 	if imageRef == "" {
 		return true
 	}
@@ -338,6 +335,15 @@ func (h *Handler) fetchTargetDefaults(
 	}
 
 	return config, nil
+}
+
+// operatorConfigAIBImage returns the AIB image configured in the cluster, or ""
+// when the operator config could not be fetched.
+func operatorConfigAIBImage(config *buildcontract.OperatorConfigResponse) string {
+	if config == nil {
+		return ""
+	}
+	return config.AutomotiveImageBuilder
 }
 
 // ApplyTargetDefaults applies architecture and extra-args defaults from the operator
@@ -1050,7 +1056,11 @@ func (h *Handler) runManifestBuild(ctx context.Context, cmd *cobra.Command, mani
 		return
 	}
 
-	if gitSource == nil && !h.validateManifestSchema(operatorConfig, manifestBytes) {
+	// Validate locally against the image the server will pick. The request
+	// still carries only an explicit --aib-image: the Build API resolves an
+	// unset one from OperatorConfig.
+	validationImage := common.ResolveAIBImage(h.opts.Build.AutomotiveImageBuilder, operatorConfigAIBImage(operatorConfig))
+	if gitSource == nil && !h.validateManifestSchema(validationImage, manifestBytes) {
 		return
 	}
 

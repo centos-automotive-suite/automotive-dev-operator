@@ -216,9 +216,13 @@ func (a *APIServer) createSealed(c *gin.Context, pathOp buildcontract.SealedOper
 	// the Secrets before starting the job's run.
 	refs := planSealedSecrets(&req)
 
-	aibImage := req.AIBImage
-	if aibImage == "" {
-		aibImage = automotivev1alpha1.DefaultAutomotiveImageBuilderImage
+	// An unset AIB image takes the cluster's OperatorConfig image (#838).
+	aibImage, err := a.resolveAIBImage(ctx, k8sClient, namespace, req.AIBImage)
+	if err != nil {
+		spanError(span, err)
+		SealedCreateRequestsTotal.WithLabelValues(opLabel, "error").Inc()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 
 	// Marks the job this request created. Two requests from the same user can

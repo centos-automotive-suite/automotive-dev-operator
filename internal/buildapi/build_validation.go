@@ -245,9 +245,8 @@ func applyBuildDefaults(req *buildcontract.BuildRequest) error {
 	if !req.Mode.IsValid() {
 		return fmt.Errorf("invalid mode %q: must be bootc, package or disk", req.Mode)
 	}
-	if req.AutomotiveImageBuilder == "" {
-		req.AutomotiveImageBuilder = automotivev1alpha1.DefaultAutomotiveImageBuilderImage
-	}
+	// AutomotiveImageBuilder stays unset here: createBuild resolves it from
+	// OperatorConfig once it can read the cluster.
 	if req.ManifestFileName == "" {
 		req.ManifestFileName = "manifest.aib.yml"
 	}

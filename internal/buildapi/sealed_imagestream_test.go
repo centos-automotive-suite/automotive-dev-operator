@@ -145,6 +145,8 @@ func postSealedRequest(t *testing.T, k8s client.Client, cfg *rest.Config, namesp
 	server := newTestServer(t, func(deps *apiDependencies) {
 		deps.getClientFromRequest = func(*gin.Context) (client.Client, error) { return k8s, nil }
 		deps.getRESTConfigFromRequest = func(*gin.Context) (*rest.Config, error) { return cfg, nil }
+		// Requests without aibImage read OperatorConfig for it.
+		deps.loadOperatorConfig = loadOperatorConfig
 	})
 	response := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(response)

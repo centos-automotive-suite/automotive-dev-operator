@@ -756,6 +756,7 @@ components:
           description: Base file name of the disk artifact, without format or compression extensions. Defaults to <distro>-<target>.
         automotiveImageBuilder:
           type: string
+          description: automotive-image-builder container image. Defaults to OperatorConfig spec.images.automotiveImageBuilder, or the built-in image when no OperatorConfig exists.
         buildDiskImage:
           type: boolean
         builderImage:
