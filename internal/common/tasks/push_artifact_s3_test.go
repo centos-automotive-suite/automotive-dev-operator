@@ -33,14 +33,21 @@ type s3PushResult struct {
 	shared  []string // files left in the shared workspace
 }
 
-func runPushArtifactS3(t *testing.T, prefix, artifact string, files map[string]string) s3PushResult {
+// pushArtifactS3Env configures one run of push_artifact_s3.sh.
+type pushArtifactS3Env struct {
+	authDir string   // stands in for the s3-auth workspace; empty means not mounted
+	caDir   string   // stands in for the custom CA mount; empty means not mounted
+	env     []string // added to the script environment
+}
+
+// execPushArtifactS3 runs the script in a fresh workspace holding files and
+// returns the shared workspace and Tekton results directories.
+func execPushArtifactS3(t *testing.T, files map[string]string, cfg pushArtifactS3Env) (shared, results string) {
 	t.Helper()
 	dir := t.TempDir()
-	shared := filepath.Join(dir, "shared")
-	results := filepath.Join(dir, "results")
-	bin := filepath.Join(dir, "bin")
-	root := filepath.Join(dir, "bucket")
-	for _, d := range []string{shared, results, bin, root} {
+	shared = filepath.Join(dir, "shared")
+	results = filepath.Join(dir, "results")
+	for _, d := range []string{shared, results} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -54,30 +61,50 @@ func runPushArtifactS3(t *testing.T, prefix, artifact string, files map[string]s
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(bin, "aws"), []byte(awsStub), 0o755); err != nil {
-		t.Fatal(err)
+	if cfg.authDir == "" {
+		cfg.authDir = filepath.Join(dir, "no-s3-auth")
+	}
+	if cfg.caDir == "" {
+		cfg.caDir = filepath.Join(dir, "no-ca")
 	}
 
 	script := "emit_progress() { :; }\n" + strings.NewReplacer(
 		"/workspace/shared", shared,
-		"/workspace/s3-auth", filepath.Join(dir, "no-s3-auth"),
-		"/etc/pki/ca-trust/custom", filepath.Join(dir, "no-ca"),
+		"/workspace/s3-auth", cfg.authDir,
+		"/etc/pki/ca-trust/custom", cfg.caDir,
 		"/tekton/results", results,
 	).Replace(pushArtifactS3Script)
 	cmd := exec.Command("bash", "-c", script)
-	cmd.Env = append(os.Environ(),
-		"PATH="+bin+":"+os.Getenv("PATH"),
-		"S3_STUB_ROOT="+root,
-		"S3_BUCKET=bucket",
-		"S3_PREFIX="+prefix,
-		"S3_ENDPOINT=",
-		"S3_REGION=us-east-1",
-		"S3_INSECURE=false",
-		"ARTIFACT_FILE="+artifact,
-	)
+	cmd.Env = append(withoutAWSEnv(os.Environ()), cfg.env...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("push_artifact_s3.sh failed: %v\n%s", err, out)
 	}
+	return shared, results
+}
+
+func runPushArtifactS3(t *testing.T, prefix, artifact string, files map[string]string) s3PushResult {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	root := filepath.Join(dir, "bucket")
+	for _, d := range []string{bin, root} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bin, "aws"), []byte(awsStub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shared, results := execPushArtifactS3(t, files, pushArtifactS3Env{env: []string{
+		"PATH=" + bin + ":" + os.Getenv("PATH"),
+		"S3_STUB_ROOT=" + root,
+		"S3_BUCKET=bucket",
+		"S3_PREFIX=" + prefix,
+		"S3_ENDPOINT=",
+		"S3_REGION=us-east-1",
+		"S3_INSECURE=false",
+		"ARTIFACT_FILE=" + artifact,
+	}})
 
 	res := s3PushResult{objects: map[string]string{}}
 	bucket := filepath.Join(root, "bucket")
