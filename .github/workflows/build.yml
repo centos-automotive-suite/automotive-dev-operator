@@ -134,8 +134,32 @@ jobs:
                   username: ${{ secrets.REGISTRY_USER }}
                   password: ${{ secrets.REGISTRY_PASSWORD }}
 
+            - name: Install crane
+              run: |
+                  curl -fsSLO "https://github.com/google/go-containerregistry/releases/download/v0.21.5/go-containerregistry_Linux_x86_64.tar.gz"
+                  curl -fsSLO "https://github.com/google/go-containerregistry/releases/download/v0.21.5/checksums.txt"
+                  grep "go-containerregistry_Linux_x86_64.tar.gz" checksums.txt | sha256sum -c -
+                  tar xzf go-containerregistry_Linux_x86_64.tar.gz crane
+                  sudo mv crane /usr/local/bin/
+
+            # The bundle's build task runs its step scripts from the operator
+            # image of this commit, by digest. Konflux builds and pushes it.
+            - name: Wait for the operator image
+              id: operator-image
+              run: |
+                  ref="${{ env.OPERATOR_IMAGE }}:${{ env.VERSION }}"
+                  for _ in $(seq 60); do
+                      if digest=$(crane digest "$ref"); then
+                          echo "image=${{ env.OPERATOR_IMAGE }}@${digest}" >> "$GITHUB_OUTPUT"
+                          exit 0
+                      fi
+                      sleep 60
+                  done
+                  echo "$ref was not pushed within an hour" >&2
+                  exit 1
+
             - name: Export Tekton tasks
-              run: make export-tasks
+              run: make export-tasks TASK_SCRIPTS_IMG="${{ steps.operator-image.outputs.image }}"
 
             - name: Push Tekton Bundle
               run: |
@@ -348,12 +372,19 @@ jobs:
                   make kustomize
                   pushd config/manager >/dev/null
                   ../../bin/kustomize edit set image controller=${{ env.OPERATOR_IMAGE }}:${TAG}
+                  # The operator runs the workspace agent and the build task's scripts from
+                  # OPERATOR_IMAGE, so that has to be this release as well.
+                  sed -i "s|value: quay.io/rh-sdv-cloud/automotive-dev-operator:latest|value: ${{ env.OPERATOR_IMAGE }}:${TAG}|" manager.yaml build_controller.yaml
                   popd >/dev/null
                   pushd config/build-api >/dev/null
                   ../../bin/kustomize edit set image controller=${{ env.OPERATOR_IMAGE }}:${TAG}
                   popd >/dev/null
                   mkdir -p dist
                   ./bin/kustomize build config/default > dist/install-${TAG}.yaml
+                  if grep -n 'automotive-dev-operator:latest' dist/install-${TAG}.yaml; then
+                      echo "the installer still refers to the operator's :latest image" >&2
+                      exit 1
+                  fi
 
             - name: Create Release
               id: create_release

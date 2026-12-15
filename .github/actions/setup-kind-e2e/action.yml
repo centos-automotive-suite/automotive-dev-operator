@@ -8,11 +8,11 @@ inputs:
     description: Helm version to install
     default: v3.17.0
   kind-version:
-    description: Kind version to install
-    default: v0.30.0
+    description: Kind version to install (its default node image must run Kubernetes 1.35+, where build pods' image volumes are on by default)
+    default: v0.33.0
   kubectl-version:
     description: kubectl version to install
-    default: v1.34.0
+    default: v1.37.0
   tekton-version:
     description: Tekton Pipelines version to install
     default: v1.9.1
