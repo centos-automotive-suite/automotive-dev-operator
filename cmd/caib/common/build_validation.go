@@ -72,6 +72,20 @@ func ValidateLeaseTags(tags []string) error {
 	return nil
 }
 
+// ValidateExporterTarget rejects --exporter-name together with --exporter. A
+// name picks one device; with a selector next to it, a flash task from before
+// --exporter-name would lease any board matching the selector instead.
+func ValidateExporterTarget(exporterName, exporterSelector string) error {
+	if strings.TrimSpace(exporterName) == "" || strings.TrimSpace(exporterSelector) == "" {
+		return nil
+	}
+	return NewActionableError(
+		fmt.Errorf("--exporter-name and --exporter are mutually exclusive"),
+		"--exporter-name "+exporterName,
+		"--exporter "+exporterSelector,
+	)
+}
+
 // ValidateAndJoinLeaseTags validates tags and returns a comma-separated string.
 func ValidateAndJoinLeaseTags(tags *[]string) (string, error) {
 	if tags == nil || len(*tags) == 0 {

@@ -135,6 +135,10 @@ func (h *Handler) RunFlash(cmd *cobra.Command, args []string) {
 		h.handleError(fmt.Errorf("server URL required (use --server, CAIB_SERVER, run 'caib login <server-url>' or 'jmp login <endpoint>')"))
 		return
 	}
+	if err := caibcommon.ValidateExporterTarget(h.opts.Flash.ExporterName, h.opts.Flash.ExporterSelector); err != nil {
+		h.handleError(err)
+		return
+	}
 
 	api, err := caibcommon.CreateBuildAPIClient(server, &h.opts.Connection.AuthToken, h.opts.Connection.InsecureSkipTLS)
 	if err != nil {
@@ -157,6 +161,7 @@ func (h *Handler) RunFlash(cmd *cobra.Command, args []string) {
 		Name:             h.opts.Flash.Name,
 		Target:           h.opts.Build.Target,
 		ExporterSelector: h.opts.Flash.ExporterSelector,
+		ExporterName:     h.opts.Flash.ExporterName,
 		LeaseName:        h.opts.Flash.LeaseName,
 		FlashCmd:         h.opts.Flash.Cmd,
 	}
@@ -197,14 +202,16 @@ func (h *Handler) RunFlash(cmd *cobra.Command, args []string) {
 	}
 	clilog.Infof("Using Jumpstarter client %q (endpoint: %s)\n", clientInfo.Name, clientInfo.Endpoint)
 
-	// Auto-detect target from OCI annotations if neither --target nor --exporter specified.
-	if strings.TrimSpace(h.opts.Build.Target) == "" && strings.TrimSpace(h.opts.Flash.ExporterSelector) == "" {
+	// Auto-detect target from OCI annotations if none of --target, --exporter
+	// or --exporter-name was given.
+	if strings.TrimSpace(h.opts.Build.Target) == "" && strings.TrimSpace(h.opts.Flash.ExporterSelector) == "" &&
+		strings.TrimSpace(h.opts.Flash.ExporterName) == "" {
 		if detected := h.resolveTargetFromAnnotations(imageRef); detected != "" {
 			h.opts.Build.Target = detected
 			req.Target = detected
 			clilog.Infof("Auto-detected target from image annotations: %s\n", detected)
 		} else {
-			h.handleError(fmt.Errorf("either --target or --exporter is required (target auto-detection from image annotations failed or annotation not present)"))
+			h.handleError(fmt.Errorf("one of --target, --exporter or --exporter-name is required (target auto-detection from image annotations failed or annotation not present)"))
 			return
 		}
 	}

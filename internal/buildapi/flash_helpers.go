@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -29,13 +30,44 @@ type httpError struct {
 	message string
 }
 
+// errExporterNameWithSelector rejects a request that names an exporter and
+// also gives a selector. A flash task that predates the name would lease any
+// board matching the selector, flashing a device other than the named one.
+var errExporterNameWithSelector = errors.New("exporter name and exporter selector are mutually exclusive")
+
+// flashTargetDirect reports whether the request names the exporter directly,
+// so the target does not need to be detected from the image annotations.
+func flashTargetDirect(req buildcontract.FlashRequest) bool {
+	return flashTargetResolved(req.ExporterSelector, req.ExporterName)
+}
+
+// flashTargetResolved reports whether the request has a device to lease: a
+// selector matching exporters or a specific exporter name.
+func flashTargetResolved(selector, name string) bool {
+	return selector != "" || name != ""
+}
+
+// autoDetectFlashTarget fills req.Target from the image annotations when the
+// request names neither an exporter nor a target.
+func (a *APIServer) autoDetectFlashTarget(ctx context.Context, req *buildcontract.FlashRequest) {
+	if req.Target != "" || flashTargetDirect(*req) {
+		return
+	}
+	if detected := resolveTargetFromImage(ctx, req.ImageRef, req.RegistryCredentials); detected != "" {
+		req.Target = detected
+		a.log.Info("auto-detected target from image annotations", "target", detected, "image", req.ImageRef)
+	}
+}
+
 // resolveFlashTargetConfig resolves exporter selector and flash command from request and OperatorConfig.
+// A named exporter is authoritative: the target mapping still supplies the
+// flash command, but not a selector that would constrain the named device.
 func resolveFlashTargetConfig(req buildcontract.FlashRequest, operatorConfig *automotivev1alpha1.OperatorConfig) (string, string) {
 	exporterSelector := req.ExporterSelector
 	flashCmd := req.FlashCmd
 	if req.Target != "" && operatorConfig.Spec.Jumpstarter != nil {
 		if mapping, ok := operatorConfig.Spec.Jumpstarter.TargetMappings[req.Target]; ok {
-			if exporterSelector == "" {
+			if exporterSelector == "" && req.ExporterName == "" {
 				exporterSelector = mapping.Selector
 			}
 			if flashCmd == "" {

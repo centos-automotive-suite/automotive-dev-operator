@@ -1,6 +1,8 @@
 package tasks
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -267,6 +269,219 @@ jmp() {
 			}
 		})
 	}
+}
+
+// Flash by exporter name creates the lease with jmp create lease -n and only
+// reuses a workspace lease that holds, or waits for, that exporter.
+func TestFlashExporterNameSelection(t *testing.T) {
+	const (
+		noLeases    = `{"leases": []}`
+		holdsTarget = `{"leases": [{"name": "lease-ws", "selector": "", "exporter_name": "rpi-5", "exporter": "rpi-5"}]}`
+		waitsTarget = `{"leases": [{"name": "lease-ws", "selector": "", "exporter_name": "rpi-5", "exporter": ""}]}`
+		holdsOther  = `{"leases": [{"name": "lease-ws", "selector": "board=rpi", "exporter_name": null, "exporter": "rpi-1"}]}`
+		waitsOther  = `{"leases": [{"name": "lease-ws", "selector": "board=rpi", "exporter_name": null, "exporter": ""}]}`
+	)
+	for _, tc := range []struct {
+		name, exporterName, exporterSelector, workspaceLease string
+		leases                                               string
+		wantCreate                                           string // %s is the client config path
+		wantFlashLease, wantLog                              string
+		wantReleaseHint                                      bool
+		wantDeleted                                          []string
+	}{
+		{
+			name: "exporter name alone creates a named lease", exporterName: "rpi-5", leases: noLeases,
+			wantCreate:     "create lease --client-config %s -n rpi-5 --duration 03:00:00 -o name",
+			wantFlashLease: "lease-new", wantDeleted: []string{"lease-new"},
+		},
+		{
+			name: "exporter name with a selector is rejected", exporterName: "rpi-5", exporterSelector: "board=rpi", leases: noLeases,
+			wantLog: "EXPORTER_SELECTOR and EXPORTER_NAME are mutually exclusive",
+		},
+		{
+			name: "workspace lease holding the exporter is reused", exporterName: "rpi-5", workspaceLease: "lease-ws",
+			leases: holdsTarget, wantFlashLease: "lease-ws", wantLog: "Reusing workspace lease: lease-ws",
+		},
+		{
+			name: "workspace lease waiting for the exporter is reused", exporterName: "rpi-5", workspaceLease: "lease-ws",
+			leases: waitsTarget, wantFlashLease: "lease-ws", wantLog: "Reusing workspace lease: lease-ws",
+		},
+		{
+			name: "workspace lease holding another board is replaced", exporterName: "rpi-5", workspaceLease: "lease-ws",
+			leases:         holdsOther,
+			wantCreate:     "create lease --client-config %s -n rpi-5 --duration 03:00:00 -o name",
+			wantFlashLease: "lease-new", wantLog: "its board rpi-1 is not the target exporter rpi-5",
+			wantReleaseHint: true, wantDeleted: []string{"lease-new"},
+		},
+		{
+			name: "workspace lease waiting for a selector is replaced", exporterName: "rpi-5", workspaceLease: "lease-ws",
+			leases:         waitsOther,
+			wantCreate:     "create lease --client-config %s -n rpi-5 --duration 03:00:00 -o name",
+			wantFlashLease: "lease-new", wantLog: "does not wait for exporter rpi-5",
+			wantReleaseHint: true, wantDeleted: []string{"lease-new"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			config := filepath.Join(dir, "client.yaml")
+			if err := os.WriteFile(config, []byte("token\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			callsFile := filepath.Join(dir, "jmp-calls")
+			script := strings.ReplaceAll(flashImageScript, "JMP_CLIENT_CONFIG_HOME=/tmp", "JMP_CLIENT_CONFIG_HOME="+dir)
+			body := `
+emit_progress() { :; }
+timeout() { shift; "$@"; }
+jmp() {
+    printf '%s\n' "$*" >> "$JMP_CALLS"
+    case "$1" in
+        login) ;;
+        get) printf '%s' "$ACTIVE_LEASES" ;;
+        create) echo lease-new ;;
+        shell) return 1 ;;
+        delete) ;;
+        *) return 1 ;;
+    esac
+}
+` + script
+			cmd := exec.Command("bash", "-c", body)
+			cmd.Env = append(os.Environ(),
+				"JMP_CLIENT_CONFIG="+config,
+				"JMP_CALLS="+callsFile,
+				"IMAGE_REF=registry/image:tag",
+				"EXPORTER_SELECTOR="+tc.exporterSelector,
+				"EXPORTER_NAME="+tc.exporterName,
+				"WORKSPACE_LEASE="+tc.workspaceLease,
+				"ACTIVE_LEASES="+tc.leases,
+			)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("flash succeeded, want failure\n%s", out)
+			}
+			calls := strings.Split(strings.TrimSpace(readFile(t, callsFile)), "\n")
+			callsTo := func(command string) []string {
+				var matched []string
+				for _, call := range calls {
+					if strings.HasPrefix(call, command+" ") {
+						matched = append(matched, call)
+					}
+				}
+				return matched
+			}
+
+			clientConfig := filepath.Join(dir, "clients", "client.yaml")
+			var wantCreates []string
+			if tc.wantCreate != "" {
+				wantCreates = []string{fmt.Sprintf(tc.wantCreate, clientConfig)}
+			}
+			if got := callsTo("create"); !slices.Equal(got, wantCreates) {
+				t.Errorf("jmp create calls = %q, want %q\n%s", got, wantCreates, out)
+			}
+			shells := callsTo("shell")
+			if tc.wantFlashLease == "" {
+				if len(shells) != 0 {
+					t.Errorf("flash ran: %q\n%s", shells, out)
+				}
+			} else if len(shells) != 1 || !strings.Contains(shells[0], " --lease "+tc.wantFlashLease+" ") {
+				t.Errorf("flash runs = %q, want one on %s\n%s", shells, tc.wantFlashLease, out)
+			}
+			var deleted []string
+			for _, call := range callsTo("delete") {
+				fields := strings.Fields(call)
+				deleted = append(deleted, fields[len(fields)-1])
+			}
+			if !slices.Equal(deleted, tc.wantDeleted) {
+				t.Errorf("released leases = %q, want %q\n%s", deleted, tc.wantDeleted, out)
+			}
+			if !strings.Contains(string(out), tc.wantLog) {
+				t.Errorf("log does not mention %q\n%s", tc.wantLog, out)
+			}
+			if got := strings.Contains(string(out), "release it with: jmp delete leases lease-ws"); got != tc.wantReleaseHint {
+				t.Errorf("release hint shown: %t, want %t\n%s", got, tc.wantReleaseHint, out)
+			}
+		})
+	}
+}
+
+// Without an exporter selector or name there is no device to lease.
+func TestFlashRequiresExporterTarget(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "client.yaml")
+	if err := os.WriteFile(config, []byte("token\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.ReplaceAll(flashImageScript, "JMP_CLIENT_CONFIG_HOME=/tmp", "JMP_CLIENT_CONFIG_HOME="+dir)
+	body := `
+emit_progress() { :; }
+timeout() { shift; "$@"; }
+jmp() { case "$1" in login) ;; *) return 1 ;; esac; }
+` + script
+	cmd := exec.Command("bash", "-c", body)
+	cmd.Env = append(os.Environ(),
+		"JMP_CLIENT_CONFIG="+config,
+		"IMAGE_REF=registry/image:tag",
+	)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("flash without an exporter target succeeded\n%s", out)
+	}
+	if !strings.Contains(string(out), "one of EXPORTER_SELECTOR or EXPORTER_NAME is required") {
+		t.Errorf("error does not name the requirement\n%s", out)
+	}
+}
+
+// The pipeline hands the exporter name to the flash task, which leases that
+// device with jmp create lease -n.
+func TestFlashExporterNamePlumbing(t *testing.T) {
+	pipeline := GenerateTektonPipeline("test", "test-ns", nil)
+	if !declaresEmptyDefault(pipeline.Spec.Params, "flash-exporter-name") {
+		t.Error("pipeline must declare flash-exporter-name with an empty default")
+	}
+	binding, found := "", false
+	for i := range pipeline.Spec.Tasks {
+		if pipeline.Spec.Tasks[i].Name != "flash-image" {
+			continue
+		}
+		binding, found = taskParamBinding(&pipeline.Spec.Tasks[i], "exporter-name")
+		// A named exporter leaves the selector empty, so the task must not be
+		// gated on the selector.
+		for _, when := range pipeline.Spec.Tasks[i].When {
+			if strings.Contains(when.Input, "flash-exporter-selector") {
+				t.Errorf("flash-image is gated on %q, which a named exporter leaves empty", when.Input)
+			}
+		}
+	}
+	if !found || binding != "$(params.flash-exporter-name)" {
+		t.Errorf("flash-image exporter-name binding = %q, present=%t", binding, found)
+	}
+
+	task := GenerateFlashTask("test-ns", nil)
+	if !declaresEmptyDefault(task.Spec.Params, "exporter-name") {
+		t.Error("flash task must declare exporter-name with an empty default")
+	}
+	for _, env := range task.Spec.Steps[0].Env {
+		if env.Name == "EXPORTER_NAME" {
+			if env.Value != "$(params.exporter-name)" {
+				t.Errorf("EXPORTER_NAME = %q", env.Value)
+			}
+			return
+		}
+	}
+	t.Error("flash step has no EXPORTER_NAME")
+}
+
+// readFile returns the file's contents; a file that was never written, such
+// as the jmp call log of a flash rejected before it ran jmp, reads as empty.
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
 
 // The pipeline hands the workspace's lease to the flash task, and the

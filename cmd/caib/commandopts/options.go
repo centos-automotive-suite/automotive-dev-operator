@@ -57,6 +57,7 @@ type Flash struct {
 	JumpstarterClient string
 	Name              string
 	ExporterSelector  string
+	ExporterName      string
 	LeaseDuration     string
 	LeaseName         string
 	Cmd               string
