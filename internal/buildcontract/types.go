@@ -409,6 +409,15 @@ type OperatorConfigResponse struct {
 	AutomotiveImageBuilder string `json:"automotiveImageBuilder,omitempty"`
 }
 
+// GetAutomotiveImageBuilder returns the AIB image the server reported, or ""
+// when the config could not be fetched (nil).
+func (r *OperatorConfigResponse) GetAutomotiveImageBuilder() string {
+	if r == nil {
+		return ""
+	}
+	return r.AutomotiveImageBuilder
+}
+
 // ContainerBuildRequest is the payload to create a container build via the REST API
 type ContainerBuildRequest struct {
 	// Name is the build identifier (auto-generated if omitted)

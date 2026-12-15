@@ -309,6 +309,8 @@ func postResealAs(t *testing.T, k8s client.Client, requester, body string) *http
 		deps.getRESTConfigFromRequest = func(*gin.Context) (*rest.Config, error) {
 			return &rest.Config{Host: "http://127.0.0.1:1"}, nil
 		}
+		// Requests without aibImage read OperatorConfig for it.
+		deps.loadOperatorConfig = loadOperatorConfig
 	})
 	return postAs(t, requester, "/v1/reseals", body, func(c *gin.Context) {
 		server.createSealed(c, buildcontract.SealedReseal)

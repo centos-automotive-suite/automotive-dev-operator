@@ -6,7 +6,6 @@ import (
 	"os"
 	"strings"
 
-	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/commandopts"
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/config"
 	"github.com/spf13/cobra"
@@ -107,7 +106,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 	)
 	buildCmd.Flags().StringVar(
 		&opts.Build.AutomotiveImageBuilder, "aib-image",
-		automotivev1alpha1.DefaultAutomotiveImageBuilderImage, "AIB container image",
+		"", "AIB container image (default: OperatorConfig images.automotiveImageBuilder)",
 	)
 	buildCmd.Flags().StringVar(&opts.Build.BuilderImage, "builder-image", "", "custom builder container")
 	addBuilderCacheFlags(buildCmd, opts.Build)
@@ -156,7 +155,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 	resolveCmd.Flags().StringVarP(&opts.Output.Dir, "output", "o", "", "output lockfile path (default: <manifest>.lock)")
 	resolveCmd.Flags().StringVar(
 		&opts.Build.AutomotiveImageBuilder, "aib-image",
-		automotivev1alpha1.DefaultAutomotiveImageBuilderImage, "AIB container image",
+		"", "AIB container image (default: OperatorConfig images.automotiveImageBuilder)",
 	)
 	resolveCmd.Flags().StringArrayVarP(&opts.Build.CustomDefs, "define", "D", []string{}, "custom definition KEY=VALUE")
 	resolveCmd.Flags().StringArrayVar(&opts.Build.DefineFiles, "define-file", []string{}, "load defines from YAML dictionary file (can be repeated)")
@@ -201,7 +200,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 	diskCmd.Flags().StringVarP(&opts.Build.Architecture, "arch", "a", opts.GetDefaultArch(), "architecture (amd64, arm64)")
 	diskCmd.Flags().StringVar(
 		&opts.Build.AutomotiveImageBuilder, "aib-image",
-		automotivev1alpha1.DefaultAutomotiveImageBuilderImage, "AIB container image",
+		"", "AIB container image (default: OperatorConfig images.automotiveImageBuilder)",
 	)
 	addBuilderCacheFlags(diskCmd, opts.Build)
 	diskCmd.Flags().StringArrayVar(&opts.Build.AIBExtraArgs, "extra-args", []string{}, "extra arguments to pass to AIB (can be repeated)")
@@ -247,7 +246,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 	)
 	buildDevCmd.Flags().StringVar(
 		&opts.Build.AutomotiveImageBuilder, "aib-image",
-		automotivev1alpha1.DefaultAutomotiveImageBuilderImage, "AIB container image",
+		"", "AIB container image (default: OperatorConfig images.automotiveImageBuilder)",
 	)
 	buildDevCmd.Flags().StringArrayVarP(&opts.Build.CustomDefs, "define", "D", []string{}, "custom definition KEY=VALUE")
 	buildDevCmd.Flags().StringArrayVar(&opts.Build.DefineFiles, "define-file", []string{}, "load defines from YAML dictionary file (can be repeated)")
@@ -741,7 +740,7 @@ func addSealedFlags(cmd *cobra.Command, opts Options, defaultServer string) {
 	)
 	cmd.Flags().StringVar(
 		&opts.Build.AutomotiveImageBuilder, "aib-image",
-		automotivev1alpha1.DefaultAutomotiveImageBuilderImage, "AIB container image",
+		"", "AIB container image (default: OperatorConfig images.automotiveImageBuilder)",
 	)
 	cmd.Flags().StringVar(&opts.Sealed.BuilderImage, "builder-image", "", "Builder container image (overrides --arch default)")
 	cmd.Flags().StringVar(&opts.Sealed.Architecture, "arch", "", "Target architecture for default builder image (amd64, arm64); auto-detected if not set")
