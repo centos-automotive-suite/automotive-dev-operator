@@ -97,6 +97,7 @@ Many flags are automatically inferred from context:
 | `--disk` | Implied by `-o`, `--push-disk`, or `--flash` |
 | `--client` | Auto-detected from `~/.config/jumpstarter/` |
 | `--extra-args` | Prepended from OperatorConfig target defaults (user args appended) |
+| `--aib-image` | OperatorConfig `images.automotiveImageBuilder` → built-in default |
 | `--follow` | Defaults to `false` for `image build`, `image build-dev`, `image disk`, and `image flash`; use `--follow` for full logs instead of progress |
 | `--wait` | Defaults to `true` for `image build`, `image build-dev`, `image flash`, and workspace create/start; `false` for `image disk` |
 
@@ -146,7 +147,7 @@ caib image build <manifest.aib.yml> [flags]
 | `--builder-image` | | Custom aib-build container |
 | `--builder-cache-policy` | `validate` | Check helper freshness online, or `reuse` a cached helper without depsolving |
 | `--rebuild-builder` | `false` | Force a helper rebuild, overriding the cache policy |
-| `--aib-image` | `quay.io/.../automotive-image-builder:1.3.9` | AIB container image |
+| `--aib-image` | OperatorConfig `images.automotiveImageBuilder` | AIB container image |
 | `-D`, `--define` | | Custom definition `KEY=VALUE` (repeatable) |
 | `--timeout` | `60` | Timeout in minutes |
 | `-w`, `--wait` | `true` | Wait for build to complete |
@@ -167,8 +168,9 @@ caib image build <manifest.aib.yml> [flags]
 | `--ttl` | | Time-to-live for the build (e.g. `24h`, `72h`; empty=server default, `0`=no expiry) |
 
 Automatic bootc helper preparation requires **AIB 1.1.3 or newer** for
-`build-builder --if-needed`. The default AIB image is 1.3.5; custom AIB images must
-also meet this minimum.
+`build-builder --if-needed`. The operator's built-in default AIB image is 1.3.9;
+override it with OperatorConfig `images.automotiveImageBuilder`. Custom AIB
+images must also meet this minimum.
 
 `--builder-cache-policy reuse` skips package freshness checks. Rebuild explicitly
 with `--rebuild-builder` to pick up package updates or changes behind a mutable AIB
@@ -265,7 +267,7 @@ caib image disk <container-ref> [flags]
 | `-d`, `--distro` | `autosd` | Distribution |
 | `-t`, `--target` | `qemu` | Target platform |
 | `-a`, `--arch` | (current system) | Architecture (`amd64`, `arm64`) |
-| `--aib-image` | `quay.io/.../automotive-image-builder:1.3.9` | AIB container image |
+| `--aib-image` | OperatorConfig `images.automotiveImageBuilder` | AIB container image |
 | `--extra-args` | | Extra arguments to pass to AIB (repeatable) |
 | `--timeout` | `60` | Timeout in minutes |
 | `-w`, `--wait` | `false` | Wait for build to complete |
@@ -326,7 +328,7 @@ caib image build-dev <manifest.aib.yml> [flags]
 | `--artifact-name` | `<distro>-<target>` | Base file name of the disk artifact, without extensions; also names the S3 object, so reusing it under the same `--s3-prefix` overwrites the earlier upload |
 | `--push` | | Push disk image as OCI artifact to registry |
 | `-o`, `--output` | | Download artifact to local file |
-| `--aib-image` | `quay.io/.../automotive-image-builder:1.3.9` | AIB container image |
+| `--aib-image` | OperatorConfig `images.automotiveImageBuilder` | AIB container image |
 | `-D`, `--define` | | Custom definition `KEY=VALUE` (repeatable) |
 | `--define-file` | | Load defines from YAML dictionary file (repeatable) |
 | `--extra-args` | | Extra arguments to pass to AIB (repeatable) |
@@ -378,7 +380,7 @@ Sealed operations manage TPM-based image sealing for secure boot workflows. All 
 | `--token` | `$CAIB_TOKEN` | Bearer token |
 | `--input` | | Input/source container ref (alternative to positional) |
 | `--output` | | Output container ref (alternative to positional) |
-| `--aib-image` | `quay.io/.../automotive-image-builder:1.3.9` | AIB container image |
+| `--aib-image` | OperatorConfig `images.automotiveImageBuilder` | AIB container image |
 | `--builder-image` | | Builder container image (overrides `--arch` default) |
 | `--arch` | (auto-detected) | Target architecture (`amd64`, `arm64`) |
 | `--key` | | Path to local PEM key file |

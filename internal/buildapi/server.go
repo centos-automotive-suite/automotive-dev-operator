@@ -1297,6 +1297,30 @@ func (a *APIServer) applyAllExtraRepos(ctx context.Context, c *gin.Context, span
 	return true
 }
 
+// clusterForBuild returns the requester's client and the build namespace, and
+// sets the request's AIB image: the cluster's OperatorConfig image when none was
+// requested, rather than pinning the built-in default over it (#838). It then
+// validates the manifest against that image.
+func (a *APIServer) clusterForBuild(c *gin.Context, span trace.Span, req *buildcontract.BuildRequest) (client.Client, string, bool) {
+	k8sClient, err := a.getK8sClientOrFail(c)
+	if err != nil {
+		spanError(span, err)
+		return nil, "", false
+	}
+	namespace := resolveNamespace()
+	aibImage, err := a.resolveAIBImage(c.Request.Context(), k8sClient, namespace, req.AutomotiveImageBuilder)
+	if err != nil {
+		spanError(span, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return nil, "", false
+	}
+	req.AutomotiveImageBuilder = aibImage
+	if req.GitSource == nil && !a.validateManifestSchema(c, span, req) {
+		return nil, "", false
+	}
+	return k8sClient, namespace, true
+}
+
 func (a *APIServer) prepareBuildRequest(c *gin.Context, span trace.Span, req *buildcontract.BuildRequest) (bool, bool) {
 	if !bindOperationRequest(c, req) {
 		return false, false
@@ -1310,9 +1334,6 @@ func (a *APIServer) prepareBuildRequest(c *gin.Context, span trace.Span, req *bu
 	if err := applyBuildDefaults(req); err != nil {
 		spanError(span, err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return false, false
-	}
-	if req.GitSource == nil && !a.validateManifestSchema(c, span, req) {
 		return false, false
 	}
 	return needsUpload, true
@@ -1329,13 +1350,11 @@ func (a *APIServer) createBuild(c *gin.Context) {
 		return
 	}
 
-	k8sClient, err := a.getK8sClientOrFail(c)
-	if err != nil {
-		spanError(span, err)
+	k8sClient, namespace, ok := a.clusterForBuild(c, span, &req)
+	if !ok {
 		return
 	}
 
-	namespace := resolveNamespace()
 	requestedBy := a.resolveRequester(c)
 	if httpErr := checkBuildCredentials(ctx, k8sClient, namespace, requestedBy, &req); httpErr != nil {
 		c.JSON(httpErr.code, gin.H{"error": httpErr.message})

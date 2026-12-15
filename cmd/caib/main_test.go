@@ -150,6 +150,36 @@ func TestLockfileFlag(t *testing.T) {
 	}
 }
 
+// TestAIBImageFlagDefaultIsEmpty guards the fix for the flag shadowing the
+// cluster-configured AIB image: an unset --aib-image must stay empty so caib
+// can resolve OperatorConfig.spec.images.automotiveImageBuilder.
+func TestAIBImageFlagDefaultIsEmpty(t *testing.T) {
+	root := newRootCmd()
+	paths := [][]string{
+		{"image", "build"},
+		{"image", "build-dev"},
+		{"image", "disk"},
+		{"image", "resolve"},
+		{"image", "prepare-reseal"},
+		{"image", "reseal"},
+		{"image", "extract-for-signing"},
+		{"image", "inject-signed"},
+	}
+	for _, path := range paths {
+		cmd, _, err := root.Find(path)
+		if err != nil {
+			t.Fatalf("find %v: %v", path, err)
+		}
+		flag := cmd.Flags().Lookup("aib-image")
+		if flag == nil {
+			t.Fatalf("%v missing --aib-image", path)
+		}
+		if flag.DefValue != "" {
+			t.Errorf("%v --aib-image default = %q, want empty so OperatorConfig applies", path, flag.DefValue)
+		}
+	}
+}
+
 func TestResolveCommandFlags(t *testing.T) {
 	root := newRootCmd()
 	cmd, _, err := root.Find([]string{"image", "resolve"})
