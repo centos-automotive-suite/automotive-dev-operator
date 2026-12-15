@@ -2,6 +2,7 @@
 package terminal
 
 import (
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -110,6 +111,23 @@ func FlashResult(tr *tekton.TaskRun) *api.BuildTerminalResult {
 	return status.TerminalResult
 }
 
+// publicEndpoint drops credentials embedded in an endpoint URL, since status is
+// copied to API responses and webhooks. Unparsable or oversized values are dropped.
+func publicEndpoint(endpoint string) string {
+	if endpoint == "" || !utf8.ValidString(endpoint) || utf8.RuneCountInString(endpoint) > 2048 {
+		return ""
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return ""
+	}
+	if u.User == nil {
+		return endpoint
+	}
+	u.User = nil
+	return u.String()
+}
+
 // NormalizeResults keeps observations within the status schema bounds.
 func NormalizeResults(status *api.ImageBuildStatus) {
 	artifacts := make([]api.ArtifactStatus, 0, len(status.Artifacts))
@@ -123,6 +141,7 @@ func NormalizeResults(status *api.ImageBuildStatus) {
 		if !digestPattern.MatchString(artifact.Digest) {
 			artifact.Digest = ""
 		}
+		artifact.Endpoint = publicEndpoint(artifact.Endpoint)
 		artifacts = append(artifacts, artifact)
 		if len(artifacts) == 64 {
 			break
