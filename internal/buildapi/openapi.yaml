@@ -808,7 +808,7 @@ components:
           description: Override image name for internal registry (default is build name)
           type: string
         internalRegistryTag:
-          description: Tag for internal registry image (default is build name)
+          description: Tag for internal registry images (default is bootc and disk, or the build name when internalRegistryImageName is set). A bootc build's disk image gets <tag>-disk.
           type: string
         localRepo:
           type: boolean

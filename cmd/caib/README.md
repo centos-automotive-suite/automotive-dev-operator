@@ -153,7 +153,7 @@ caib image build <manifest.aib.yml> [flags]
 | `-f`, `--follow` | `false` | Follow build logs instead of showing progress |
 | `--internal-registry` | `false` | Push to OpenShift internal registry (no credentials needed) |
 | `--image-name` | (build name) | Override image name in internal registry |
-| `--image-tag` | (build name) | Override tag in internal registry |
+| `--image-tag` | `bootc` (disk: `disk`), or the build name with `--image-name` | Override tag in internal registry; a disk image gets `<tag>-disk` |
 | `--flash` | `false` | Flash image to device after build completes (via Jumpstarter) |
 | `--client` | (auto-detected) | Path to Jumpstarter client config file |
 | `--exporter` | | Direct exporter selector (alternative to `--target` lookup) |
@@ -281,7 +281,7 @@ caib image disk <container-ref> [flags]
 | `--ttl` | | Time-to-live for the build (e.g. `24h`, `72h`) |
 | `--internal-registry` | `false` | Push to OpenShift internal registry |
 | `--image-name` | (build name) | Override image name in internal registry |
-| `--image-tag` | `disk` | Override tag in internal registry |
+| `--image-tag` | `disk`, or the build name with `--image-name` | Override tag in internal registry |
 
 > **Note:** `--reproducible` and `--restore-sources` are not supported by `image disk`. This command creates a disk image from an existing container rather than performing a full build, so source archival and reproducibility tracking do not apply. Use `image build` or `image build-dev` for reproducible builds.
 
@@ -349,7 +349,7 @@ caib image build-dev <manifest.aib.yml> [flags]
 | `--ttl` | | Time-to-live for the build (e.g. `24h`, `72h`) |
 | `--internal-registry` | `false` | Push to OpenShift internal registry |
 | `--image-name` | (build name) | Override image name in internal registry |
-| `--image-tag` | `disk` | Override tag in internal registry |
+| `--image-tag` | `disk`, or the build name with `--image-name` | Override tag in internal registry |
 
 **Examples:**
 
