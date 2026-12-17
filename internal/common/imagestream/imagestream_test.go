@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	api "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/labels"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/tasks"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -69,7 +70,11 @@ func ownerNames(stream *unstructured.Unstructured) []string {
 }
 
 func newClient(objs ...client.Object) client.Client {
-	return fake.NewClientBuilder().WithScheme(runtime.NewScheme()).WithObjects(objs...).Build()
+	scheme := runtime.NewScheme()
+	if err := api.AddToScheme(scheme); err != nil {
+		panic(err)
+	}
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 }
 
 func TestEnsureCreatesStreamForOwner(t *testing.T) {
@@ -113,7 +118,7 @@ func TestEnsureExistingStream(t *testing.T) {
 
 func TestRemoveTagsDeletesEmptiedStream(t *testing.T) {
 	c := newClient(streamOwnedBy("alice"), object("ImageStreamTag", "ns", "demo:disk"))
-	if err := RemoveTags(t.Context(), c, "ns", "demo", "alice", []string{"disk"}); err != nil {
+	if err := RemoveTags(t.Context(), c, "ns", "demo", "alice", "demo-build", []string{"disk"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(t.Context(), types.NamespacedName{Namespace: "ns", Name: "demo:disk"}, object("ImageStreamTag", "", "")); err == nil {
@@ -124,8 +129,52 @@ func TestRemoveTagsDeletesEmptiedStream(t *testing.T) {
 	}
 }
 
+// Builds that repeat --image-tag push to one tag. Removing one build's tags
+// must leave a tag to the builds that still push to it; an expired build has
+// already given its tags up.
+func TestRemoveTagsKeepsTagsOtherBuildsPushTo(t *testing.T) {
+	ref := func(tag string) string { return tasks.DefaultInternalRegistryURL + "/ns/demo:" + tag }
+	build := func(name, tag, phase string) *api.ImageBuild {
+		return &api.ImageBuild{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"},
+			Spec:       api.ImageBuildSpec{Export: &api.ExportSpec{UseServiceAccountAuth: true, Container: ref(tag)}},
+			Status:     api.ImageBuildStatus{Phase: phase},
+		}
+	}
+	stream := streamOwnedBy("alice")
+	// The registry keeps listing v1, which the other build still holds.
+	if err := unstructured.SetNestedSlice(stream.Object, []any{map[string]any{"tag": "v1"}}, "status", "tags"); err != nil {
+		t.Fatal(err)
+	}
+	c := newClient(
+		stream,
+		build("other", "v1", api.ImageBuildPhaseCompleted),
+		build("expired", "v0", api.ImageBuildPhaseExpired),
+		object("ImageStreamTag", "ns", "demo:v1"),
+		object("ImageStreamTag", "ns", "demo:v0"),
+		object("ImageStreamTag", "ns", "demo:mine"),
+	)
+	if err := RemoveTags(t.Context(), c, "ns", "demo", "alice", "mine", []string{"v1", "v0", "mine"}); err != nil {
+		t.Fatal(err)
+	}
+	exists := func(kind, name string) bool {
+		return c.Get(t.Context(), types.NamespacedName{Namespace: "ns", Name: name}, object(kind, "", "")) == nil
+	}
+	if !exists("ImageStreamTag", "demo:v1") {
+		t.Error("removed a tag another build still pushes to")
+	}
+	for _, name := range []string{"demo:v0", "demo:mine"} {
+		if exists("ImageStreamTag", name) {
+			t.Errorf("%s was not removed", name)
+		}
+	}
+	if !exists("ImageStream", "demo") {
+		t.Error("deleted a stream that still has tags")
+	}
+}
+
 func TestRemoveTagsMissingStream(t *testing.T) {
-	if err := RemoveTags(t.Context(), newClient(), "ns", "gone", "alice", []string{"disk"}); err != nil {
+	if err := RemoveTags(t.Context(), newClient(), "ns", "gone", "alice", "demo-build", []string{"disk"}); err != nil {
 		t.Fatalf("RemoveTags() on a missing stream = %v, want nil", err)
 	}
 }
