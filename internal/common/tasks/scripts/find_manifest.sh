@@ -52,42 +52,9 @@ else
 
 fi
 
-cat "$workspace_manifest" > "$workspace_manifest.tmp"
-
-# rewrite_add_files_paths rewrites relative source/source_path/source_glob
-# values in add_files to absolute /manifest-work/ paths.
-# Usage: rewrite_add_files_paths <yq_prefix>
-#   e.g. rewrite_add_files_paths ".content.add_files"
-MANIFEST_DIR="$(dirname "$workspace_manifest")"
-export MANIFEST_DIR
-rewrite_add_files_paths() {
-  prefix="$1"
-  yq eval "$prefix" "$workspace_manifest.tmp" | grep -q '^[^#]' || return 0
-
-  # source -> source_path (legacy field)
-  for idx in $(yq eval "$prefix | to_entries | .[] | select(.value.source != null and .value.text == null) | .key" "$workspace_manifest.tmp"); do
-    yq eval -i "${prefix}[$idx].source_path = strenv(MANIFEST_DIR) + \"/\" + (${prefix}[$idx].source // \"\")" "$workspace_manifest.tmp"
-  done
-
-  # source_path (relative only)
-  for idx in $(yq eval "$prefix | to_entries | .[] | select(.value.source_path != null and (.value.source_path | test(\"^/\") | not) and .value.text == null) | .key" "$workspace_manifest.tmp"); do
-    yq eval -i "${prefix}[$idx].source_path = strenv(MANIFEST_DIR) + \"/\" + (${prefix}[$idx].source_path // \"\")" "$workspace_manifest.tmp"
-  done
-
-  # source_glob: do NOT rewrite to absolute paths.
-  # AIB's absolute glob handler strips one extra directory component via
-  # dirname(), which breaks preserve_path (e.g. /etc/etc/ instead of /etc/).
-  # The Git checkout is available under /manifest-work/source and relative
-  # globs resolve against the manifest directory without rewriting.
-}
-
-rewrite_add_files_paths ".content.add_files"
-rewrite_add_files_paths ".qm.content.add_files"
-
-# Replace original with processed file
-mv "$workspace_manifest.tmp" "$workspace_manifest"
-
-echo "updated manifest contents:"
+# AIB resolves relative add_files paths against the manifest's directory,
+# where the Git checkout or the uploaded files are staged.
+echo "using manifest $workspace_manifest:"
 cat "$workspace_manifest"
 
 mkdir -p /tekton/results

@@ -37,9 +37,7 @@ func TestGitManifestStepCanRewritePVCCheckout(t *testing.T) {
 }
 
 func TestGitSourceStaging(t *testing.T) {
-	if _, err := exec.LookPath("yq"); err != nil {
-		t.Skip("yq unavailable")
-	}
+	const manifestContent = "content:\n  add_files:\n    - path: /etc/config\n      source_path: ../shared/config\n"
 	dir := t.TempDir()
 	repository := filepath.Join(dir, "shared", ".caib-source", "repository")
 	config := filepath.Join(dir, "config")
@@ -51,7 +49,7 @@ func TestGitSourceStaging(t *testing.T) {
 	}
 	for p, content := range map[string]string{
 		filepath.Join(config, "git-manifest-path"):           "images/demo.aib.yml",
-		filepath.Join(repository, "images", "demo.aib.yml"):  "content:\n  add_files:\n    - path: /etc/config\n      source_path: ../shared/config\n",
+		filepath.Join(repository, "images", "demo.aib.yml"):  manifestContent,
 		filepath.Join(repository, "images", "demo.aib.lock"): `{"version":1}`,
 		filepath.Join(repository, "shared", "config"):        "from Git",
 		filepath.Join(repository, ".settings"):               "hidden",
@@ -64,12 +62,14 @@ func TestGitSourceStaging(t *testing.T) {
 	if out, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
 		t.Fatalf("staging: %v %s", err, out)
 	}
+	// AIB resolves relative add_files paths against the manifest's directory,
+	// so the staged manifest is used as written.
 	manifest := filepath.Join(work, "source", "images", "demo.aib.yml")
-	file, err := exec.Command("yq", "eval", ".content.add_files[0].source_path", manifest).Output()
-	if err != nil {
-		t.Fatal(err)
+	staged, err := os.ReadFile(manifest)
+	if err != nil || string(staged) != manifestContent {
+		t.Fatalf("staged manifest changed: %q %v", staged, err)
 	}
-	data, err := os.ReadFile(strings.TrimSpace(string(file)))
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(manifest), "../shared/config"))
 	if err != nil || string(data) != "from Git" {
 		t.Fatalf("staged reference: %s %v", data, err)
 	}
