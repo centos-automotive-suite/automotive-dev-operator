@@ -95,10 +95,6 @@ func collectAddFileRefs(addFiles []any, manifestDir string, excludeClusterWorksp
 			}
 			key = "source_path"
 			source, ok = entry[key].(string)
-			if !ok {
-				key = "source"
-				source, ok = entry[key].(string)
-			}
 		}
 		if !ok || (excludeClusterWorkspace && isClusterWorkspacePath(source)) {
 			continue
