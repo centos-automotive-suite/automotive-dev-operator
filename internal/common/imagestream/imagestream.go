@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	api "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/labels"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/tasks"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -29,16 +30,27 @@ var ErrNotOwned = errors.New("ImageStream belongs to another user")
 // NameFromRef returns the ImageStream that ref pushes to when it names
 // namespace in the internal registry, and "" for any other ref.
 func NameFromRef(ref, namespace string) string {
+	name, _ := streamTag(ref, namespace)
+	return name
+}
+
+// streamTag splits a ref into namespace's internal registry into the stream it
+// pushes to and its tag, "latest" when it names none. Both are "" for any other
+// ref.
+func streamTag(ref, namespace string) (string, string) {
 	path, ok := strings.CutPrefix(ref, tasks.DefaultInternalRegistryURL+"/"+namespace+"/")
 	if !ok {
-		return ""
+		return "", ""
 	}
-	name, _, _ := strings.Cut(path, "@")
-	name, _, _ = strings.Cut(name, ":")
+	path, _, _ = strings.Cut(path, "@")
+	name, tag, tagged := strings.Cut(path, ":")
 	if name == "" || strings.Contains(name, "/") {
-		return ""
+		return "", ""
 	}
-	return name
+	if !tagged {
+		tag = "latest"
+	}
+	return name, tag
 }
 
 func object(kind, namespace, name string) *unstructured.Unstructured {
@@ -285,11 +297,14 @@ func CheckOwner(ctx context.Context, c client.Client, namespace, name, owner str
 	return checkOwned(stream, owner)
 }
 
-// RemoveTags deletes tags from the named stream, then the stream itself once
-// no tags remain; other builds may still use the rest. It returns ErrNotOwned,
-// and deletes nothing, if the stream was not created for owner: the stream a
-// build pushed to may since have been deleted and recreated by someone else.
-func RemoveTags(ctx context.Context, c client.Client, namespace, name, owner string, tags []string) error {
+// RemoveTags deletes the tags the ImageBuild build pushed from the named
+// stream, then the stream itself once no tags remain; other builds may still
+// use the rest. A tag another ImageBuild still pushes to is kept: builds that
+// repeat a tag share it, so the last of them removes it. It returns
+// ErrNotOwned, and deletes nothing, if the stream was not created for owner:
+// the stream a build pushed to may since have been deleted and recreated by
+// someone else.
+func RemoveTags(ctx context.Context, c client.Client, namespace, name, owner, build string, tags []string) error {
 	stream, err := get(ctx, c, namespace, name)
 	if err != nil || stream == nil {
 		return err
@@ -297,7 +312,14 @@ func RemoveTags(ctx context.Context, c client.Client, namespace, name, owner str
 	if err := checkOwned(stream, owner); err != nil {
 		return err
 	}
+	shared, err := tagsOfOtherBuilds(ctx, c, namespace, name, build)
+	if err != nil {
+		return err
+	}
 	for _, tag := range tags {
+		if shared[tag] {
+			continue
+		}
 		if err := c.Delete(ctx, object("ImageStreamTag", namespace, name+":"+tag)); err != nil && !k8serrors.IsNotFound(err) {
 			return fmt.Errorf("error deleting ImageStreamTag %s:%s: %w", name, tag, err)
 		}
@@ -316,4 +338,25 @@ func RemoveTags(ctx context.Context, c client.Client, namespace, name, owner str
 		return fmt.Errorf("error deleting ImageStream %s: %w", name, err)
 	}
 	return nil
+}
+
+// tagsOfOtherBuilds returns the tags of the named stream that ImageBuilds other
+// than build push to. An expired build has already removed its tags.
+func tagsOfOtherBuilds(ctx context.Context, c client.Client, namespace, name, build string) (map[string]bool, error) {
+	var builds api.ImageBuildList
+	if err := c.List(ctx, &builds, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("error listing ImageBuilds: %w", err)
+	}
+	tags := map[string]bool{}
+	for _, b := range builds.Items {
+		if b.Name == build || b.Status.Phase == api.ImageBuildPhaseExpired {
+			continue
+		}
+		for _, ref := range []string{b.Spec.GetContainerPush(), b.Spec.GetExportOCI()} {
+			if stream, tag := streamTag(ref, namespace); stream == name {
+				tags[tag] = true
+			}
+		}
+	}
+	return tags, nil
 }
