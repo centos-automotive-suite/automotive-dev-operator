@@ -1047,8 +1047,6 @@ func (r *ImageBuildReconciler) checkBuildProgress(
 	ctx, span := ibTracer.Start(ctx, "ImageBuild.CheckBuildProgress")
 	defer controllerutils.EndSpanWithError(span, &err)
 
-	log := r.buildLogger(imageBuild)
-
 	pipelineRun := &tektonv1.PipelineRun{}
 	err = r.Get(ctx, types.NamespacedName{
 		Name:      imageBuild.Status.PipelineRunName,
@@ -1062,69 +1060,61 @@ func (r *ImageBuildReconciler) checkBuildProgress(
 		return r.startNewBuild(ctx, imageBuild)
 	}
 
-	if !isPipelineRunCompleted(pipelineRun) {
+	phase := runPhase(pipelineRun)
+	switch phase {
+	case phaseBuilding:
 		return ctrl.Result{RequeueAfter: time.Second * 30}, nil
+	case phaseCompleted:
+		return r.completeBuild(ctx, imageBuild, pipelineRun)
 	}
 
-	if isPipelineRunSuccessful(pipelineRun) {
-		aibImageUsed, builderImageUsed := extractProvenance(pipelineRun, imageBuild.Spec.GetAIBImage())
-		leaseID := ""
-		if imageBuild.Spec.IsFlashEnabled() {
-			leaseID = extractLeaseID(pipelineRun)
-		}
+	cleanupErr := r.cleanupTransientSecrets(ctx, imageBuild, r.Log)
+	message := msgBuildCancelled
+	if phase == phaseFailed {
+		message = r.pipelineRunFailureDetail(ctx, pipelineRun)
+	}
+	if err := r.updateStatus(ctx, imageBuild, phase, message); err != nil {
+		r.buildLogger(imageBuild).Error(err, "Failed to update status", "phase", phase)
+		return ctrl.Result{}, err
+	}
+	if cleanupErr != nil {
+		return ctrl.Result{RequeueAfter: secretCleanupRequeue}, nil
+	}
+	return ctrl.Result{}, nil
+}
 
-		msg := "Build completed successfully"
-		if imageBuild.Spec.IsFlashEnabled() {
-			msg = "Build and flash completed successfully"
-		}
+// completeBuild marks a build whose PipelineRun succeeded Completed, cleans
+// up its transient secrets and writes its flash lease back to its workspace.
+func (r *ImageBuildReconciler) completeBuild(
+	ctx context.Context,
+	imageBuild *automotivev1alpha1.ImageBuild,
+	pipelineRun *tektonv1.PipelineRun,
+) (ctrl.Result, error) {
+	aibImageUsed, builderImageUsed := extractProvenance(pipelineRun, imageBuild.Spec.GetAIBImage())
+	leaseID := ""
+	msg := "Build completed successfully"
+	if imageBuild.Spec.IsFlashEnabled() {
+		leaseID = extractLeaseID(pipelineRun)
+		msg = "Build and flash completed successfully"
+	}
 
-		if err := r.updateStatus(ctx, imageBuild, phaseCompleted, msg, func(ib *automotivev1alpha1.ImageBuild) {
-			ib.Status.AIBImageUsed = aibImageUsed
-			ib.Status.BuilderImageUsed = builderImageUsed
-			if leaseID != "" {
-				ib.Status.LeaseID = leaseID
-			}
-		}); err != nil {
-			return ctrl.Result{}, err
+	if err := r.updateStatus(ctx, imageBuild, phaseCompleted, msg, func(ib *automotivev1alpha1.ImageBuild) {
+		ib.Status.AIBImageUsed = aibImageUsed
+		ib.Status.BuilderImageUsed = builderImageUsed
+		if leaseID != "" {
+			ib.Status.LeaseID = leaseID
 		}
-
-		// Cleanup transient secrets
-		cleanupErr := r.cleanupTransientSecrets(ctx, imageBuild, r.Log)
-
-		// Write lease back to workspace for reuse by subsequent builds
-		if imageBuild.Spec.Workspace != "" && imageBuild.Status.LeaseID != "" {
-			r.updateWorkspaceLease(ctx, imageBuild, log)
-		}
-
-		if cleanupErr != nil {
-			return ctrl.Result{RequeueAfter: secretCleanupRequeue}, nil
-		}
-		return ctrl.Result{}, nil
+	}); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	cleanupErr := r.cleanupTransientSecrets(ctx, imageBuild, r.Log)
 
-	if pipelineRun.IsCancelled() || pipelineRun.IsGracefullyCancelled() || pipelineCancelled(pipelineRun) {
-		if imageBuild.Status.Phase == phaseCancelled {
-			if cleanupErr != nil {
-				return ctrl.Result{RequeueAfter: secretCleanupRequeue}, nil
-			}
-			return ctrl.Result{}, nil
-		}
-		if err := r.updateStatus(ctx, imageBuild, phaseCancelled, "Build cancelled by user"); err != nil {
-			log.Error(err, "Failed to update status to Cancelled")
-			return ctrl.Result{}, err
-		}
-		if cleanupErr != nil {
-			return ctrl.Result{RequeueAfter: secretCleanupRequeue}, nil
-		}
-		return ctrl.Result{}, nil
+	// Write lease back to workspace for reuse by subsequent builds
+	if imageBuild.Spec.Workspace != "" && imageBuild.Status.LeaseID != "" {
+		r.updateWorkspaceLease(ctx, imageBuild, r.buildLogger(imageBuild))
 	}
 
-	if err := r.updateStatus(ctx, imageBuild, phaseFailed, r.pipelineRunFailureDetail(ctx, pipelineRun)); err != nil {
-		log.Error(err, "Failed to update status to Failed")
-		return ctrl.Result{}, err
-	}
 	if cleanupErr != nil {
 		return ctrl.Result{RequeueAfter: secretCleanupRequeue}, nil
 	}
@@ -2017,13 +2007,7 @@ func (r *ImageBuildReconciler) updateStatus(
 		return err
 	}
 
-	if fresh.Status.TerminalResult != nil && phase != automotivev1alpha1.ImageBuildPhaseExpired {
-		return nil
-	}
-	if fresh.Status.Phase == phaseCancelled && phase != phaseCancelled && phase != automotivev1alpha1.ImageBuildPhaseExpired {
-		return nil
-	}
-	if fresh.Status.Phase == automotivev1alpha1.ImageBuildPhaseExpired && phase != automotivev1alpha1.ImageBuildPhaseExpired {
+	if !canTransition(&fresh.Status, phase) {
 		return nil
 	}
 

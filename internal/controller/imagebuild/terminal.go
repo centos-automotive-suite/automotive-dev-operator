@@ -251,62 +251,36 @@ func (r *ImageBuildReconciler) handleCancellation(ctx context.Context, ib *api.I
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if ib.Status.PipelineRunName == "" && len(prs.Items) > 0 {
-		latest := latestPipelineRun(prs.Items)
-		if err := r.updateStatus(ctx, ib, ib.Status.Phase, ib.Status.Message, func(fresh *api.ImageBuild) { fresh.Status.PipelineRunName = latest.Name }); err != nil {
+	plan := planCancellation(ib, prs.Items, trs.Items)
+	if plan.track != "" {
+		if err := r.updateStatus(ctx, ib, ib.Status.Phase, ib.Status.Message, func(fresh *api.ImageBuild) { fresh.Status.PipelineRunName = plan.track }); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
-	active := false
-	seen := map[string]bool{}
-	for i := range prs.Items {
-		pr := &prs.Items[i]
-		if seen[pr.Name] {
-			continue
-		}
-		seen[pr.Name] = true
-		if pr.Status.CompletionTime != nil && !pr.Status.CompletionTime.IsZero() {
-			continue
-		}
-		active = true
-		if !pr.IsCancelled() {
-			patch := client.MergeFrom(pr.DeepCopy())
-			pr.Spec.Status = tekton.PipelineRunSpecStatusCancelled
-			if err := r.Patch(ctx, pr, patch); err != nil {
-				return ctrl.Result{}, err
-			}
+	for _, pr := range plan.stopRuns {
+		patch := client.MergeFrom(pr.DeepCopy())
+		pr.Spec.Status = tekton.PipelineRunSpecStatusCancelled
+		if err := r.Patch(ctx, pr, patch); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
-	seen = map[string]bool{}
-	for i := range trs.Items {
-		tr := &trs.Items[i]
-		if seen[tr.Name] {
-			continue
-		}
-		seen[tr.Name] = true
-		if tr.Status.CompletionTime != nil && !tr.Status.CompletionTime.IsZero() {
-			continue
-		}
-		active = true
-		if !tr.IsCancelled() {
-			patch := client.MergeFrom(tr.DeepCopy())
-			tr.Spec.Status = tekton.TaskRunSpecStatusCancelled
-			if err := r.Patch(ctx, tr, patch); err != nil {
-				return ctrl.Result{}, err
-			}
+	for _, tr := range plan.stopTasks {
+		patch := client.MergeFrom(tr.DeepCopy())
+		tr.Spec.Status = tekton.TaskRunSpecStatusCancelled
+		if err := r.Patch(ctx, tr, patch); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
-	if active {
+	switch plan.next {
+	case cancelWaiting:
 		return ctrl.Result{RequeueAfter: time.Second * 5}, nil
+	case cancelTooLate:
+		return r.completeBuild(ctx, ib, plan.succeeded)
+	case cancelDone:
+		return ctrl.Result{}, r.updateStatus(ctx, ib, phaseCancelled, msgBuildCancelled)
+	default:
+		panic(fmt.Sprintf("unknown cancellation step %d", plan.next))
 	}
-	if ib.Status.Phase == phaseBuilding && ib.Status.PipelineRunName != "" {
-		for i := range prs.Items {
-			if prs.Items[i].Name == ib.Status.PipelineRunName && prs.Items[i].IsSuccessful() {
-				return r.checkBuildProgress(ctx, ib)
-			}
-		}
-	}
-	return ctrl.Result{}, r.updateStatus(ctx, ib, phaseCancelled, "Build cancelled by user")
 }
 
 func latestPipelineRun(runs []tekton.PipelineRun) *tekton.PipelineRun {
