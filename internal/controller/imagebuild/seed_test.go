@@ -67,20 +67,67 @@ func TestSeedOutcomeFromBuildTask(t *testing.T) {
 	}
 }
 
-// A build records the digest of the seed it published, so a later build's
-// seed can be traced to the builds that made it.
-func TestPublishedSeedFromBuildTask(t *testing.T) {
+// A build records on its seed whether it published its build root: the
+// digest of the seed it published, so a later build's seed can be traced to
+// the builds that made it, or why it published nothing. A report the
+// controller cannot read records nothing rather than guessing.
+func TestSeedPublicationFromBuildTask(t *testing.T) {
 	published := tasks.DefaultInternalRegistryURL + "/builds/" + tasks.SeedStreamName + "@sha256:" + strings.Repeat("d", 64)
+	private := "the build used https://mine.example.com/mine-1-1.x86_64.rpm, from outside the repositories of the distro and target and the mirrors the OperatorConfig shares"
+	for _, tc := range []struct {
+		name, timing string
+		want         *automotivev1alpha1.SeedPublication
+	}{
+		{"published", `{"seed_publication":{"result":"Published","image":"` + published + `"}}`,
+			&automotivev1alpha1.SeedPublication{Result: automotivev1alpha1.SeedPublished, Image: published}},
+		{"reused", `{"seed_publication":{"result":"Reused"}}`,
+			&automotivev1alpha1.SeedPublication{Result: automotivev1alpha1.SeedReused}},
+		{"superseded", `{"seed_publication":{"result":"Superseded","message":"another build published to the tag after this build started"}}`,
+			&automotivev1alpha1.SeedPublication{Result: automotivev1alpha1.SeedSuperseded, Message: "another build published to the tag after this build started"}},
+		{"private", `{"seed_publication":{"result":"Private","message":"` + private + `"}}`,
+			&automotivev1alpha1.SeedPublication{Result: automotivev1alpha1.SeedPrivate, Message: private}},
+		{"failed", `{"seed_publication":{"result":"Failed","message":"could not push the seed"}}`,
+			&automotivev1alpha1.SeedPublication{Result: automotivev1alpha1.SeedPublishFailed, Message: "could not push the seed"}},
+		{"long message", `{"seed_publication":{"result":"Failed","message":"` + strings.Repeat("m", 2000) + `"}}`,
+			&automotivev1alpha1.SeedPublication{Result: automotivev1alpha1.SeedPublishFailed, Message: strings.Repeat("m", 1024)}},
+		{"image only when published", `{"seed_publication":{"result":"Reused","image":"` + published + `"}}`,
+			&automotivev1alpha1.SeedPublication{Result: automotivev1alpha1.SeedReused}},
+		{"published without an image", `{"seed_publication":{"result":"Published"}}`, nil},
+		{"unknown result", `{"seed_publication":{"result":"Bogus"}}`, nil},
+		{"no report", `{"setup_s":1}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ib := terminalBuild()
+			ib.Spec.Flash = nil
+			ib.Status.Seed = &automotivev1alpha1.BuildSeedStatus{Tag: "t", Result: automotivev1alpha1.SeedUnavailable}
+			build := resultTask("build-image", "Succeeded", map[string]string{"build-timing": tc.timing})
+			pr := resultPipeline(ib, "Succeeded", build)
+			r := newTestReconciler(ib, pr, build)
+			if _, err := r.checkBuildProgress(context.Background(), ib); err != nil {
+				t.Fatal(err)
+			}
+			if ib.Status.Seed == nil || ib.Status.Seed.Result != automotivev1alpha1.SeedUnavailable {
+				t.Fatalf("seed = %+v, want it kept as Unavailable", ib.Status.Seed)
+			}
+			if got := ib.Status.Seed.Publication; !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("publication = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A build no seed applies to has no seed to record a publication on.
+func TestSeedPublicationWithoutASeed(t *testing.T) {
 	ib := terminalBuild()
 	ib.Spec.Flash = nil
-	build := resultTask("build-image", "Succeeded", map[string]string{"build-timing": `{"setup_s":1,"published_seed":"` + published + `"}`})
+	build := resultTask("build-image", "Succeeded", map[string]string{"build-timing": `{"seed_publication":{"result":"Reused"}}`})
 	pr := resultPipeline(ib, "Succeeded", build)
 	r := newTestReconciler(ib, pr, build)
 	if _, err := r.checkBuildProgress(context.Background(), ib); err != nil {
 		t.Fatal(err)
 	}
-	if ib.Status.PublishedSeed != published || ib.Status.Seed != nil {
-		t.Fatalf("publishedSeed = %q, seed = %+v, want %q and no seed", ib.Status.PublishedSeed, ib.Status.Seed, published)
+	if ib.Status.Seed != nil {
+		t.Fatalf("seed = %+v, want none", ib.Status.Seed)
 	}
 }
 

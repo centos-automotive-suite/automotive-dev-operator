@@ -108,13 +108,9 @@ func writeFiles(t *testing.T, files map[string]string) {
 	}
 }
 
-// fakeTools puts rpm, pigz and osbuild stand-ins on PATH. rpm -q reports the
-// builder packages; rpm -qp prints the first line of each file the tests
-// write as a package, "RPM:NAME<tab>NEVRA". osbuild --inspect prints the
-// manifest, which the tests write with the IDs osbuild would add. osbuild keeps inline sources (unit files,
-// JSON) beside the RPMs, and real rpm reads a file that is not a package as a
-// package manifest, which on those sources runs for many minutes, unless it is
-// given --nomanifest; the stand-in fails instead.
+// fakeTools puts rpm, pigz, osbuild, aib-dev and skopeo stand-ins on PATH.
+// rpm -q reports the builder packages. osbuild --inspect prints the manifest,
+// which the tests write with the IDs osbuild would add.
 func fakeTools(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -559,8 +555,13 @@ func (r seedRegistry) mount(t *testing.T, manifest ociManifest) string {
 }
 
 type seedPublication struct {
+	// result is what the build reports it did with its build root, "" for
+	// no report.
+	result string
 	// ref is the seed the build reports as published.
 	ref string
+	// message is why the build reports it did not publish.
+	message string
 	// layout is what the build pushed, or "" when it pushed nothing.
 	layout string
 	// log is what the seed steps printed.
@@ -576,7 +577,13 @@ type offeredSeed struct{ ref, path, result string }
 func publishSeed(t *testing.T, build string, offered offeredSeed, seedBuilder, published string, env ...string) seedPublication {
 	t.Helper()
 	pushed := filepath.Join(t.TempDir(), "pushed")
-	env = append([]string{"SEED_PUBLISH_REF=registry/builds/aib-seed:autosd-amd64-traditional-71077049", "SEED_REF=" + offered.ref, "SEED_PATH=" + offered.path,
+	// Unless a test says otherwise, the tag still names the seed the build
+	// was offered.
+	tag := ""
+	if offered.ref != "" {
+		tag = tagNaming(t, strings.TrimPrefix(offered.ref, seedRepo))
+	}
+	env = append([]string{"SEED_PUBLISH_REF=registry/builds/aib-seed:autosd-amd64-traditional-71077049", "SEED_REF=" + offered.ref, "SEED_PATH=" + offered.path, "TEST_TAG=" + tag,
 		"BUILD_DIR=" + build, "TEST_PUSHED=" + pushed, "TEST_BUILDER=" + seedBuilder, "TEST_RESULT=" + offered.result, "TEST_PUBLISHED=" + published,
 		"AIB_IMAGE_PINNED=registry/aib@sha256:" + strings.Repeat("a", 64), "DISTRO=autosd", "TARGET=rpi4", "ARCH=x86_64",
 		"PATH=" + fakeTools(t) + ":" + os.Getenv("PATH")}, env...)
@@ -588,19 +595,32 @@ copy_to_registry() { cp -a "${1#oci:}" "$TEST_PUSHED" && jq -r '.manifests[0].di
 SEED_RESULT=$TEST_RESULT
 seed_outcome
 publish_seed
-echo "$PUBLISHED_SEED" > "$TEST_PUSHED.ref"`, env...)
-	ref, err := os.ReadFile(pushed + ".ref")
+printf '%s' "${SEED_PUBLICATION:-null}" > "$TEST_PUSHED.json"`, env...)
+	raw, err := os.ReadFile(pushed + ".json")
 	if err != nil {
 		t.Fatal(err)
+	}
+	var report struct{ Result, Image, Message string }
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("seed publication %q: %v\n%s", raw, err, out)
 	}
 	if _, err := os.Stat(filepath.Join(build, "seed-publish")); !os.IsNotExist(err) {
 		t.Errorf("the packed seed was left in the build directory: %v", err)
 	}
-	publication := seedPublication{ref: strings.TrimSpace(string(ref)), log: out}
+	publication := seedPublication{result: report.Result, ref: report.Image, message: report.Message, log: out}
 	if _, err := os.Stat(pushed); err == nil {
 		publication.layout = pushed
 	}
 	return publication
+}
+
+// tagNaming is what skopeo inspect prints for a tag that names the image
+// with digest.
+func tagNaming(t *testing.T, digest string) string {
+	t.Helper()
+	tag := filepath.Join(t.TempDir(), "tag.json")
+	writeFiles(t, map[string]string{tag: `{"Digest":"` + digest + `","Labels":null}`})
+	return tag
 }
 
 type seedDescription struct {
@@ -668,8 +688,8 @@ func TestPublishSeedHoldsOnlyTheBuildRoot(t *testing.T) {
 		t.Fatal("a first seed was not pushed")
 	}
 	digest, manifest, _ := registry.push(t, publication.layout)
-	if publication.ref != seedRepo+digest {
-		t.Errorf("published seed = %q, want the pushed digest %s", publication.ref, digest)
+	if publication.result != "Published" || publication.ref != seedRepo+digest || publication.message != "" {
+		t.Errorf("publication = %+v, want Published with the pushed digest %s", publication, digest)
 	}
 	if len(manifest.Layers) != 3 {
 		t.Fatalf("layers = %d, want the build root, the sources and seed.json", len(manifest.Layers))
@@ -801,8 +821,9 @@ func TestPublishSeedFromTheOfferedSeed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			publication := publishSeed(t, builtStore(t, tc.buildRoot, tc.sources), offeredSeed{ref: seedRepo + firstDigest, path: mount, result: tc.result}, tc.builder, "2026-12-11T03:00:00Z")
 			if tc.wantNothing {
-				if publication.layout != "" || publication.ref != "" {
-					t.Fatalf("published %q (pushed %t), want nothing", publication.ref, publication.layout != "")
+				// The build root came from the seed: there is nothing to publish.
+				if publication.layout != "" || publication.ref != "" || publication.result != "Reused" {
+					t.Fatalf("publication %+v (pushed %t), want Reused and nothing pushed", publication, publication.layout != "")
 				}
 				return
 			}
@@ -810,8 +831,8 @@ func TestPublishSeedFromTheOfferedSeed(t *testing.T) {
 				t.Fatal("a build that missed the seed published nothing")
 			}
 			digest, manifest, brought := registry.push(t, publication.layout)
-			if publication.ref != seedRepo+digest {
-				t.Errorf("published seed = %q, want %s", publication.ref, digest)
+			if publication.result != "Published" || publication.ref != seedRepo+digest {
+				t.Errorf("publication = %+v, want Published with %s", publication, digest)
 			}
 			layers := layerDigests(manifest)
 			if !slices.Equal(layers[:len(tc.kept)], tc.kept) {
@@ -844,7 +865,7 @@ func TestPublishSeedFromTheOfferedSeed(t *testing.T) {
 }
 
 // The image is built before the seed is published, so a seed that cannot be
-// pushed leaves the build as it was and publishes nothing.
+// pushed leaves the build as it was, publishes nothing and reports why.
 func TestPublishSeedFailureOnlyWarns(t *testing.T) {
 	build := builtStore(t, seedObject, map[string]string{"sha256:aa": sudoRPM})
 	out := runSeedScript(t, `log_elapsed() { :; }
@@ -853,11 +874,12 @@ create_service_account_auth() { : > "$2"; }
 copy_to_registry() { echo "unauthorized" >&2; return 1; }
 seed_outcome
 publish_seed
-echo "published: [$PUBLISHED_SEED]"`,
+printf 'publication: %s\n' "${SEED_PUBLICATION:-null}"`,
 		"SEED_PUBLISH_REF=registry/builds/aib-seed:autosd-amd64-traditional-71077049", "SEED_REF=", "BUILD_DIR="+build, "TEST_BUILDER="+builder,
 		"AIB_IMAGE_PINNED=registry/aib@sha256:"+strings.Repeat("a", 64), "DISTRO=autosd", "TARGET=rpi4", "ARCH=x86_64",
 		"PATH="+fakeTools(t)+":"+os.Getenv("PATH"))
-	if !strings.Contains(out, "WARNING: did not publish the seed") || !strings.Contains(out, "published: []") {
+	want := `publication: {"result":"Failed","message":"could not push the seed to registry/builds/aib-seed:autosd-amd64-traditional-71077049"}`
+	if !strings.Contains(out, "WARNING: did not publish the seed") || !strings.Contains(out, want) {
 		t.Fatalf("a failed push:\n%s", out)
 	}
 	if _, err := os.Stat(filepath.Join(build, "seed-publish")); !os.IsNotExist(err) {
@@ -890,6 +912,7 @@ func TestPublishSeedOnlyFromTheDistroAndTarget(t *testing.T) {
 		{name: "entitled repository", kind: "org.osbuild.curl", item: map[string]any{"url": distroRepo + "Packages/mine-1-1.x86_64.rpm", "secrets": map[string]any{"name": "org.osbuild.rhsm"}}},
 		{name: "distro repository with a token", kind: "org.osbuild.curl", item: distroRepo + "Packages/mine-1-1.x86_64.rpm?token=s3cr3t"},
 		{name: "repository that needs no URL", kind: "org.osbuild.librepo", item: map[string]any{"path": "Packages/mine-1-1.x86_64.rpm", "mirror": "rhivos"}},
+		{name: "long URL", kind: "org.osbuild.curl", item: "https://mine.example.com/" + strings.Repeat("p", 4000) + ".rpm"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			build := builtStore(t, seedObject, map[string]string{"sha256:aa": sudoRPM})
@@ -900,6 +923,41 @@ func TestPublishSeedOnlyFromTheDistroAndTarget(t *testing.T) {
 			}
 			if !tc.published && (!strings.Contains(publication.log, "seed: not published: the build used") || strings.Contains(publication.log, "WARNING")) {
 				t.Errorf("a build with a repository of its own failed to publish instead of declining:\n%s", publication.log)
+			}
+			wantResult := map[bool]string{true: "Published", false: "Private"}[tc.published]
+			if publication.result != wantResult || !tc.published && !strings.HasPrefix(publication.message, "the build used ") {
+				t.Errorf("publication = %+v, want %s and, unless published, the source it used", publication, wantResult)
+			}
+			// The message is a task result, and a step's results share
+			// Tekton's 4 KiB termination message.
+			if len(publication.message) > maxSeedMessage {
+				t.Errorf("message is %d bytes, want at most %d", len(publication.message), maxSeedMessage)
+			}
+		})
+	}
+}
+
+// Anyone who may read the build sees why it did not publish, and a repository's
+// URL may hold a password or token, so the reason names the source without them.
+func TestPrivateSourceHidesCredentials(t *testing.T) {
+	const url = "https://ci:s3cr3t@mine.example.com/rpms/mine-1-1.x86_64.rpm?token=s3cr3t"
+	for _, tc := range []struct {
+		name string
+		item any
+	}{
+		{name: "own repository", item: url},
+		{name: "own repository with options", item: map[string]any{"url": url, "insecure": true}},
+		{name: "entitled repository", item: map[string]any{"url": url, "secrets": map[string]any{"name": "org.osbuild.mtls"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			build := builtStore(t, seedObject, map[string]string{"sha256:aa": sudoRPM})
+			withSource(t, build, "org.osbuild.curl", "sha256:"+strings.Repeat("f", 64), tc.item)
+			publication := publishSeed(t, build, offeredSeed{}, builder, "2026-12-10T03:00:00Z")
+			if publication.result != "Private" || !strings.HasPrefix(publication.message, "the build used https://mine.example.com/rpms/mine-1-1.x86_64.rpm, ") {
+				t.Errorf("publication = %+v, want Private and the source it used", publication)
+			}
+			if strings.Contains(publication.message+publication.log, "s3cr3t") {
+				t.Errorf("the build shows the repository's credentials: %q\n%s", publication.message, publication.log)
 			}
 		})
 	}
@@ -942,6 +1000,9 @@ func TestPublishSeedFromTheSharedRepositories(t *testing.T) {
 			if !tc.published && !strings.Contains(publication.log, "seed: not published: the build used") {
 				t.Errorf("the build did not say why it published nothing:\n%s", publication.log)
 			}
+			if want := map[bool]string{true: "Published", false: "Private"}[tc.published]; publication.result != want {
+				t.Errorf("publication result = %q, want %s", publication.result, want)
+			}
 			if warned := strings.Contains(publication.log, "WARNING: AIB could not name the repositories"); warned != tc.aibFails {
 				t.Errorf("warned that AIB named no repositories: %t, want %t\n%s", warned, tc.aibFails, publication.log)
 			}
@@ -975,72 +1036,70 @@ seed_reference "$TEST_DIR"`,
 }
 
 // The first build of a tag finds no image there, which is how every seed
-// starts, so skopeo's error for it stays out of the build's log. A tag that
-// cannot be read for another reason is a warning that says why; the build
-// publishes all the same.
+// starts, so skopeo's error for it stays out of the build's log.
 func TestPublishSeedReadsATagNeverPushedQuietly(t *testing.T) {
 	sources := map[string]string{"sha256:aa": sudoRPM, "sha256:kk": kernelRPM}
+	publication := publishSeed(t, builtStore(t, seedObject, sources), offeredSeed{}, builder, "2026-12-11T03:00:00Z")
+	if publication.layout == "" || publication.result != "Published" {
+		t.Fatalf("publication = %+v, want the first seed pushed\n%s", publication, publication.log)
+	}
+	if strings.Contains(publication.log, "level=fatal") || strings.Contains(publication.log, "WARNING") {
+		t.Errorf("skopeo's error is in the build's log:\n%s", publication.log)
+	}
+}
+
+// A build adds its build root to the seed it started from, so it pushes only
+// while the tag still names that seed: pushing over a seed another build
+// published since would drop the build root and sources that build added,
+// and builds of a tag's variants that run together would keep dropping each
+// other's. A build that finds the tag moved publishes nothing; a later build,
+// starting from the new seed, adds its build root. A tag that cannot be read
+// may have moved too, so the build publishes nothing and warns why.
+func TestPublishSeedOnlyOverTheSeedItStartedFrom(t *testing.T) {
+	registry := newSeedRegistry(t)
+	sources := map[string]string{"sha256:aa": sudoRPM, "sha256:kk": kernelRPM}
+	first, firstManifest, _ := registry.push(t, publishSeed(t, builtStore(t, seedObject, sources), offeredSeed{}, builder, "2026-12-10T03:00:00Z").layout)
+	offered := offeredSeed{ref: seedRepo + first, path: registry.mount(t, firstManifest), result: "Offered"}
+	const refused = "unauthorized: authentication required"
 	for _, tc := range []struct {
-		name, failure string
-		warned        bool
+		name    string
+		offered offeredSeed
+		env     []string
+		result  string
 	}{
-		{name: "tag never pushed"},
-		{name: "registry refuses", failure: "unauthorized: authentication required", warned: true},
+		{name: "tag names the offered seed", offered: offered, result: "Published"},
+		{name: "another build published since", offered: offered, env: []string{"TEST_TAG=" + tagNaming(t, "sha256:"+strings.Repeat("e", 64))}, result: "Superseded"},
+		{name: "another build published the first seed", env: []string{"TEST_TAG=" + tagNaming(t, first)}, result: "Superseded"},
+		{name: "tag cannot be read", offered: offered, env: []string{"TEST_TAG=", "TEST_TAG_ERROR=" + refused}, result: "Failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			publication := publishSeed(t, builtStore(t, seedObject, sources), offeredSeed{}, builder, "2026-12-11T03:00:00Z", "TEST_TAG_ERROR="+tc.failure)
-			if publication.layout == "" {
-				t.Fatalf("the build published nothing\n%s", publication.log)
+			publication := publishSeed(t, builtStore(t, strings.Repeat("c", 64), sources), tc.offered, builder, "2026-12-11T03:00:00Z", tc.env...)
+			if publication.result != tc.result {
+				t.Fatalf("publication = %+v, want %s\n%s", publication, tc.result, publication.log)
 			}
-			if strings.Contains(publication.log, "level=fatal") {
-				t.Errorf("skopeo's error is in the build's log:\n%s", publication.log)
+			if pushed, want := publication.layout != "", tc.result == "Published"; pushed != want {
+				t.Errorf("pushed %t, want %t\n%s", pushed, want, publication.log)
 			}
-			warning := "WARNING: could not read the seed's tag registry/builds/aib-seed:autosd-amd64-traditional-71077049"
-			if got := strings.Contains(publication.log, warning) && strings.Contains(publication.log, tc.failure); got != tc.warned {
-				t.Errorf("warned %t, want %t\n%s", got, tc.warned, publication.log)
+			warning := "WARNING: could not read the seed's tag registry/builds/aib-seed:autosd-amd64-traditional-71077049: "
+			if warned := strings.Contains(publication.log, warning) && strings.Contains(publication.log, refused); warned != (tc.result == "Failed") {
+				t.Errorf("warned %t that the tag could not be read\n%s", warned, publication.log)
 			}
 		})
 	}
 }
 
-// Builds race to publish and the last push wins. A build whose build root the
-// tag gained since its seed was offered, from a build with the same packages,
-// does not push its own seed over that one. The tag's image carries its
-// builder and build roots as labels, so skopeo inspect tells without pulling.
-func TestPublishSeedSkipsATagThatHoldsItsBuildRoot(t *testing.T) {
-	registry := newSeedRegistry(t)
-	sources := map[string]string{"sha256:aa": sudoRPM, "sha256:kk": kernelRPM}
-	digest, manifest, _ := registry.push(t, publishSeed(t, builtStore(t, seedObject, sources), offeredSeed{}, builder, "2026-12-10T03:00:00Z").layout)
-	var config struct {
-		Config struct{ Labels map[string]string }
-	}
-	if err := json.Unmarshal(readBlob(t, registry.blobs, manifest.Config.Digest), &config); err != nil {
-		t.Fatal(err)
-	}
-	wantLabels := map[string]string{"automotive.sdv.cloud.redhat.com/seed-builder": builder, "automotive.sdv.cloud.redhat.com/seed-build-roots": seedObject}
-	if !maps.Equal(config.Config.Labels, wantLabels) {
-		t.Fatalf("labels = %v, want %v", config.Config.Labels, wantLabels)
-	}
-	inspected, _ := json.Marshal(map[string]any{"Digest": digest, "Labels": config.Config.Labels})
-	tag := filepath.Join(t.TempDir(), "tag.json")
-	writeFiles(t, map[string]string{tag: string(inspected)})
+// maxSeedMessage bounds why a build did not publish, so that a long source
+// URL cannot push the build step's results past Tekton's limit.
+const maxSeedMessage = 256
 
-	for _, tc := range []struct {
-		name, buildRoot, builder string
-		pushed                   bool
-	}{
-		{name: "tag holds the build root", buildRoot: seedObject, builder: builder},
-		{name: "tag holds other build roots", buildRoot: strings.Repeat("c", 64), builder: builder, pushed: true},
-		{name: "tag holds another builder's", buildRoot: seedObject, builder: "osbuild-194-1.el10.x86_64", pushed: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			publication := publishSeed(t, builtStore(t, tc.buildRoot, sources), offeredSeed{}, tc.builder, "2026-12-11T03:00:00Z", "TEST_TAG="+tag)
-			if got := publication.layout != ""; got != tc.pushed {
-				t.Fatalf("pushed %t, want %t\n%s", got, tc.pushed, publication.log)
-			}
-			if !tc.pushed && (publication.ref != "" || !strings.Contains(publication.log, "already holds")) {
-				t.Errorf("published %q; log:\n%s", publication.ref, publication.log)
-			}
-		})
+// A build whose manifest has no build root to find has nothing to publish,
+// and reports why.
+func TestPublishSeedWithoutABuildRoot(t *testing.T) {
+	out := runSeedScript(t, `SEED_RESULT=Offered SEED_BUILD_ROOT=
+publish_seed
+printf '%s' "${SEED_PUBLICATION:-null}"`,
+		"SEED_PUBLISH_REF=registry/builds/aib-seed:autosd-amd64-traditional-71077049", "BUILD_DIR="+t.TempDir(), "PATH="+fakeTools(t)+":"+os.Getenv("PATH"))
+	if want := `{"result":"Failed","message":"no build root found in the build's osbuild manifest"}`; !strings.HasSuffix(out, want) {
+		t.Fatalf("publication of a build without a build root:\n%s\nwant %s", out, want)
 	}
 }
