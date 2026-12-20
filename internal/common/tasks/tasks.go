@@ -35,6 +35,9 @@ type BuildConfig struct {
 	TaskBundleRef               string // OCI bundle ref when TaskResolver is TaskResolverBundle
 	UseOCIVolumes               bool
 	OrasImage                   string
+	// ScriptsImage is the operator image, whose TaskScriptsDir holds the step
+	// scripts of the Tasks that run them from an image volume.
+	ScriptsImage string
 }
 
 const (
@@ -956,7 +959,8 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 				{
 					Name:   "find-manifest-file",
 					Image:  "$(params.yq-helper-image)",
-					Script: FindManifestScript,
+					Script: runTaskScript("sh", findManifestScriptFile),
+					Env:    workspacePathEnv(),
 					SecurityContext: &corev1.SecurityContext{
 						RunAsUser:  new(int64(0)), // Git checkout may be owned by the clone image's UID.
 						RunAsGroup: new(int64(0)),
@@ -966,6 +970,7 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 							Name:      "manifest-work",
 							MountPath: "/manifest-work",
 						},
+						scriptsVolumeMount(),
 					},
 				},
 				{
@@ -980,9 +985,9 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 							Add: []corev1.Capability{},
 						},
 					},
-					Script:  BuildImageScript,
+					Script:  runTaskScript("bash", buildImageScriptFile),
 					EnvFrom: buildEnvFrom(envSecretRef),
-					Env: []corev1.EnvVar{
+					Env: append(workspacePathEnv(),
 						taskParamEnvVar("TARGET_ARCH", "target-architecture"),
 						taskParamEnvVar("DISTRO", "distro"),
 						taskParamEnvVar("TARGET", "target"),
@@ -999,7 +1004,7 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 						taskParamEnvVar("REBUILD_BUILDER", "rebuild-builder"),
 						taskParamEnvVar("BUILDER_CACHE_POLICY", "builder-cache-policy"),
 						taskParamEnvVar("USE_PERSISTENT_CACHE", "use-persistent-cache"),
-						{Name: "CACHE_PATH", Value: BuildCacheMountPath},
+						corev1.EnvVar{Name: "CACHE_PATH", Value: BuildCacheMountPath},
 						taskParamEnvVar("REPRODUCIBLE", "reproducible"),
 						taskParamEnvVar("SECURE_BUILD", "secure-build"),
 						taskParamEnvVar("RESTORE_SOURCES_REF", "restore-sources-ref"),
@@ -1008,12 +1013,12 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 						taskParamEnvVar("HERMETO_PREFETCH", "hermeto-prefetch"),
 						taskParamEnvVar("RESOLVE_ONLY", "resolve-only"),
 						taskParamEnvVar("INSECURE_REGISTRY", "insecure-registry"),
-						{
+						corev1.EnvVar{
 							Name:  "USE_MEMORY_VOLUMES",
 							Value: fmt.Sprintf("%t", buildConfig != nil && buildConfig.UseMemoryVolumes),
 						},
 						traceIDEnvVar(),
-					},
+					),
 					VolumeMounts: []corev1.VolumeMount{
 						{
 							Name:      "build-dir",
@@ -1052,10 +1057,12 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 							Name:      VolumeNameBuildCache,
 							MountPath: BuildCacheMountPath,
 						},
+						scriptsVolumeMount(),
 					},
 				},
 			},
 			Volumes: []corev1.Volume{
+				scriptsVolume(buildConfig),
 				{
 					Name: "manifest-work",
 					VolumeSource: corev1.VolumeSource{

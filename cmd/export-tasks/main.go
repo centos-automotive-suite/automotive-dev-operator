@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
@@ -34,12 +35,20 @@ import (
 
 func main() {
 	outputDir := flag.String("output-dir", "", "Directory to write task YAML files (writes to stdout if empty)")
+	scriptsImage := flag.String("scripts-image", "", "Operator image, pinned by digest, whose step scripts the build task runs")
 	flag.Parse()
 
-	// Use nil buildConfig for defaults — bundle resources should not bake in
+	// The bundle names the scripts its build task runs by the operator image's
+	// digest, so verifying the bundle covers them too.
+	if _, err := name.NewDigest(*scriptsImage); err != nil {
+		fmt.Fprintf(os.Stderr, "--scripts-image must be an image reference pinned by digest: %v\n", err)
+		os.Exit(2)
+	}
+
+	// Use default build configs otherwise: bundle resources should not bake in
 	// cluster-specific settings like memory volumes or custom timeouts.
 	taskList := []*tektonv1.Task{ //nolint:prealloc // sealed tasks appended below
-		tasks.GenerateBuildAutomotiveImageTask("", nil, ""),
+		tasks.GenerateBuildAutomotiveImageTask("", &tasks.BuildConfig{ScriptsImage: *scriptsImage}, ""),
 		tasks.GeneratePushArtifactRegistryTask("", nil),
 		tasks.GeneratePushArtifactS3Task("", nil),
 		tasks.GeneratePrepareBuilderTask("", nil),

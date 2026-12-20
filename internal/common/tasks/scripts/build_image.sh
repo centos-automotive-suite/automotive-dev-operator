@@ -3,8 +3,7 @@
 
 set -o pipefail
 
-WORKSPACE_PATH="$(workspaces.shared-workspace.path)"
-MANIFEST_CONFIG_PATH="$(workspaces.manifest-config-workspace.path)"
+# WORKSPACE_PATH and MANIFEST_CONFIG_PATH are the Task's workspaces, from the step's env.
 BUILD_START_TIME=$(date +%s)
 
 : "${BUILD_MODE:=bootc}"
