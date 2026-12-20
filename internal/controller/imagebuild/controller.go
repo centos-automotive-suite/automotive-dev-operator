@@ -1557,14 +1557,14 @@ func taskRunFailureMessage(taskRun *tektonv1.TaskRun, fallback string) string {
 // extractProvenance extracts build provenance information from PipelineRun results
 // buildTiming holds the timing and cost breakdown written by build_image.sh.
 type buildTiming struct {
-	SetupS             float64     `json:"setup_s"`
-	BuildS             float64     `json:"build_s"`
-	PostBuildS         float64     `json:"post_build_s"`
-	ArtifactBytes      *int64      `json:"artifact_bytes"`
-	DownloadedBytes    *int64      `json:"downloaded_bytes"`
-	PeakWorkspaceBytes *int64      `json:"peak_workspace_bytes"`
-	Seed               *seedReport `json:"seed"`
-	PublishedSeed      string      `json:"published_seed"`
+	SetupS             float64                `json:"setup_s"`
+	BuildS             float64                `json:"build_s"`
+	PostBuildS         float64                `json:"post_build_s"`
+	ArtifactBytes      *int64                 `json:"artifact_bytes"`
+	DownloadedBytes    *int64                 `json:"downloaded_bytes"`
+	PeakWorkspaceBytes *int64                 `json:"peak_workspace_bytes"`
+	Seed               *seedReport            `json:"seed"`
+	SeedPublication    *seedPublicationReport `json:"seed_publication"`
 }
 
 func parseBuildTiming(value string) (buildTiming, bool) {

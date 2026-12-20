@@ -124,10 +124,43 @@ func observeSeed(status *automotivev1alpha1.ImageBuildStatus, report *seedReport
 	default:
 		return
 	}
-	message := report.Message
-	if len(message) > 1024 {
-		message = message[:1024]
-	}
 	status.Seed.Result = report.Result
-	status.Seed.Message = message
+	status.Seed.Message = seedMessage(report.Message)
+}
+
+// seedPublicationReport is what the build step reports in build-timing
+// about publishing its build root.
+type seedPublicationReport struct {
+	Result  automotivev1alpha1.SeedPublicationResult `json:"result"`
+	Image   string                                   `json:"image"`
+	Message string                                   `json:"message"`
+}
+
+// observeSeedPublication records on a build's seed whether the build
+// published its build root. A report the controller cannot read records
+// nothing.
+func observeSeedPublication(status *automotivev1alpha1.ImageBuildStatus, report *seedPublicationReport) {
+	if report == nil || status.Seed == nil {
+		return
+	}
+	publication := automotivev1alpha1.SeedPublication{Result: report.Result, Message: seedMessage(report.Message)}
+	switch report.Result {
+	case automotivev1alpha1.SeedPublished:
+		if report.Image == "" {
+			return
+		}
+		publication.Image = report.Image
+	case automotivev1alpha1.SeedReused, automotivev1alpha1.SeedSuperseded, automotivev1alpha1.SeedPrivate, automotivev1alpha1.SeedPublishFailed:
+	default:
+		return
+	}
+	status.Seed.Publication = &publication
+}
+
+// seedMessage keeps a build's message within the status schema's 1024 bytes.
+func seedMessage(message string) string {
+	if len(message) > 1024 {
+		return message[:1024]
+	}
+	return message
 }

@@ -4,13 +4,13 @@ layers the registry lacks.
 Arguments: the store, the build's osbuild manifest, the build root's ID, what
 AIB printed for a reference compose with --dump-variables (empty when it
 could not compose one), the mirrors the OperatorConfig shares, separated by
-spaces, what skopeo
-inspect printed for the seed's tag (empty before the first publish), the
-mount of the seed the build started from ("" for none), the builder, the AIB
-image, the publication time and the layout directory. Prints "private" when
-the build used a repository of its own and "held" when the tag already holds
-its build root, and writes nothing; otherwise prints "packed" and writes the
-layout, whose manifest names reused layers by digest.
+spaces, the mount of the seed the build started from ("" for none), the
+builder, the AIB image, the publication time and the layout directory. Prints
+"Private", a tab and the reason when the build used a repository of its own,
+and writes nothing; otherwise prints "packed" and writes the layout, whose
+manifest names reused layers by digest. The layout adds to the seed the build
+started from, so the caller pushes it only while the tag still names that
+seed.
 
 A seed is shared by every build of its tag, so it holds only packages from
 the repositories the distro and target define, as the reference compose,
@@ -50,9 +50,6 @@ MAX_BUILD_ROOTS = 4
 # sources are packed afresh into one.
 MAX_SOURCE_LAYERS = 16
 FILES = "sources/org.osbuild.files"
-# The labels that tell, without pulling the image, which build roots a seed holds.
-BUILDER_LABEL = "automotive.sdv.cloud.redhat.com/seed-builder"
-BUILD_ROOTS_LABEL = "automotive.sdv.cloud.redhat.com/seed-build-roots"
 # The variables that name the repositories of the distro and target.
 STOCK_REPOS = ["distro_repos", "distro_devel_repos", "distro_debug_repos", "target_repos", "target_build_repos"]
 # Sources that never reach a seed: inline ones come with the manifest, and
@@ -60,7 +57,7 @@ STOCK_REPOS = ["distro_repos", "distro_devel_repos", "distro_debug_repos", "targ
 UNPUBLISHED = {"org.osbuild.inline", "org.osbuild.skopeo", "org.osbuild.skopeo-index", "org.osbuild.containers-storage",
                "org.osbuild.ostree"}
 
-store, manifest, build_root, reference, shared, tag, previous, builder, aib_image, published, layout = sys.argv[1:]
+store, manifest, build_root, reference, shared, previous, builder, aib_image, published, layout = sys.argv[1:]
 blobs = os.path.join(layout, "blobs", "sha256")
 
 with open(manifest) as f:
@@ -86,6 +83,12 @@ def under(url, repo):
     return (url.scheme, url.netloc) == (repo.scheme, repo.netloc) and path.startswith(posixpath.normpath(unquote(repo.path) or "/").rstrip("/") + "/")
 
 
+def shown(url):
+    """The URL without the parts that may hold a password or token: the build's status and log show it."""
+    parts = urlsplit(url)
+    return parts._replace(netloc=parts.netloc.rpartition("@")[2], query="", fragment="").geturl()
+
+
 def own_source():
     """The first source the build did not get from the distro, the target or a shared mirror, or None."""
     repos = stock_repos() + [urlsplit(url) for url in shared.split()]
@@ -98,31 +101,17 @@ def own_source():
             url = item if isinstance(item, str) else item["url"]
             # A query may hold a token.
             if urlsplit(url).query or isinstance(item, dict) and "secrets" in item:
-                return f"{url}, which needs credentials"
+                return f"{shown(url)}, which needs credentials"
             if not any(under(urlsplit(url), repo) for repo in repos):
-                return url
+                return shown(url)
     return None
 
 
 own = own_source()
 if own:
-    print(f"seed: not published: the build used {own}, from outside the repositories of the distro and target and the mirrors the OperatorConfig shares", file=sys.stderr)
-    print("private")
+    print(f"Private\tthe build used {own}, from outside the repositories of the distro and target and the mirrors the OperatorConfig shares")
     sys.exit(0)
 
-# Builds race to publish and the last push wins, but a build with the same
-# packages may have published this build root since the build's seed was
-# offered; pushing over its seed would only drop what it added.
-with open(tag) as f:
-    inspected = f.read()
-labels = {}
-if inspected:
-    # An image without labels shows them as null.
-    labels = json.loads(inspected)["Labels"] or {}
-if labels.get(BUILDER_LABEL) == builder and build_root in labels.get(BUILD_ROOTS_LABEL, "").split():
-    print(f"seed: not published: the tag already holds build root {build_root}", file=sys.stderr)
-    print("held")
-    sys.exit(0)
 # osbuild fetches only the sources of the pipelines it built.
 sources = {c: os.path.getsize(os.path.join(store, FILES, c))
            for c in described["sources"]["org.osbuild.curl"]["items"] if os.path.isfile(os.path.join(store, FILES, c))}
@@ -197,8 +186,6 @@ machine = os.uname().machine
 config = blob("config.v1+json", {
     "architecture": {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine),
     "os": "linux",
-    "config": {"Labels": {BUILDER_LABEL: builder,
-                          BUILD_ROOTS_LABEL: " ".join(layer["object"] for layer in layers if "object" in layer)}},
     "rootfs": {"type": "layers", "diff_ids": [layer["diff_id"] for layer in image_layers]},
 })
 image = blob("manifest.v1+json", {

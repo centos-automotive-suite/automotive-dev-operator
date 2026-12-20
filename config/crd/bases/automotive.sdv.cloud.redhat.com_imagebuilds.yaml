@@ -616,13 +616,6 @@ spec:
                   PreviousPhase is the phase the build was in before transitioning to Expired.
                   Used to determine whether an expired build originally succeeded or failed.
                 type: string
-              publishedSeed:
-                description: |-
-                  PublishedSeed is the digest reference of the seed this build published:
-                  the seed it was offered, or none, plus its own build root. It is empty
-                  when the build reused its build root, used a repository of its own,
-                  found its build root already on the tag, or could not publish.
-                type: string
               pvcName:
                 description: PVCName is the name of the PVC where the artifact is
                   stored
@@ -635,8 +628,9 @@ spec:
                 type: string
               seed:
                 description: |-
-                  Seed records the shared osbuild seed the build was offered and what
-                  osbuild did with it. It is absent for builds no seed applies to:
+                  Seed records the shared osbuild seed the build was offered, what
+                  osbuild did with it and whether the build published its own build
+                  root. It is absent for builds no seed applies to:
                   secure, reproducible, disk and lockfile-only builds, and builds with a
                   workspace cache or restored sources. A build that ran without the shared
                   build cache because its ImageStream could not be read or created has none
@@ -651,6 +645,37 @@ spec:
                     description: Message explains a rejection or a miss.
                     maxLength: 1024
                     type: string
+                  publication:
+                    description: |-
+                      Publication records whether the build published its build root to
+                      Tag. It is absent while the build runs and when the build failed
+                      before its image was built.
+                    properties:
+                      image:
+                        description: |-
+                          Image is the digest reference of the seed the build published. It is
+                          set only when Result is Published.
+                        type: string
+                      message:
+                        description: |-
+                          Message explains why the build did not publish: the source it used,
+                          that another build published first, or what failed.
+                        maxLength: 1024
+                        type: string
+                      result:
+                        description: |-
+                          SeedPublicationResult is what a build did with its build root once its
+                          image was built: published it to the seed's tag or, if not, why not.
+                        enum:
+                        - Published
+                        - Reused
+                        - Superseded
+                        - Private
+                        - Failed
+                        type: string
+                    required:
+                    - result
+                    type: object
                   result:
                     description: |-
                       SeedResult is what became of the shared osbuild seed for a build's distro,

@@ -46,7 +46,7 @@ WORKSPACE_PEAK_FILE="/tmp/workspace-peak-bytes"
 WORKSPACE_SAMPLER_PID=""
 NETWORK_RX_START=""
 CONTAINER_IMAGE_BYTES=""
-SEED_RESULT="" SEED_MESSAGE="" SEED_BUILD_ROOT="" SEED_OUTCOME=null PUBLISHED_SEED=""
+SEED_RESULT="" SEED_MESSAGE="" SEED_BUILD_ROOT="" SEED_OUTCOME=null SEED_PUBLICATION=null
 
 cleanup() {
   local status=$?
@@ -175,12 +175,10 @@ json_number_or_null() {
   if [[ "$1" =~ ^[0-9]+$ ]]; then printf '%s' "$1"; else printf 'null'; fi
 }
 
-# $8 is the seed outcome as JSON, $9 a published seed's reference.
+# $8 is the seed outcome as JSON, $9 the seed publication as JSON.
 build_timing_json() {
-  local seed="${8:-null}" published=null
-  [ -z "${9:-}" ] || published="\"$9\""
-  printf '{"setup_s":%d,"build_s":%d,"post_build_s":%d,"total_s":%d,"artifact_bytes":%s,"downloaded_bytes":%s,"peak_workspace_bytes":%s,"seed":%s,"published_seed":%s}' \
-    "$1" "$2" "$3" "$4" "$(json_number_or_null "$5")" "$(json_number_or_null "$6")" "$(json_number_or_null "$7")" "$seed" "$published"
+  printf '{"setup_s":%d,"build_s":%d,"post_build_s":%d,"total_s":%d,"artifact_bytes":%s,"downloaded_bytes":%s,"peak_workspace_bytes":%s,"seed":%s,"seed_publication":%s}' \
+    "$1" "$2" "$3" "$4" "$(json_number_or_null "$5")" "$(json_number_or_null "$6")" "$(json_number_or_null "$7")" "${8:-null}" "${9:-null}"
 }
 
 validate_config() {
@@ -452,12 +450,31 @@ seed_reference() {
     --dump-variables "$1/reference.aib.yml" > "$1/reference.out"
 }
 
+# seed_published records what the build did with its build root: the result
+# in $1, why it did not publish in $2 and the seed it published in $3. The
+# reason is cut short, because it is a task result and a step's results share
+# Tekton's 4 KiB termination message.
+seed_published() {
+  local message="${2:-}"
+  SEED_PUBLICATION=$(jq -cn --arg result "$1" --arg message "${message:0:256}" --arg image "${3:-}" \
+    '{result: $result} + (if $message == "" then {} else {message: $message} end) + (if $image == "" then {} else {image: $image} end)')
+}
+
 # A build whose build root was not in its seed adds it to the build roots of
 # the seed it started from and pushes the layers the registry lacks, so nodes
 # pull only those. A build that reused its build root publishes nothing. The
 # image is built either way, so a seed that cannot be published is a warning.
+# The build reports in SEED_PUBLICATION what it published, or why nothing.
 publish_seed() {
-  [ -n "$SEED_PUBLISH_REF" ] && [ -n "$SEED_BUILD_ROOT" ] && [ "$SEED_RESULT" != Hit ] || return 0
+  [ -n "$SEED_PUBLISH_REF" ] || return 0
+  if [ -z "$SEED_BUILD_ROOT" ]; then
+    seed_published Failed "no build root found in the build's osbuild manifest"
+    return 0
+  fi
+  if [ "$SEED_RESULT" = Hit ]; then
+    seed_published Reused
+    return 0
+  fi
   local t
   t=$(date +%s)
   push_seed "$BUILD_DIR/seed-publish" || echo "WARNING: did not publish the seed to $SEED_PUBLISH_REF"
@@ -465,40 +482,61 @@ publish_seed() {
   log_elapsed "Seed publication" "$t"
 }
 
-# seed_tag prints what skopeo inspect shows for the image the seed's tag
-# names now. A tag never pushed names none: the registry answers "manifest
-# unknown", which is how every seed starts and no error. A tag that cannot be
-# read for another reason is a warning and treated alike: the build then
-# pushes, and the last push wins.
-seed_tag() {
-  local auth_file error
+# seed_tag_digest prints the digest of the image the seed's tag names now. A
+# tag never pushed names none: the registry answers "manifest unknown", which
+# is how every seed starts and no error. A tag that cannot be read for another
+# reason fails with a warning that says why.
+seed_tag_digest() {
+  local auth_file error inspected status=0
   auth_file=$(mktemp /tmp/seed-auth.XXXXXX)
   error=$(mktemp /tmp/seed-tag.XXXXXX)
   create_service_account_auth "${SEED_PUBLISH_REF%%/*}" "$auth_file"
-  skopeo inspect --no-tags "${SKOPEO_INSPECT_TLS_ARGS[@]}" --authfile="$auth_file" "docker://$SEED_PUBLISH_REF" 2> "$error" \
-    || grep -q 'manifest unknown' "$error" \
-    || echo "WARNING: could not read the seed's tag $SEED_PUBLISH_REF: $(sed -E 's/^time="[^"]*" level=[a-z]+ msg="(.*)"$/\1/; s/\\"/"/g' "$error" | paste -sd ' ' -)" >&2
+  if inspected=$(skopeo inspect --no-tags "${SKOPEO_INSPECT_TLS_ARGS[@]}" --authfile="$auth_file" "docker://$SEED_PUBLISH_REF" 2> "$error"); then
+    jq -r .Digest <<< "$inspected"
+  elif ! grep -q 'manifest unknown' "$error"; then
+    echo "WARNING: could not read the seed's tag $SEED_PUBLISH_REF: $(sed -E 's/^time="[^"]*" level=[a-z]+ msg="(.*)"$/\1/; s/\\"/"/g' "$error" | paste -sd ' ' -)" >&2
+    status=1
+  fi
   rm -f "$auth_file" "$error"
+  return "$status"
 }
 
 # push_seed packs the seed in $1 and pushes it, unless the build used a
-# repository of its own or the tag already holds its build root. Where AIB
-# cannot compose the reference, as without a subscription to the distro's
-# repositories, only the mirrors the OperatorConfig shares count.
+# repository of its own or the tag no longer names the seed the build started
+# from. Where AIB cannot compose the reference, as without a subscription to
+# the distro's repositories, only the mirrors the OperatorConfig shares count.
 push_seed() {
-  local d="$1" previous="" state
+  local d="$1" previous="" out state reason current
   [ -z "$SEED_REF" ] || previous="$SEED_PATH"
   mkdir -p "$d"
   if ! seed_reference "$d"; then
     echo "WARNING: AIB could not name the repositories of the distro and target; only the mirrors the OperatorConfig shares count"
     : > "$d/reference.out"
   fi
-  seed_tag > "$d/tag.json"
-  state=$(python3 "$TASK_SCRIPTS_DIR/seed_publish.py" "$BUILD_DIR/osbuild_store" "$BUILD_DIR/image.json" "$SEED_BUILD_ROOT" \
-    "$d/reference.out" "$SEED_REPOSITORIES" "$d/tag.json" "$previous" "$(seed_builder)" "$AIB_IMAGE_PINNED" "$(date -u +%FT%TZ)" "$d/layout") || return 1
-  [ "$state" = packed ] || return 0
-  copy_to_registry "oci:$d/layout" "$SEED_PUBLISH_REF" "$d/digest" || return 1
-  PUBLISHED_SEED="${SEED_PUBLISH_REF%:*}@$(cat "$d/digest")"
+  out=$(python3 "$TASK_SCRIPTS_DIR/seed_publish.py" "$BUILD_DIR/osbuild_store" "$BUILD_DIR/image.json" "$SEED_BUILD_ROOT" \
+    "$d/reference.out" "$SEED_REPOSITORIES" "$previous" "$(seed_builder)" "$AIB_IMAGE_PINNED" "$(date -u +%FT%TZ)" "$d/layout") \
+    || { seed_published Failed "could not pack the seed"; return 1; }
+  IFS=$'\t' read -r state reason <<< "$out"
+  if [ "$state" != packed ]; then
+    echo "seed: not published: $reason"
+    seed_published "$state" "$reason"
+    return 0
+  fi
+  # The seed adds this build's root to the seed the build started from, so
+  # pushing over one another build published since would drop what that one
+  # added. The registry cannot swap a tag only if it is unchanged, so this
+  # checks just before the push; a later build, starting from the new seed,
+  # adds this build root.
+  current=$(seed_tag_digest) || { seed_published Failed "could not read the seed's tag $SEED_PUBLISH_REF"; return 1; }
+  if [ "$current" != "${SEED_REF##*@}" ]; then
+    reason="another build published to the tag after this build started"
+    echo "seed: not published: $reason"
+    seed_published Superseded "$reason"
+    return 0
+  fi
+  copy_to_registry "oci:$d/layout" "$SEED_PUBLISH_REF" "$d/digest" \
+    || { seed_published Failed "could not push the seed to $SEED_PUBLISH_REF"; return 1; }
+  seed_published Published "" "${SEED_PUBLISH_REF%:*}@$(cat "$d/digest")"
 }
 
 prepare_build_directory
@@ -1348,6 +1386,6 @@ BUILD_TIMING=$(build_timing_json \
   "$DOWNLOADED_BYTES" \
   "$(workspace_peak_bytes)" \
   "$SEED_OUTCOME" \
-  "$PUBLISHED_SEED")
+  "$SEED_PUBLICATION")
 echo "Build timing and cost: $BUILD_TIMING"
 write_result build-timing "$BUILD_TIMING"

@@ -404,6 +404,51 @@ type BuildSeedStatus struct {
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	Message string `json:"message,omitempty"`
+	// Publication records whether the build published its build root to
+	// Tag. It is absent while the build runs and when the build failed
+	// before its image was built.
+	// +optional
+	Publication *SeedPublication `json:"publication,omitempty"`
+}
+
+// SeedPublicationResult is what a build did with its build root once its
+// image was built: published it to the seed's tag or, if not, why not.
+// +kubebuilder:validation:Enum=Published;Reused;Superseded;Private;Failed
+type SeedPublicationResult string
+
+const (
+	// SeedPublished means the build pushed a seed with its build root to the
+	// tag.
+	SeedPublished SeedPublicationResult = "Published"
+	// SeedReused means the build's build root came from the seed, so it had
+	// nothing to publish.
+	SeedReused SeedPublicationResult = "Reused"
+	// SeedSuperseded means another build published to the tag after this
+	// one started. This build's seed adds to the seed it started from, so
+	// pushing it would drop what the other build added; a later build that
+	// starts from the new seed adds this build root.
+	SeedSuperseded SeedPublicationResult = "Superseded"
+	// SeedPrivate means the build used a source from outside the distro's and
+	// target's repositories and the mirrors the OperatorConfig shares, so its
+	// build root is not shared.
+	SeedPrivate SeedPublicationResult = "Private"
+	// SeedPublishFailed means the build could not publish its build root. The
+	// image was built all the same.
+	SeedPublishFailed SeedPublicationResult = "Failed"
+)
+
+// SeedPublication records whether a build published its build root.
+type SeedPublication struct {
+	Result SeedPublicationResult `json:"result"`
+	// Image is the digest reference of the seed the build published. It is
+	// set only when Result is Published.
+	// +optional
+	Image string `json:"image,omitempty"`
+	// Message explains why the build did not publish: the source it used,
+	// that another build published first, or what failed.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // ImageBuildStatus defines the observed state of ImageBuild
@@ -433,20 +478,15 @@ type ImageBuildStatus struct {
 	// stage fails. Check Phase for the overall build outcome.
 	// +optional
 	Cost *BuildCost `json:"cost,omitempty"`
-	// Seed records the shared osbuild seed the build was offered and what
-	// osbuild did with it. It is absent for builds no seed applies to:
+	// Seed records the shared osbuild seed the build was offered, what
+	// osbuild did with it and whether the build published its own build
+	// root. It is absent for builds no seed applies to:
 	// secure, reproducible, disk and lockfile-only builds, and builds with a
 	// workspace cache or restored sources. A build that ran without the shared
 	// build cache because its ImageStream could not be read or created has none
 	// either.
 	// +optional
 	Seed *BuildSeedStatus `json:"seed,omitempty"`
-	// PublishedSeed is the digest reference of the seed this build published:
-	// the seed it was offered, or none, plus its own build root. It is empty
-	// when the build reused its build root, used a repository of its own,
-	// found its build root already on the tag, or could not publish.
-	// +optional
-	PublishedSeed string `json:"publishedSeed,omitempty"`
 	// ObservedGeneration is the most recent generation observed by the controller.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
