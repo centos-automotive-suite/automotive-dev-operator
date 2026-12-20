@@ -815,7 +815,7 @@ func (h *Handler) resolveManifestBuildName(manifestPath string) error {
 func splitExtraRepos(repos []string) (workspaceRepos []string, ociImages []string, err error) {
 	for _, repo := range repos {
 		if after, ok := strings.CutPrefix(repo, "oci:"); ok {
-			ref := after
+			ref := strings.TrimSpace(after)
 			if ref == "" {
 				return nil, nil, fmt.Errorf("--extra-repo oci: requires an image reference (e.g. oci:quay.io/org/rpms:latest)")
 			}
