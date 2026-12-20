@@ -166,6 +166,14 @@ type FlashSpec struct {
 	// +optional
 	ExporterSelector string `json:"exporterSelector,omitempty"`
 
+	// ExporterName targets a specific Jumpstarter exporter/device by name.
+	// The flash leases that device with `jmp create lease -n`, so a named
+	// exporter needs no target mapping. When a selector is also set, or comes
+	// from the target mapping, Jumpstarter checks the named exporter against it
+	// and rejects the lease if they do not match.
+	// +optional
+	ExporterName string `json:"exporterName,omitempty"`
+
 	// LeaseTags are additional key=value tags for the Jumpstarter lease (comma-separated)
 	// +optional
 	LeaseTags string `json:"leaseTags,omitempty"`
@@ -778,6 +786,14 @@ func (s *ImageBuildSpec) GetRebuildBuilder() bool {
 func (s *ImageBuildSpec) GetFlashExporterSelector() string {
 	if s.Flash != nil {
 		return s.Flash.ExporterSelector
+	}
+	return ""
+}
+
+// GetFlashExporterName returns the named Jumpstarter exporter/device, or empty string
+func (s *ImageBuildSpec) GetFlashExporterName() string {
+	if s.Flash != nil {
+		return s.Flash.ExporterName
 	}
 	return ""
 }

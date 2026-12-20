@@ -46,6 +46,31 @@ func TestResolveRequest(t *testing.T) {
 	}
 }
 
+// The API trims the exporter name and rejects one that cannot name an
+// exporter at submission, rather than after the whole build. The full name
+// table lives with normalizeFlashExporterName.
+func TestBuildRequestRejectsAnInvalidExporterName(t *testing.T) {
+	req := &buildcontract.BuildRequest{
+		Name: "flash-build", Manifest: "name: example\n", Mode: buildcontract.ModePackage,
+		FlashEnabled: true, FlashExporterName: "RPI_5",
+	}
+	if err := validateBuildRequest(req); err == nil {
+		t.Fatal("invalid exporter name was accepted")
+	}
+}
+
+// An existing lease is used as it is, so naming an exporter next to it would
+// flash a device other than the one the user named.
+func TestBuildRequestRejectsExporterNameWithLease(t *testing.T) {
+	req := &buildcontract.BuildRequest{
+		Name: "flash-build", Manifest: "name: example\n", Mode: buildcontract.ModePackage,
+		FlashEnabled: true, FlashExporterName: "rpi-5", FlashLeaseName: "lease-1",
+	}
+	if err := validateBuildRequest(req); err == nil {
+		t.Fatal("exporter name with an existing lease was accepted")
+	}
+}
+
 func TestLockedBuildRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string

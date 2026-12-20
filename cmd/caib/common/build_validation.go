@@ -72,6 +72,19 @@ func ValidateLeaseTags(tags []string) error {
 	return nil
 }
 
+// ValidateFlashLeaseTarget rejects --exporter-name together with --lease.
+// The existing lease is used as it is, so the name would be ignored.
+func ValidateFlashLeaseTarget(leaseName, exporterName string) error {
+	if strings.TrimSpace(leaseName) == "" || strings.TrimSpace(exporterName) == "" {
+		return nil
+	}
+	return NewActionableError(
+		fmt.Errorf("--lease and --exporter-name cannot be used together"),
+		"--lease "+leaseName,
+		"--exporter-name "+exporterName,
+	)
+}
+
 // ValidateAndJoinLeaseTags validates tags and returns a comma-separated string.
 func ValidateAndJoinLeaseTags(tags *[]string) (string, error) {
 	if tags == nil || len(*tags) == 0 {

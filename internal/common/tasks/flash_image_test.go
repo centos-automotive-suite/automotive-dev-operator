@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,6 +50,7 @@ jmp() {
 				"RESULTS_LEASE_ID_PATH="+result,
 				"IMAGE_REF=registry/image:tag",
 				"EXPORTER_SELECTOR=board=rpi",
+				"EXPORTER_NAME=",
 				"EXISTING_LEASE="+tc.existingLease,
 				"FLASH_EXIT="+tc.flashExit,
 				"DELETE_EXIT="+tc.deleteExit,
@@ -66,7 +68,9 @@ jmp() {
 }
 
 // The flash task reuses the workspace's lease only while it holds, or waits
-// for, a board for the target, and releases only a lease it created.
+// for, a board for the target, and releases only a lease it created. With an
+// exporter name, the same constraints apply to that named device, and the
+// lease is created with jmp create lease -n.
 func TestFlashLeaseSelection(t *testing.T) {
 	// What jmp get leases -o json prints: this client's active leases. The
 	// selector of a lease that holds a board is not consulted, so lease-ws,
@@ -75,6 +79,10 @@ func TestFlashLeaseSelection(t *testing.T) {
 		onRpi1       = `{"leases": [{"name": "lease-other", "selector": "board=rpi", "exporter_name": null, "exporter": "rpi-0"}, {"name": "lease-ws", "selector": "", "exporter_name": "rpi-1", "exporter": "rpi-1"}]}`
 		waiting      = `{"leases": [{"name": "lease-ws", "selector": "board=rpi", "exporter_name": null, "exporter": ""}]}`
 		waitingNamed = `{"leases": [{"name": "lease-ws", "selector": "", "exporter_name": "rpi-1", "exporter": ""}]}`
+		holdsNamed   = `{"leases": [{"name": "lease-ws", "selector": "", "exporter_name": "rpi-5", "exporter": "rpi-5"}]}`
+		waitsNamed   = `{"leases": [{"name": "lease-ws", "selector": "", "exporter_name": "rpi-5", "exporter": ""}]}`
+		holdsOther   = `{"leases": [{"name": "lease-ws", "selector": "board=rpi", "exporter_name": null, "exporter": "rpi-1"}]}`
+		waitsOther   = `{"leases": [{"name": "lease-ws", "selector": "board=rpi", "exporter_name": null, "exporter": ""}]}`
 		ended        = `{"leases": [{"name": "lease-other", "selector": "board=rpi", "exporter_name": null, "exporter": "rpi-0"}]}`
 	)
 	// What jmp get leases -l board=rpi -o json prints: the active leases whose
@@ -92,13 +100,19 @@ func TestFlashLeaseSelection(t *testing.T) {
 		}
 		return `{"exporters": [` + strings.Join(entries, ", ") + `]}`
 	}
-	const releaseHint = "release it with: jmp delete leases lease-ws"
+	const (
+		releaseHint    = "release it with: jmp delete leases lease-ws"
+		createSelector = "create lease --client-config %s -l board=rpi --duration 03:00:00 -o name"
+		createNamed    = "create lease --client-config %s -n rpi-5 --duration 03:00:00 -o name"
+		createBoth     = "create lease --client-config %s -l board=rpi -n rpi-5 --duration 03:00:00 -o name"
+	)
 	for _, tc := range []struct {
 		name, existingLease, workspaceLease string
+		exporterName, exporterSelector      string // default selector is board=rpi
 		leases, targetLeases, exporters     string // what jmp get leases, jmp get leases -l and jmp get exporters print as JSON
 		failGet                             string // the jmp get that fails: leases, target-leases or exporters
 		wantGets                            []string
-		wantCreate                          bool
+		wantCreate                          string // %s is the client config path; empty means no lease is created
 		wantFlashLease, wantLog             string
 		wantReleaseHint                     bool
 		wantDeleted                         []string
@@ -114,7 +128,7 @@ func TestFlashLeaseSelection(t *testing.T) {
 		},
 		{
 			name: "workspace lease on a board for another target is replaced", workspaceLease: "lease-ws",
-			leases: onRpi1, exporters: exporters("rpi-0", "rpi-10"), wantGets: []string{"leases", "exporters"}, wantCreate: true,
+			leases: onRpi1, exporters: exporters("rpi-0", "rpi-10"), wantGets: []string{"leases", "exporters"}, wantCreate: createSelector,
 			wantFlashLease: "lease-new", wantLog: "its board rpi-1 does not match board=rpi", wantReleaseHint: true,
 			wantDeleted: []string{"lease-new"},
 		},
@@ -125,7 +139,7 @@ func TestFlashLeaseSelection(t *testing.T) {
 		},
 		{
 			name: "workspace lease waiting for a board for another target is replaced", workspaceLease: "lease-ws",
-			leases: waiting, targetLeases: noneForTarget, exporters: exporters("rpi-1"), wantGets: []string{"leases", "target-leases"}, wantCreate: true,
+			leases: waiting, targetLeases: noneForTarget, exporters: exporters("rpi-1"), wantGets: []string{"leases", "target-leases"}, wantCreate: createSelector,
 			wantFlashLease: "lease-new", wantLog: "the board it is waiting for may not match board=rpi", wantReleaseHint: true,
 			wantDeleted: []string{"lease-new"},
 		},
@@ -136,7 +150,7 @@ func TestFlashLeaseSelection(t *testing.T) {
 		},
 		{
 			name: "workspace lease that has ended is replaced", workspaceLease: "lease-ws",
-			leases: ended, exporters: exporters("rpi-0"), wantGets: []string{"leases"}, wantCreate: true,
+			leases: ended, exporters: exporters("rpi-0"), wantGets: []string{"leases"}, wantCreate: createSelector,
 			wantFlashLease: "lease-new", wantLog: "Workspace lease lease-ws has ended",
 			wantDeleted: []string{"lease-new"},
 		},
@@ -155,6 +169,64 @@ func TestFlashLeaseSelection(t *testing.T) {
 		{
 			name: "target lease lookup failure fails the flash", workspaceLease: "lease-ws",
 			leases: waiting, targetLeases: waitingForTarget, failGet: "target-leases", wantGets: []string{"leases", "target-leases"},
+		},
+		{
+			name: "exporter name alone creates a named lease", exporterName: "rpi-5", exporterSelector: "-", leases: noneForTarget,
+			wantCreate: createNamed, wantFlashLease: "lease-new", wantDeleted: []string{"lease-new"},
+		},
+		{
+			// jmp checks the exporter against the selector and rejects a mismatch.
+			name: "exporter name with a selector passes both", exporterName: "rpi-5", exporterSelector: "board=rpi", leases: noneForTarget,
+			wantCreate: createBoth, wantFlashLease: "lease-new", wantDeleted: []string{"lease-new"},
+		},
+		{
+			name: "workspace lease holding the named exporter is reused", exporterName: "rpi-5", workspaceLease: "lease-ws",
+			leases: holdsNamed, wantGets: []string{"leases"}, wantFlashLease: "lease-ws", wantLog: "Reusing workspace lease: lease-ws",
+		},
+		{
+			name: "workspace lease waiting for the named exporter is reused", exporterName: "rpi-5", workspaceLease: "lease-ws",
+			leases: waitsNamed, wantGets: []string{"leases"}, wantFlashLease: "lease-ws", wantLog: "Reusing workspace lease: lease-ws",
+		},
+		{
+			name: "named workspace lease on a board that matches the selector is reused", exporterName: "rpi-5", exporterSelector: "board=rpi",
+			workspaceLease: "lease-ws", leases: holdsNamed, exporters: exporters("rpi-0", "rpi-5"), wantGets: []string{"leases", "exporters"},
+			wantFlashLease: "lease-ws", wantLog: "Reusing workspace lease: lease-ws",
+		},
+		{
+			name: "named workspace lease on a board outside the selector is replaced", exporterName: "rpi-5", exporterSelector: "board=rpi",
+			workspaceLease: "lease-ws", leases: holdsNamed, exporters: exporters("rpi-0", "rpi-1"), wantGets: []string{"leases", "exporters"}, wantCreate: createBoth,
+			wantFlashLease: "lease-new", wantLog: "its board rpi-5 does not match rpi-5 (board=rpi)",
+			wantReleaseHint: true, wantDeleted: []string{"lease-new"},
+		},
+		{
+			name: "named workspace lease holding another board is replaced", exporterName: "rpi-5", exporterSelector: "board=rpi",
+			workspaceLease: "lease-ws", leases: holdsOther, exporters: exporters("rpi-1", "rpi-5"), wantGets: []string{"leases"}, wantCreate: createBoth,
+			wantFlashLease: "lease-new", wantLog: "its board rpi-1 does not match rpi-5 (board=rpi)",
+			wantReleaseHint: true, wantDeleted: []string{"lease-new"},
+		},
+		{
+			name: "named workspace lease waiting for the exporter outside the selector is replaced", exporterName: "rpi-5", exporterSelector: "board=rpi",
+			workspaceLease: "lease-ws", leases: waitsNamed, exporters: exporters("rpi-0"), wantGets: []string{"leases", "exporters"}, wantCreate: createBoth,
+			wantFlashLease: "lease-new", wantLog: "its board rpi-5 does not match rpi-5 (board=rpi)",
+			wantReleaseHint: true, wantDeleted: []string{"lease-new"},
+		},
+		{
+			name: "workspace lease waiting for a selector is not a named exporter", exporterName: "rpi-5", exporterSelector: "-", workspaceLease: "lease-ws",
+			leases: waitsOther, wantGets: []string{"leases"}, wantCreate: createNamed,
+			wantFlashLease: "lease-new", wantLog: "does not wait for exporter rpi-5",
+			wantReleaseHint: true, wantDeleted: []string{"lease-new"},
+		},
+		{
+			name: "workspace lease holding another board than the name is replaced", exporterName: "rpi-5", exporterSelector: "-", workspaceLease: "lease-ws",
+			leases: holdsOther, wantGets: []string{"leases"}, wantCreate: createNamed,
+			wantFlashLease: "lease-new", wantLog: "its board rpi-1 does not match rpi-5",
+			wantReleaseHint: true, wantDeleted: []string{"lease-new"},
+		},
+		{
+			name: "workspace lease that has ended is replaced for a named exporter", exporterName: "rpi-5", workspaceLease: "lease-ws",
+			leases: ended, wantGets: []string{"leases"}, wantCreate: createNamed,
+			wantFlashLease: "lease-new", wantLog: "Workspace lease lease-ws has ended",
+			wantDeleted: []string{"lease-new"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -191,12 +263,21 @@ jmp() {
     esac
 }
 ` + script
+			// A case with neither a name nor a selector tests selector-only
+			// flashing; "-" means no selector next to a name.
+			exporterSelector := tc.exporterSelector
+			if exporterSelector == "-" {
+				exporterSelector = ""
+			} else if exporterSelector == "" && tc.exporterName == "" {
+				exporterSelector = "board=rpi"
+			}
 			cmd := exec.Command("bash", "-c", body)
 			cmd.Env = append(os.Environ(),
 				"JMP_CLIENT_CONFIG="+config,
 				"JMP_CALLS="+callsFile,
 				"IMAGE_REF=registry/image:tag",
-				"EXPORTER_SELECTOR=board=rpi",
+				"EXPORTER_SELECTOR="+exporterSelector,
+				"EXPORTER_NAME="+tc.exporterName,
 				"EXISTING_LEASE="+tc.existingLease,
 				"WORKSPACE_LEASE="+tc.workspaceLease,
 				"ACTIVE_LEASES="+tc.leases,
@@ -237,8 +318,8 @@ jmp() {
 				t.Errorf("jmp get calls = %q, want %q\n%s", got, wantGets, out)
 			}
 			var wantCreates []string
-			if tc.wantCreate {
-				wantCreates = []string{"create lease --client-config " + clientConfig + " -l board=rpi --duration 03:00:00 -o name"}
+			if tc.wantCreate != "" {
+				wantCreates = []string{fmt.Sprintf(tc.wantCreate, clientConfig)}
 			}
 			if got := callsTo("create"); !slices.Equal(got, wantCreates) {
 				t.Errorf("jmp create calls = %q, want %q\n%s", got, wantCreates, out)
@@ -267,6 +348,48 @@ jmp() {
 			}
 		})
 	}
+}
+
+// The pipeline hands the exporter name to the flash task, which leases that
+// device with jmp create lease -n.
+func TestFlashExporterNamePlumbing(t *testing.T) {
+	pipeline := GenerateTektonPipeline("test", "test-ns", nil)
+	if !declaresEmptyDefault(pipeline.Spec.Params, "flash-exporter-name") {
+		t.Error("pipeline must declare flash-exporter-name with an empty default")
+	}
+	binding, found := "", false
+	for i := range pipeline.Spec.Tasks {
+		if pipeline.Spec.Tasks[i].Name != "flash-image" {
+			continue
+		}
+		binding, found = taskParamBinding(&pipeline.Spec.Tasks[i], "exporter-name")
+		// A named exporter leaves the selector empty, so the task must not be
+		// gated on the selector.
+		for _, when := range pipeline.Spec.Tasks[i].When {
+			if strings.Contains(when.Input, "flash-exporter-selector") {
+				t.Errorf("flash-image is gated on %q, which a named exporter leaves empty", when.Input)
+			}
+		}
+	}
+	if !found || binding != "$(params.flash-exporter-name)" {
+		t.Errorf("flash-image exporter-name binding = %q, present=%t", binding, found)
+	}
+
+	task := GenerateFlashTask("test-ns", nil)
+	// The pipeline binds exporter-name for every flash, and createFlash always
+	// passes it, so the task needs no default.
+	if !hasParam(task.Spec.Params, "exporter-name") {
+		t.Error("flash task must declare exporter-name")
+	}
+	for _, env := range task.Spec.Steps[0].Env {
+		if env.Name == "EXPORTER_NAME" {
+			if env.Value != "$(params.exporter-name)" {
+				t.Errorf("EXPORTER_NAME = %q", env.Value)
+			}
+			return
+		}
+	}
+	t.Error("flash step has no EXPORTER_NAME")
 }
 
 // The pipeline hands the workspace's lease to the flash task, and the

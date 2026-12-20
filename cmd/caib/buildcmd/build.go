@@ -548,6 +548,11 @@ func (h *Handler) applyNotificationOptions(req *buildcontract.BuildRequest) erro
 }
 
 func (h *Handler) validateFlashLeaseFlags(cmd *cobra.Command) error {
+	if h.opts.Flash.AfterBuild {
+		if err := common.ValidateFlashLeaseTarget(h.opts.Flash.LeaseName, h.opts.Flash.ExporterName); err != nil {
+			return err
+		}
+	}
 	if h.opts.Flash.AfterBuild && h.opts.Flash.LeaseName != "" && cmd.Flags().Changed("lease-duration") {
 		return common.NewActionableError(
 			fmt.Errorf("--lease and --lease-duration are mutually exclusive"),
@@ -556,6 +561,13 @@ func (h *Handler) validateFlashLeaseFlags(cmd *cobra.Command) error {
 		)
 	}
 	return nil
+}
+
+// flashNeedsMapping reports whether --flash has to find the target in the
+// operator's Jumpstarter mappings. An exporter selector or name already says
+// which device to lease; a blank name counts as no name.
+func (h *Handler) flashNeedsMapping() bool {
+	return h.opts.Flash.AfterBuild && h.opts.Flash.ExporterSelector == "" && strings.TrimSpace(h.opts.Flash.ExporterName) == ""
 }
 
 // applyFlashOptions validates flash flags and populates flash fields on req.
@@ -583,6 +595,7 @@ func (h *Handler) applyFlashOptions(req *buildcontract.BuildRequest, pushRequire
 	}
 	req.FlashCmd = h.opts.Flash.Cmd
 	req.FlashExporterSelector = h.opts.Flash.ExporterSelector
+	req.FlashExporterName = h.opts.Flash.ExporterName
 	req.FlashLeaseTags, err = common.ValidateAndJoinLeaseTags(&h.opts.Flash.LeaseTags)
 	if err != nil {
 		return err
@@ -946,7 +959,7 @@ func (h *Handler) RunDisk(cmd *cobra.Command, args []string) {
 		return
 	}
 
-	validateFlash := h.opts.Flash.AfterBuild && h.opts.Flash.ExporterSelector == ""
+	validateFlash := h.flashNeedsMapping()
 	operatorConfig, cfgErr := h.fetchTargetDefaults(ctx, api, h.opts.Build.Target, validateFlash)
 	if cfgErr != nil {
 		h.handleError(cfgErr)
@@ -1052,7 +1065,7 @@ func (h *Handler) runManifestBuild(ctx context.Context, cmd *cobra.Command, mani
 
 	h.resolveTarget(cmd, common.ManifestTarget(manifestBytes))
 
-	validateFlash := gitSource == nil && h.opts.Flash.AfterBuild && h.opts.Flash.ExporterSelector == ""
+	validateFlash := gitSource == nil && h.flashNeedsMapping()
 	operatorConfig, cfgErr := h.fetchTargetDefaults(ctx, api, h.opts.Build.Target, validateFlash)
 	if cfgErr != nil {
 		h.handleError(cfgErr)

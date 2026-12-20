@@ -143,6 +143,44 @@ var _ = Describe("Flash", func() {
 		})
 	})
 
+	Context("validateAndNormalizeFlashRequest", func() {
+		validate := func(req buildcontract.FlashRequest) (*httptest.ResponseRecorder, buildcontract.FlashRequest, bool) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			ok := validateAndNormalizeFlashRequest(c, &req)
+			return w, req, ok
+		}
+
+		It("trims and accepts an exporter name", func() {
+			_, req, ok := validate(buildcontract.FlashRequest{ClientConfig: "Y29uZmln", ExporterName: " rpi-5 "})
+
+			Expect(ok).To(BeTrue())
+			Expect(req.ExporterName).To(Equal("rpi-5"))
+		})
+
+		It("accepts an exporter name together with an exporter selector", func() {
+			_, _, ok := validate(buildcontract.FlashRequest{ClientConfig: "Y29uZmln", ExporterName: "rpi-5", ExporterSelector: "board=rpi"})
+
+			Expect(ok).To(BeTrue())
+		})
+
+		It("rejects an exporter name with an existing lease", func() {
+			_, _, ok := validate(buildcontract.FlashRequest{
+				ClientConfig: "Y29uZmln", ExporterName: "rpi-5", LeaseName: "lease-1",
+			})
+
+			Expect(ok).To(BeFalse())
+		})
+
+		It("rejects an exporter name that is not a DNS-1123 subdomain", func() {
+			w, _, ok := validate(buildcontract.FlashRequest{ClientConfig: "Y29uZmln", ExporterName: "RPI_5"})
+
+			Expect(ok).To(BeFalse())
+			Expect(w.Code).To(Equal(http.StatusBadRequest))
+			Expect(w.Body.String()).To(ContainSubstring("invalid exporter name"))
+		})
+	})
+
 	Context("getFlash", func() {
 		It("should return 404 for nonexistent flash TaskRun", func() {
 			fakeClient := newFakeClient()

@@ -384,3 +384,32 @@ func TestEmptyListPointsToAllUsers(t *testing.T) {
 		})
 	}
 }
+
+// `caib image show` labels the selector and the exporter name separately.
+func TestPrintBuildDetailsShowsTheExporter(t *testing.T) {
+	st := &buildcontract.BuildResponse{
+		Name: "flash-build", Phase: "Completed",
+		Jumpstarter: &buildcontract.JumpstarterInfo{
+			Available: true, ExporterName: "rpi-5", ExporterSelector: "model=board", FlashCmd: "j storage flash", LeaseID: "lease-1",
+		},
+	}
+
+	out := captureStdout(t, func() {
+		if err := printBuildDetails(st); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	for _, want := range []string{
+		"Jumpstarter Exporter Selector  model=board",
+		"Jumpstarter Exporter Name      rpi-5",
+		"Jumpstarter Lease ID           lease-1",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output does not contain %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Jumpstarter Exporter  ") {
+		t.Errorf("the selector row still has the old label:\n%s", out)
+	}
+}

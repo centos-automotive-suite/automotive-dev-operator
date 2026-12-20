@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
@@ -34,21 +35,27 @@ var _ = Describe("resolveTargetFromImage", func() {
 				oci.Get().AnnotationKey("target"): "j784s4evm",
 			}, nil
 		}
-		Expect(resolveTargetFromImage(context.Background(), "quay.io/test/image:v1", nil)).To(Equal("j784s4evm"))
+		target, err := resolveTargetFromImage(context.Background(), "quay.io/test/image:v1", nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(target).To(Equal("j784s4evm"))
 	})
 
 	It("should return empty when annotation is missing", func() {
 		readImageAnnotationsFn = func(_ context.Context, _ string, _ *types.SystemContext) (map[string]string, error) {
 			return map[string]string{}, nil
 		}
-		Expect(resolveTargetFromImage(context.Background(), "quay.io/test/image:v1", nil)).To(BeEmpty())
+		target, err := resolveTargetFromImage(context.Background(), "quay.io/test/image:v1", nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(target).To(BeEmpty())
 	})
 
-	It("should return empty on error", func() {
+	It("should return the read error", func() {
 		readImageAnnotationsFn = func(_ context.Context, _ string, _ *types.SystemContext) (map[string]string, error) {
 			return nil, fmt.Errorf("connection refused")
 		}
-		Expect(resolveTargetFromImage(context.Background(), "quay.io/test/image:v1", nil)).To(BeEmpty())
+		target, err := resolveTargetFromImage(context.Background(), "quay.io/test/image:v1", nil)
+		Expect(err).To(MatchError("connection refused"))
+		Expect(target).To(BeEmpty())
 	})
 
 	It("should pass credentials as SystemContext", func() {
@@ -63,7 +70,8 @@ var _ = Describe("resolveTargetFromImage", func() {
 			Username: "user",
 			Password: "pass",
 		}
-		resolveTargetFromImage(context.Background(), "quay.io/test/image:v1", creds)
+		_, err := resolveTargetFromImage(context.Background(), "quay.io/test/image:v1", creds)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(receivedSysCtx).NotTo(BeNil())
 		Expect(receivedSysCtx.DockerAuthConfig).NotTo(BeNil())
 		Expect(receivedSysCtx.DockerAuthConfig.Username).To(Equal("user"))
@@ -76,7 +84,139 @@ var _ = Describe("resolveTargetFromImage", func() {
 		readImageAnnotationsFn = func(c context.Context, _ string, _ *types.SystemContext) (map[string]string, error) {
 			return nil, c.Err()
 		}
-		Expect(resolveTargetFromImage(ctx, "quay.io/test/image:v1", nil)).To(BeEmpty())
+		target, err := resolveTargetFromImage(ctx, "quay.io/test/image:v1", nil)
+		Expect(err).To(HaveOccurred())
+		Expect(target).To(BeEmpty())
+	})
+})
+
+var _ = Describe("autoDetectFlashTarget", func() {
+	var originalFn func(context.Context, string, *types.SystemContext) (map[string]string, error)
+
+	BeforeEach(func() {
+		originalFn = readImageAnnotationsFn
+		readImageAnnotationsFn = func(_ context.Context, _ string, _ *types.SystemContext) (map[string]string, error) {
+			return map[string]string{oci.Get().AnnotationKey("target"): "j784s4evm"}, nil
+		}
+	})
+
+	AfterEach(func() {
+		readImageAnnotationsFn = originalFn
+	})
+
+	// The target's mapping supplies the flash command and the board-type
+	// selector, so a named or selected exporter still needs the target.
+	DescribeTable("detects the target from the image",
+		func(exporterName, exporterSelector string) {
+			server := newTestServer(GinkgoT(), nil)
+			req := buildcontract.FlashRequest{
+				ImageRef: "quay.io/test/image:v1", ExporterName: exporterName, ExporterSelector: exporterSelector,
+			}
+			Expect(server.autoDetectFlashTarget(context.Background(), &req)).To(Succeed())
+			Expect(req.Target).To(Equal("j784s4evm"))
+		},
+		Entry("with no exporter", "", ""),
+		Entry("with an exporter name", "rpi-5", ""),
+		Entry("with an exporter selector", "", "board=rpi"),
+		Entry("with both", "rpi-5", "board=rpi"),
+	)
+
+	It("keeps an explicit target", func() {
+		server := newTestServer(GinkgoT(), nil)
+		req := buildcontract.FlashRequest{ImageRef: "quay.io/test/image:v1", Target: "explicit"}
+		Expect(server.autoDetectFlashTarget(context.Background(), &req)).To(Succeed())
+		Expect(req.Target).To(Equal("explicit"))
+	})
+
+	It("leaves the target empty when the image does not name one", func() {
+		readImageAnnotationsFn = func(_ context.Context, _ string, _ *types.SystemContext) (map[string]string, error) {
+			return map[string]string{}, nil
+		}
+		server := newTestServer(GinkgoT(), nil)
+		req := buildcontract.FlashRequest{ImageRef: "quay.io/test/image:v1", ExporterName: "rpi-5"}
+		Expect(server.autoDetectFlashTarget(context.Background(), &req)).To(Succeed())
+		Expect(req.Target).To(BeEmpty())
+	})
+})
+
+var _ = Describe("normalizeFlashExporterName", func() {
+	DescribeTable("exporter names",
+		func(in, want string, valid bool) {
+			name := in
+			err := normalizeFlashExporterName(&name)
+			if valid {
+				Expect(err).NotTo(HaveOccurred())
+				Expect(name).To(Equal(want))
+			} else {
+				Expect(err).To(HaveOccurred())
+			}
+		},
+		Entry("empty is allowed", "", "", true),
+		Entry("simple name", "rpi-5", "rpi-5", true),
+		Entry("is trimmed", "  rpi-5\t", "rpi-5", true),
+		Entry("subdomain with dots", "lab-1.rpi-5", "lab-1.rpi-5", true),
+		Entry("uppercase", "RPI-5", "", false),
+		Entry("underscore", "rpi_5", "", false),
+		Entry("inner space", "rpi 5", "", false),
+		Entry("leading dash", "-rpi", "", false),
+		Entry("shell metacharacters", "rpi;reboot", "", false),
+		Entry("too long", strings.Repeat("a", 254), "", false),
+	)
+})
+
+var _ = Describe("buildJumpstarterInfo", func() {
+	It("reports the named exporter next to the target mapping's selector", func() {
+		scheme := runtime.NewScheme()
+		Expect(automotivev1alpha1.AddToScheme(scheme)).To(Succeed())
+		config := &automotivev1alpha1.OperatorConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "test-ns"},
+			Spec: automotivev1alpha1.OperatorConfigSpec{
+				Jumpstarter: &automotivev1alpha1.JumpstarterConfig{TargetMappings: map[string]automotivev1alpha1.JumpstarterTargetMapping{
+					"board": {Selector: "model=board", FlashCmd: "j storage flash {image_uri}"},
+				}},
+			},
+			Status: automotivev1alpha1.OperatorConfigStatus{JumpstarterAvailable: true},
+		}
+		build := &automotivev1alpha1.ImageBuild{
+			Spec: automotivev1alpha1.ImageBuildSpec{
+				AIB:   &automotivev1alpha1.AIBSpec{Target: "board"},
+				Flash: &automotivev1alpha1.FlashSpec{ClientConfigSecretRef: "client", ExporterName: "rpi-5"},
+			},
+			Status: automotivev1alpha1.ImageBuildStatus{LeaseID: "lease-1"},
+		}
+		info := buildJumpstarterInfo(
+			context.Background(), fake.NewClientBuilder().WithScheme(scheme).WithObjects(config).Build(),
+			"test-ns", build, "registry.example/disk:1", "")
+		Expect(info).NotTo(BeNil())
+		Expect(info.ExporterName).To(Equal("rpi-5"))
+		Expect(info.ExporterSelector).To(Equal("model=board"))
+		Expect(info.LeaseID).To(Equal("lease-1"))
+		Expect(info.FlashCmd).To(Equal("j storage flash registry.example/disk:1"))
+	})
+
+	It("keeps the build's flash fields when no OperatorConfig spec is set", func() {
+		scheme := runtime.NewScheme()
+		Expect(automotivev1alpha1.AddToScheme(scheme)).To(Succeed())
+		config := &automotivev1alpha1.OperatorConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "test-ns"},
+			Status:     automotivev1alpha1.OperatorConfigStatus{JumpstarterAvailable: true},
+		}
+		build := &automotivev1alpha1.ImageBuild{
+			Spec: automotivev1alpha1.ImageBuildSpec{
+				AIB: &automotivev1alpha1.AIBSpec{Target: "board"},
+				Flash: &automotivev1alpha1.FlashSpec{
+					ClientConfigSecretRef: "client",
+					ExporterName:          "rpi-5",
+					FlashCmd:              "j storage flash {image_uri}",
+				},
+			},
+		}
+		info := buildJumpstarterInfo(
+			context.Background(), fake.NewClientBuilder().WithScheme(scheme).WithObjects(config).Build(),
+			"test-ns", build, "registry.example/disk:1", "")
+		Expect(info).NotTo(BeNil())
+		Expect(info.ExporterName).To(Equal("rpi-5"))
+		Expect(info.FlashCmd).To(Equal("j storage flash registry.example/disk:1"))
 	})
 })
 

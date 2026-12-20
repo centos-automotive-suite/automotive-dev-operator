@@ -1451,6 +1451,7 @@ func (a *APIServer) createBuild(c *gin.Context) {
 			LeaseName:             req.FlashLeaseName,
 			FlashCmd:              req.FlashCmd,
 			ExporterSelector:      req.FlashExporterSelector,
+			ExporterName:          req.FlashExporterName,
 			LeaseTags:             req.FlashLeaseTags,
 		}
 	}
@@ -1706,37 +1707,7 @@ func (a *APIServer) getBuild(c *gin.Context, name string) {
 	// manual flash guidance after successful or failed flash attempts.
 	var jumpstarterInfo *buildcontract.JumpstarterInfo
 	if isTerminalPhase(build.Status.Phase) {
-		operatorConfig := &automotivev1alpha1.OperatorConfig{}
-		if err := k8sClient.Get(ctx, types.NamespacedName{Name: "config", Namespace: namespace}, operatorConfig); err == nil {
-			if operatorConfig.Status.JumpstarterAvailable {
-				jumpstarterInfo = &buildcontract.JumpstarterInfo{Available: true}
-				// Include lease ID if flash was executed
-				if build.Status.LeaseID != "" {
-					jumpstarterInfo.LeaseID = build.Status.LeaseID
-				}
-				if operatorConfig.Spec.Jumpstarter != nil {
-					if mapping, ok := operatorConfig.Spec.Jumpstarter.TargetMappings[build.Spec.GetTarget()]; ok {
-						jumpstarterInfo.ExporterSelector = mapping.Selector
-						flashCmd := build.Spec.GetFlashCmd()
-						if flashCmd == "" {
-							flashCmd = mapping.FlashCmd
-						}
-						// Replace placeholders in flash command using translated URLs
-						if flashCmd != "" {
-							imageURI := diskImage
-							if imageURI == "" {
-								imageURI = containerImage
-							}
-							if imageURI != "" {
-								flashCmd = strings.ReplaceAll(flashCmd, "{image_uri}", imageURI)
-								flashCmd = strings.ReplaceAll(flashCmd, "{artifact_url}", imageURI)
-							}
-						}
-						jumpstarterInfo.FlashCmd = flashCmd
-					}
-				}
-			}
-		}
+		jumpstarterInfo = buildJumpstarterInfo(ctx, k8sClient, namespace, build, diskImage, containerImage)
 	}
 
 	var registryToken string
@@ -1809,6 +1780,47 @@ func (a *APIServer) getBuild(c *gin.Context, name string) {
 			UseServiceAccountAuth:  build.Spec.GetUseServiceAccountAuth(),
 		},
 	})
+}
+
+// buildJumpstarterInfo describes how the build's flash was targeted, so the
+// CLI can show manual flash guidance after a successful or failed attempt.
+func buildJumpstarterInfo(
+	ctx context.Context,
+	k8sClient client.Client,
+	namespace string,
+	build *automotivev1alpha1.ImageBuild,
+	diskImage, containerImage string,
+) *buildcontract.JumpstarterInfo {
+	operatorConfig := &automotivev1alpha1.OperatorConfig{}
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "config", Namespace: namespace}, operatorConfig); err != nil {
+		return nil
+	}
+	if !operatorConfig.Status.JumpstarterAvailable {
+		return nil
+	}
+	jumpstarterInfo := &buildcontract.JumpstarterInfo{Available: true}
+	// Include lease ID if flash was executed
+	if build.Status.LeaseID != "" {
+		jumpstarterInfo.LeaseID = build.Status.LeaseID
+	}
+	// The build's own flash fields stand on their own: Jumpstarter may be
+	// available without an OperatorConfig spec, detected from installed CRDs.
+	// The target's mapping is only an optional source of defaults.
+	exporterSelector, flashCmd := operatorConfig.Spec.Jumpstarter.ResolveFlashTarget(
+		build.Spec.GetTarget(), build.Spec.GetFlashExporterSelector(), build.Spec.GetFlashCmd())
+	jumpstarterInfo.ExporterName = build.Spec.GetFlashExporterName()
+	jumpstarterInfo.ExporterSelector = exporterSelector
+	// Replace placeholders in flash command using translated URLs
+	imageURI := diskImage
+	if imageURI == "" {
+		imageURI = containerImage
+	}
+	if flashCmd != "" && imageURI != "" {
+		flashCmd = strings.ReplaceAll(flashCmd, "{image_uri}", imageURI)
+		flashCmd = strings.ReplaceAll(flashCmd, "{artifact_url}", imageURI)
+	}
+	jumpstarterInfo.FlashCmd = flashCmd
+	return jumpstarterInfo
 }
 
 func (a *APIServer) handleGetOperatorConfig(c *gin.Context) {
