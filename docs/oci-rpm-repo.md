@@ -182,6 +182,7 @@ caib image resolve manifest.aib.yml --arch arm64 \
   -o manifest.aib.lock
 
 caib image build-dev manifest.aib.yml --arch arm64 \
+  --format qcow2 \
   --lockfile manifest.aib.lock \
   --local-repo quay.io/myorg/my-rpms:v1 \
   -o ./disk.qcow2
