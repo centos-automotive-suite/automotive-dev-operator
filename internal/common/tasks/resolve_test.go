@@ -356,3 +356,30 @@ oras() {
 		})
 	}
 }
+
+// AIB resolves bootc depsolves with aib and package ones with aib-dev; disk
+// mode has no depsolve.
+func TestResolveOnlyModes(t *testing.T) {
+	data, err := os.ReadFile("scripts/build_image.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(data), "\nvalidate_config() {\n")
+	body, _, found := strings.Cut(rest, "\n}\n")
+	if !ok || !found {
+		t.Fatal("validate_config missing")
+	}
+	script := "fail() { echo \"ERROR: $*\"; exit 1; }\nvalidate_boolean() { :; }\nvalidate_container_ref() { :; }\nvalidate_config() {\n" + body + "\n}\nvalidate_config\n"
+	for mode, valid := range map[string]bool{"package": true, "bootc": true, "disk": false} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Env = append(os.Environ(), "BUILD_MODE="+mode, "RESOLVE_ONLY=true", "SECURE_BUILD=false", "REPRODUCIBLE=false", "RESTORE_SOURCES_REF=",
+				"DISTRO=autosd", "TARGET=qemu", "TARGET_ARCH=arm64", "AIB_IMAGE_REF=registry/aib@sha256:example", "HERMETO_IMAGE=registry/hermeto:latest",
+				"COMPRESSION=gzip", "CONTAINER_REF=registry/container:latest")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != valid || (!valid && !strings.Contains(string(out), "resolve-only")) {
+				t.Fatalf("err=%v output=%s", err, out)
+			}
+		})
+	}
+}

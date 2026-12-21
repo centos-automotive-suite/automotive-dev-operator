@@ -167,6 +167,7 @@ func TestResolveSubmitsClusterOperation(t *testing.T) {
 			opts.Build.Target = "qemu"
 			opts.Build.Name = "resolve-test"
 			opts.Build.AutomotiveImageBuilder = "quay.io/example/aib:latest"
+			opts.Build.Mode = "package"
 			opts.Output.Timeout = 1
 			opts.Build.TTL = "0"
 			opts.Build.DefineFiles = []string{}
@@ -244,5 +245,198 @@ func assertResolveRequest(t *testing.T, r *http.Request, wantArch string) {
 	}
 	if !reflect.DeepEqual(req.AIBExtraArgs, []string{"--define", "target_default=true", "--define", "user=true"}) {
 		t.Errorf("unexpected args: %v", req.AIBExtraArgs)
+	}
+}
+
+func TestResolveOCIRepository(t *testing.T) {
+	previousPin, previousPull := pinOCIRepoImageFn, pullResolvedLockfileFn
+	t.Cleanup(func() { pinOCIRepoImageFn, pullResolvedLockfileFn = previousPin, previousPull })
+	const ref = "quay.io/org/rpms:v1"
+	pinned := ref + "@sha256:" + strings.Repeat("b", 64)
+	pinOCIRepoImageFn = func(_ context.Context, image, authFile, _ string) (string, error) {
+		if image != ref || authFile != "auth.json" {
+			t.Fatalf("pin args = %q %q", image, authFile)
+		}
+		return pinned, nil
+	}
+	pullResolvedLockfileFn = func(_ context.Context, _, dest, _, _ string, _ bool, _ ...string) error {
+		return os.WriteFile(dest, []byte(`{"version":1}`), 0600)
+	}
+	for _, tc := range []struct {
+		name      string
+		extra     []string
+		local     string
+		lockDir   string
+		quote     string
+		phase     string
+		wantLocal bool
+		wantFlag  string
+	}{
+		{name: "local repo", local: ref, phase: "Completed", wantLocal: true, wantFlag: "--local-repo " + pinned},
+		{name: "extra repo, path with a space", extra: []string{"oci:" + ref}, lockDir: "my project", quote: "'", phase: "Completed", wantFlag: "--extra-repo oci:" + pinned},
+		{name: "failed resolution", local: ref, phase: "Failed", wantLocal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A relative output path keeps the printed hint independent of
+			// where the temporary directory lives.
+			dir := t.TempDir()
+			t.Chdir(dir)
+			manifest := filepath.Join(dir, "example.aib.yml")
+			lockfile := filepath.Join(tc.lockDir, "example.aib.lock")
+			if err := os.WriteFile(manifest, []byte("name: example\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var got buildcontract.BuildRequest
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path == "/v1/config":
+					_, _ = fmt.Fprint(w, `{}`)
+				case r.Method == http.MethodPost && r.URL.Path == "/v1/builds":
+					if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+						t.Error(err)
+					}
+					w.WriteHeader(http.StatusAccepted)
+					_, _ = fmt.Fprint(w, `{"name":"resolve-test","phase":"Pending"}`)
+				default:
+					if err := json.NewEncoder(w).Encode(buildcontract.BuildResponse{Name: "resolve-test", Phase: tc.phase, Message: "stop", LockfileArtifact: "registry.example/lock@sha256:abc", RegistryToken: "token"}); err != nil {
+						t.Error(err)
+					}
+				}
+			}))
+			defer srv.Close()
+			opts := newTestOpts()
+			opts.Connection.ServerURL = srv.URL
+			opts.Connection.AuthToken = "test-token"
+			opts.Build.Architecture = "arm64"
+			opts.Build.Distro = "autosd"
+			opts.Build.Target = "qemu"
+			opts.Build.Name = "resolve-test"
+			opts.Output.Timeout = 1
+			opts.Output.Dir = lockfile
+			opts.Build.DefineFiles = []string{}
+			opts.Build.CustomDefs = []string{}
+			opts.Build.ExtraRepos = tc.extra
+			opts.Build.LocalRepo = tc.local
+			opts.Registry.AuthFile = "auth.json"
+			var err error
+			out := captureStdout(t, func() {
+				err = NewHandler(opts).resolveLockfile(context.Background(), &cobra.Command{}, manifest)
+			})
+			if !got.ResolveOnly || !reflect.DeepEqual(got.OCIRepoImages, []string{pinned}) || got.LocalRepo != tc.wantLocal {
+				t.Fatalf("resolution request lost the OCI repository: images=%v local=%v", got.OCIRepoImages, got.LocalRepo)
+			}
+			if tc.wantFlag == "" {
+				if err == nil || !strings.Contains(err.Error(), "stop") {
+					t.Fatalf("err = %v", err)
+				}
+				if strings.Contains(strings.ToLower(out), "build with") {
+					t.Fatalf("failed resolution printed build flags:\n%s", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			written := strings.Index(out, "Lockfile written to")
+			if written < 0 || strings.Index(out, "Build with --lockfile "+tc.quote+lockfile+tc.quote+" "+tc.wantFlag) < written {
+				t.Fatalf("build flags not printed after the lockfile:\n%s", out)
+			}
+		})
+	}
+}
+
+// The Build API rejects workspace repositories for resolution; caib forwards
+// them like a build does instead of keeping its own copy of that rule.
+func TestResolveForwardsWorkspaceRepos(t *testing.T) {
+	const repo = "my-ws:/workspace/export/rpms"
+	for _, tc := range []struct {
+		name  string
+		extra []string
+		local string
+	}{
+		{name: "extra repo", extra: []string{repo}},
+		{name: "local repo", local: repo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := filepath.Join(t.TempDir(), "example.aib.yml")
+			if err := os.WriteFile(manifest, []byte("name: example\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var got buildcontract.BuildRequest
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/builds" {
+					_, _ = fmt.Fprint(w, `{}`)
+					return
+				}
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Error(err)
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprint(w, `{"error":"resolveOnly cannot use workspace repositories"}`)
+			}))
+			defer srv.Close()
+			opts := newTestOpts()
+			opts.Connection.ServerURL = srv.URL
+			opts.Connection.AuthToken = "test-token"
+			opts.Build.Architecture = "arm64"
+			opts.Build.Name = "resolve-test"
+			opts.Output.Timeout = 1
+			opts.Build.DefineFiles = []string{}
+			opts.Build.CustomDefs = []string{}
+			opts.Build.ExtraRepos = tc.extra
+			opts.Build.LocalRepo = tc.local
+			err := NewHandler(opts).resolveLockfile(context.Background(), &cobra.Command{}, manifest)
+			if err == nil || !strings.Contains(err.Error(), "workspace repositories") {
+				t.Fatalf("err = %v", err)
+			}
+			if !reflect.DeepEqual(got.ExtraRepos, tc.extra) || got.LocalWorkspaceRepo != tc.local {
+				t.Fatalf("workspace repos not forwarded: extra=%v local=%q", got.ExtraRepos, got.LocalWorkspaceRepo)
+			}
+		})
+	}
+}
+
+func TestResolveSubmitsMode(t *testing.T) {
+	for _, mode := range []buildcontract.Mode{buildcontract.ModePackage, buildcontract.ModeBootc} {
+		t.Run(string(mode), func(t *testing.T) {
+			manifest := filepath.Join(t.TempDir(), "example.aib.yml")
+			if err := os.WriteFile(manifest, []byte("name: example\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var got buildcontract.BuildRequest
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/builds" {
+					_, _ = fmt.Fprint(w, `{}`)
+					return
+				}
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Error(err)
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprint(w, `{"error":"stop"}`)
+			}))
+			defer srv.Close()
+			opts := newTestOpts()
+			opts.Connection.ServerURL = srv.URL
+			opts.Connection.AuthToken = "test-token"
+			opts.Build.Architecture = "arm64"
+			opts.Build.Distro = "autosd"
+			opts.Build.Target = "qemu"
+			opts.Build.Name = "resolve-test"
+			opts.Build.Mode = string(mode)
+			opts.Output.Timeout = 1
+			opts.Build.DefineFiles = []string{}
+			opts.Build.CustomDefs = []string{}
+			err := NewHandler(opts).resolveLockfile(context.Background(), &cobra.Command{}, manifest)
+			if err == nil || !strings.Contains(err.Error(), "stop") {
+				t.Fatalf("err = %v", err)
+			}
+			if got.Mode != mode {
+				t.Fatalf("mode = %q, want %q", got.Mode, mode)
+			}
+		})
 	}
 }

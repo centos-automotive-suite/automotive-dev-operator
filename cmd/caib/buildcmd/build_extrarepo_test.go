@@ -73,6 +73,17 @@ func TestSplitExtraRepos(t *testing.T) {
 			wantWorkspace: nil,
 			wantOCI:       []string{"quay.io/org/rpms@sha256:abcdef1234567890"},
 		},
+		{
+			name:          "oci ref with surrounding spaces",
+			input:         []string{"oci: quay.io/org/rpms@sha256:abcdef1234567890 "},
+			wantWorkspace: nil,
+			wantOCI:       []string{"quay.io/org/rpms@sha256:abcdef1234567890"},
+		},
+		{
+			name:           "oci with blank ref",
+			input:          []string{"oci:  "},
+			wantErrContain: "requires an image reference",
+		},
 	}
 
 	for _, tt := range tests {
