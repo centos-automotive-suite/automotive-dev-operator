@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	buildcontract "github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/manifestschema"
 )
@@ -66,82 +65,52 @@ func TestSecureBuildCommandsRejectInternalRegistry(t *testing.T) {
 	}
 }
 
-func TestValidateManifestSchemaImagePriority(t *testing.T) {
-	const (
-		flagImage     = "quay.io/custom/aib:v1"
-		configImage   = "quay.io/cluster/aib:v2"
-		defaultImage  = automotivev1alpha1.DefaultAutomotiveImageBuilderImage
-		dummyManifest = "name: test"
-	)
-
-	tests := []struct {
-		name          string
-		flagValue     string
-		configImage   string
-		wantImageUsed string
-	}{
-		{
-			name:          "explicit flag takes precedence over operator config",
-			flagValue:     flagImage,
-			configImage:   configImage,
-			wantImageUsed: flagImage,
-		},
-		{
-			name:          "operator config used when flag is default",
-			flagValue:     defaultImage,
-			configImage:   configImage,
-			wantImageUsed: configImage,
-		},
-		{
-			name:          "default used when no operator config",
-			flagValue:     defaultImage,
-			configImage:   "",
-			wantImageUsed: defaultImage,
-		},
-		{
-			name:          "explicit flag used when no operator config",
-			flagValue:     flagImage,
-			configImage:   "",
-			wantImageUsed: flagImage,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			orig := validateFromImageFn
-			defer func() { validateFromImageFn = orig }()
-
-			var capturedImageRef string
-			validateFromImageFn = func(imageRef string, _ []byte) (manifestschema.ValidationResult, error) {
-				capturedImageRef = imageRef
-				return manifestschema.ValidationResult{Valid: true}, nil
-			}
-
-			aibImage := tc.flagValue
-			opts := newTestDiskOpts()
-			opts.Build.AutomotiveImageBuilder = aibImage
-
-			var config *buildcontract.OperatorConfigResponse
-			if tc.configImage != "" {
-				config = &buildcontract.OperatorConfigResponse{
-					AutomotiveImageBuilder: tc.configImage,
-				}
-			}
-
-			h := NewHandler(opts)
-			h.validateManifestSchema(config, []byte(dummyManifest))
-
-			if capturedImageRef != tc.wantImageUsed {
-				t.Errorf("validateManifestSchema used image %q, want %q", capturedImageRef, tc.wantImageUsed)
-			}
-		})
-	}
-}
-
 func TestValidateBuilderCachePolicy(t *testing.T) {
 	opts := newTestOpts()
 	opts.Build.BuilderCachePolicy = "invalid"
 	if err := NewHandler(opts).validateBootcBuildFlags(); err == nil || !strings.Contains(err.Error(), "--builder-cache-policy") {
 		t.Fatalf("expected policy validation error, got %v", err)
+	}
+}
+
+func TestLocalValidationImage(t *testing.T) {
+	const (
+		flagImage   = "quay.io/custom/aib:v1"
+		configImage = "quay.io/cluster/aib:v2"
+	)
+	tests := []struct {
+		name   string
+		flag   string
+		config *buildcontract.OperatorConfigResponse
+		want   string
+	}{
+		{name: "explicit flag wins over operator config", flag: flagImage, config: &buildcontract.OperatorConfigResponse{AutomotiveImageBuilder: configImage}, want: flagImage},
+		{name: "flag is trimmed", flag: " " + flagImage + " ", want: flagImage},
+		{name: "operator config used when flag is unset", config: &buildcontract.OperatorConfigResponse{AutomotiveImageBuilder: configImage}, want: configImage},
+		// With no flag and no config, the server's choice is unknown: skip the
+		// local check rather than guess with an image that may differ from it.
+		{name: "unset flag and unavailable config gives no image", want: ""},
+		{name: "unset flag and config without an image gives no image", config: &buildcontract.OperatorConfigResponse{}, want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := newTestDiskOpts()
+			opts.Build.AutomotiveImageBuilder = tc.flag
+			if got := NewHandler(opts).localValidationImage(tc.config); got != tc.want {
+				t.Errorf("localValidationImage() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateManifestSchemaSkipsWithoutImage(t *testing.T) {
+	orig := validateFromImageFn
+	defer func() { validateFromImageFn = orig }()
+	validateFromImageFn = func(string, []byte) (manifestschema.ValidationResult, error) {
+		t.Error("local validation ran without a known AIB image")
+		return manifestschema.ValidationResult{Valid: true}, nil
+	}
+	if !NewHandler(newTestDiskOpts()).validateManifestSchema("", []byte("name: test")) {
+		t.Error("validateManifestSchema() = false, want true when no image is known")
 	}
 }

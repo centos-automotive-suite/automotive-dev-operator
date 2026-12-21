@@ -276,15 +276,12 @@ func (h *Handler) resolveTarget(cmd *cobra.Command, manifestTarget string) {
 	h.opts.Build.Target = "qemu"
 }
 
-func (h *Handler) validateManifestSchema(config *buildcontract.OperatorConfigResponse, manifest []byte) bool {
+func (h *Handler) validateManifestSchema(imageRef string, manifest []byte) bool {
 	if os.Getenv("CAIB_SKIP_MANIFEST_VALIDATION") != "" {
 		return true
 	}
 
-	imageRef := h.opts.Build.AutomotiveImageBuilder
-	if imageRef == automotivev1alpha1.DefaultAutomotiveImageBuilderImage && config != nil && config.AutomotiveImageBuilder != "" {
-		imageRef = config.AutomotiveImageBuilder
-	}
+	imageRef = strings.TrimSpace(imageRef)
 	if imageRef == "" {
 		return true
 	}
@@ -338,6 +335,18 @@ func (h *Handler) fetchTargetDefaults(
 	}
 
 	return config, nil
+}
+
+// localValidationImage returns the AIB image to validate the manifest against
+// locally: an explicit --aib-image, else the image the Build API reports from
+// OperatorConfig. It returns "" when neither is known, so the local check is
+// skipped (the server validates against the image it resolves) rather than
+// guessing with an image that may differ from the server's.
+func (h *Handler) localValidationImage(config *buildcontract.OperatorConfigResponse) string {
+	if image := strings.TrimSpace(h.opts.Build.AutomotiveImageBuilder); image != "" {
+		return image
+	}
+	return strings.TrimSpace(config.GetAutomotiveImageBuilder())
 }
 
 // ApplyTargetDefaults applies architecture and extra-args defaults from the operator
@@ -1050,7 +1059,9 @@ func (h *Handler) runManifestBuild(ctx context.Context, cmd *cobra.Command, mani
 		return
 	}
 
-	if gitSource == nil && !h.validateManifestSchema(operatorConfig, manifestBytes) {
+	// The request carries only an explicit --aib-image: the Build API resolves
+	// an unset one from OperatorConfig.
+	if gitSource == nil && !h.validateManifestSchema(h.localValidationImage(operatorConfig), manifestBytes) {
 		return
 	}
 
