@@ -19,10 +19,7 @@ limitations under the License.
 package catalog
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 
@@ -103,11 +100,6 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("server URL required (use --server, CAIB_SERVER, run 'caib login <server-url>' or 'jmp login <endpoint>')")
 	}
 
-	token, err := resolveAuthToken(cmd, server)
-	if err != nil {
-		return err
-	}
-
 	clilog.Infof("Adding image to catalog...\n")
 	clilog.Infof("✓ Validating registry URL\n")
 
@@ -127,44 +119,13 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		reqBody.Targets = append(reqBody.Targets, targetInfo{Name: t, Verified: false})
 	}
 
-	bodyBytes, err := json.Marshal(reqBody)
-	if err != nil {
-		return fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	reqURL := fmt.Sprintf("%s/v1/catalog/images", server)
-	req, err := http.NewRequest(http.MethodPost, reqURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := newHTTPClient(getInsecureSkipTLS(cmd))
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to make request: %w", err)
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to close response body: %v\n", err)
-		}
-	}()
-
-	body, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode == http.StatusConflict {
-		return fmt.Errorf("image with this registry URL already exists in catalog")
-	}
-
-	if resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("request failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
+	token := authToken
 	var result CatalogImageResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return fmt.Errorf("failed to parse response: %w", err)
+	if err := executeRequest(cmd, server, &token, http.MethodPost, "/v1/catalog/images", nil, reqBody, &result, http.StatusCreated); err != nil {
+		if isHTTPStatus(err, http.StatusConflict) {
+			return fmt.Errorf("image with this registry URL already exists in catalog")
+		}
+		return err
 	}
 
 	clilog.Infof("✓ Creating catalog image %q\n", name)
