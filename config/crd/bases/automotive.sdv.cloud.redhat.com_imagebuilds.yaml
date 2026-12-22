@@ -658,8 +658,8 @@ spec:
                         type: string
                       message:
                         description: |-
-                          Message explains why the build did not publish: the source it used,
-                          that another build published first, or what failed.
+                          Message explains why the build did not publish: the package its build
+                          root holds, that another build published first, or what failed.
                         maxLength: 1024
                         type: string
                       result:

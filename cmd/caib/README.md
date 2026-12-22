@@ -206,12 +206,14 @@ and that are neither secure nor reproducible, share osbuild's build root.
 `caib image resolve` makes no image, so it does not use the cache. Each
 build mounts the cache image for its distro, architecture, kind of build and AIB
 image from the namespace's `aib-seed` repository, and publishes its build root
-there when the cache lacks it and the build used only the distro's and target's
-repositories. A build's `status.seed` says whether its build root came from the
+there when the cache lacks it and every package in it comes from the distro's or
+target's repositories. Packages that a build gets from a repository of its own
+for the image alone are not in the build root, so they do not matter. A build's
+`status.seed` says whether its build root came from the
 cache, and `status.seed.publication` whether the build published its own
 (`Published`) or why not: it came from the cache (`Reused`), another build
 published to the tag while it ran (`Superseded`; a later build adds its build
-root), the build used a repository of its own (`Private`), or publishing
+root), it holds a package from elsewhere (`Private`), or publishing
 failed (`Failed`, with the reason). Builds that publish at the same moment can
 all report `Published`, but the tag keeps only the last one's build root until
 a later build adds the others. When the controller cannot read or create

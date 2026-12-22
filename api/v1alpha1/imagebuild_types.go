@@ -381,7 +381,7 @@ const (
 	// osbuild did with it: it is running, or it failed before osbuild ran.
 	SeedOffered SeedResult = "Offered"
 	// SeedRejected means the seed was built by another osbuild or AIB than the
-	// build runs, so the build ignored its build roots and used only its RPMs.
+	// build runs, so the build ignored it.
 	SeedRejected SeedResult = "Rejected"
 	// SeedHit means the seed held the build's build root, the tree of its
 	// osbuild manifest's build pipeline, so osbuild reused it.
@@ -428,9 +428,9 @@ const (
 	// pushing it would drop what the other build added; a later build that
 	// starts from the new seed adds this build root.
 	SeedSuperseded SeedPublicationResult = "Superseded"
-	// SeedPrivate means the build used a source from outside the distro's and
-	// target's repositories and the mirrors the OperatorConfig shares, so its
-	// build root is not shared.
+	// SeedPrivate means the build root holds a package from outside the
+	// distro's and target's repositories and the mirrors the OperatorConfig
+	// shares, so it is not shared. Packages of the image alone do not count.
 	SeedPrivate SeedPublicationResult = "Private"
 	// SeedPublishFailed means the build could not publish its build root. The
 	// image was built all the same.
@@ -444,8 +444,8 @@ type SeedPublication struct {
 	// set only when Result is Published.
 	// +optional
 	Image string `json:"image,omitempty"`
-	// Message explains why the build did not publish: the source it used,
-	// that another build published first, or what failed.
+	// Message explains why the build did not publish: the package its build
+	// root holds, that another build published first, or what failed.
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	Message string `json:"message,omitempty"`

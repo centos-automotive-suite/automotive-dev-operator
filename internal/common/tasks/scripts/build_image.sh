@@ -395,14 +395,11 @@ link_seed() {
   [ -n "$SEED_REF" ] || return 0
   local s="$BUILD_DIR/osbuild_store" o seeded have
   seeded=$(jq -er .builder "$SEED_PATH/seed.json") || fail "seed $SEED_REF has no seed.json"
-  mkdir -p "$s/objects" "$s/sources"
-  # Sources are named by their checksum, so any builder can use them. The
-  # files input hard-links them into the build, so they are copied.
-  cp -a "$SEED_PATH/sources/." "$s/sources/"
+  mkdir -p "$s/objects"
   have=$(seed_builder)
   if [ "$seeded" != "$have" ]; then
     SEED_RESULT=Rejected SEED_MESSAGE="seed was built by $seeded; this build runs $have"
-    echo "WARNING: not using the trees of seed $SEED_REF: $SEED_MESSAGE"
+    echo "WARNING: not using seed $SEED_REF: $SEED_MESSAGE"
     return 0
   fi
   for o in "$SEED_PATH"/objects/*; do
@@ -519,8 +516,8 @@ seed_tag_digest() {
   return "$status"
 }
 
-# push_seed packs the seed in $1 and pushes it, unless the build used a
-# repository of its own or the tag no longer names the seed the build started
+# push_seed packs the seed in $1 and pushes it, unless the build root holds a
+# file of the build's own or the tag no longer names the seed the build started
 # from. Where AIB cannot compose the reference, as without a subscription to
 # the distro's repositories, only the mirrors the OperatorConfig shares count.
 push_seed() {

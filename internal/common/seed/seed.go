@@ -39,8 +39,8 @@ func Applies(spec *automotivev1alpha1.ImageBuildSpec) bool {
 // Tag names the seed for a build's distro, architecture, kind and AIB image,
 // the inputs that decide osbuild's build root. bootc builds run another build
 // root than package builds, so they have seeds of their own. The
-// target and the manifest do not count: builds that differ there still share
-// the build root and most sources.
+// target and the manifest do not count: most builds that differ there still
+// share the build root.
 func Tag(spec *automotivev1alpha1.ImageBuildSpec) string {
 	distro := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '.' || r == '-' {
