@@ -742,7 +742,7 @@ spec:
                         default: true
                         description: |-
                           Enabled lets builds mount and publish the shared build cache. Turning it
-                          off keeps the cache's images; TTL still removes them once unused.
+                          off keeps the cache's images until TTL removes them.
                         type: boolean
                       repositories:
                         description: |-
@@ -758,8 +758,10 @@ spec:
                         type: array
                       ttl:
                         description: |-
-                          TTL removes cache tags that no build has used for this long. Uses Go
-                          duration format; "0" disables expiry. Default: "720h" (30 days).
+                          TTL is how long builds use a cache tag after the last build published to
+                          it. The next build then makes its build root anew and publishes it; a tag
+                          that no build publishes to again is removed a day later. Uses Go duration
+                          format; "0" disables expiry. Default: "720h" (30 days).
                         pattern: ^0$|^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
                         type: string
                     required:

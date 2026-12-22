@@ -2,7 +2,6 @@ package imagebuild
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -90,10 +89,13 @@ func seedTestBuild() *automotivev1alpha1.ImageBuild {
 	return build
 }
 
+// seedStream has each of tags name an image that was published just now. The
+// history lists the image the tag named before that after it.
 func seedStream(namespace string, tags map[string]string) *imagev1.ImageStream {
 	stream := seed.NewStream(namespace)
 	for tag, image := range tags {
-		stream.Status.Tags = append(stream.Status.Tags, imagev1.NamedTagEventList{Tag: tag, Items: []imagev1.TagEvent{{Image: image}}})
+		stream.Status.Tags = append(stream.Status.Tags, imagev1.NamedTagEventList{Tag: tag, Items: []imagev1.TagEvent{
+			{Image: image, Created: metav1.Now()}, {Image: "sha256:" + strings.Repeat("0", 64)}}})
 	}
 	return stream
 }
@@ -116,6 +118,8 @@ func TestResolveSeed(t *testing.T) {
 		{name: "published", objects: []client.Object{seedStream(build.Namespace, map[string]string{tag: digest, "other": "sha256:" + strings.Repeat("c", 64)})},
 			want: &automotivev1alpha1.BuildSeedStatus{Tag: tag, Image: tasks.DefaultInternalRegistryURL + "/" + build.Namespace + "/" + tasks.SeedStreamName + "@" + digest, Result: automotivev1alpha1.SeedOffered}},
 		{name: "another tag published", objects: []client.Object{seedStream(build.Namespace, map[string]string{"other": digest})}, want: unavailable},
+		{name: "being published for the first time", objects: []client.Object{&imagev1.ImageStream{ObjectMeta: seed.NewStream(build.Namespace).ObjectMeta,
+			Status: imagev1.ImageStreamStatus{Tags: []imagev1.NamedTagEventList{{Tag: tag}}}}}, want: unavailable},
 		{name: "no stream", want: unavailable},
 		{name: "stream in another namespace", objects: []client.Object{seedStream("elsewhere", map[string]string{tag: digest})}, want: unavailable},
 	} {
@@ -134,37 +138,27 @@ func TestResolveSeed(t *testing.T) {
 	}
 }
 
-// Expiry may remove a tag no build has used for the TTL at any moment, and the
-// registry then no longer serves its image, so a build is not given such a tag.
-// One the seedcache controller has not recorded yet has not expired.
+// A tag expires a TTL after the last build published to it. A build is then not
+// given its seed, which expiry is about to remove, so it makes its build root
+// anew and publishes that.
 func TestResolveSeedSkipsAnExpiredTag(t *testing.T) {
-	daysAgo := func(days int) time.Time { return time.Now().Add(-time.Duration(days) * 24 * time.Hour) }
+	const day = 24 * time.Hour
 	build := seedTestBuild()
 	tag := seed.Tag(&build.Spec)
 	for _, tc := range []struct {
-		name     string
-		ttl      string
-		pushed   time.Time
-		lastUsed map[string]time.Time
-		want     automotivev1alpha1.SeedResult
+		name string
+		ttl  string
+		age  time.Duration
+		want automotivev1alpha1.SeedResult
 	}{
-		{name: "unused past the TTL", pushed: daysAgo(40), lastUsed: map[string]time.Time{tag: daysAgo(31)}, want: automotivev1alpha1.SeedUnavailable},
-		{name: "used within the TTL", pushed: daysAgo(40), lastUsed: map[string]time.Time{tag: daysAgo(29)}, want: automotivev1alpha1.SeedOffered},
-		{name: "pushed since its recorded use", pushed: daysAgo(1), lastUsed: map[string]time.Time{tag: daysAgo(40)}, want: automotivev1alpha1.SeedOffered},
-		{name: "not recorded yet", pushed: daysAgo(40), want: automotivev1alpha1.SeedOffered},
-		{name: "shorter TTL", ttl: "24h", pushed: daysAgo(2), lastUsed: map[string]time.Time{tag: daysAgo(2)}, want: automotivev1alpha1.SeedUnavailable},
-		{name: "expiry off", ttl: "0", pushed: daysAgo(40), lastUsed: map[string]time.Time{tag: daysAgo(40)}, want: automotivev1alpha1.SeedOffered},
+		{name: "published within the TTL", age: 29 * day, want: automotivev1alpha1.SeedOffered},
+		{name: "published before that", age: 31 * day, want: automotivev1alpha1.SeedUnavailable},
+		{name: "shorter TTL", ttl: "24h", age: 2 * day, want: automotivev1alpha1.SeedUnavailable},
+		{name: "expiry off", ttl: "0", age: 400 * day, want: automotivev1alpha1.SeedOffered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := seedStream(build.Namespace, map[string]string{tag: "sha256:" + strings.Repeat("b", 64)})
-			stream.Status.Tags[0].Items[0].Created = metav1.NewTime(tc.pushed)
-			if tc.lastUsed != nil {
-				value, err := json.Marshal(tc.lastUsed)
-				if err != nil {
-					t.Fatal(err)
-				}
-				stream.Annotations = map[string]string{seed.LastUsedAnnotation: string(value)}
-			}
+			stream.Status.Tags[0].Items[0].Created = metav1.NewTime(time.Now().Add(-tc.age))
 			scheme := newTestSchemeWithTekton()
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stream).Build()
 			r := &ImageBuildReconciler{Client: c, APIReader: c, Scheme: scheme, Log: ctrl.Log.WithName("test")}

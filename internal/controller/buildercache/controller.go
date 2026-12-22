@@ -3,13 +3,14 @@ package buildercache
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
 	automotivev1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/tasks"
-	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/cacheretention"
 	imagev1 "github.com/openshift/api/image/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -128,7 +129,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if !remove {
 			continue
 		}
-		if err := cacheretention.Remove(ctx, r.Client, stream, name); err != nil {
+		// Removing an ImageStreamTag removes its history, not just its spec entry.
+		ist := &imagev1.ImageStreamTag{ObjectMeta: metav1.ObjectMeta{Namespace: req.Namespace, Name: streamName + ":" + name}}
+		if err := r.Delete(ctx, ist); err != nil && !apierrors.IsNotFound(err) {
 			return again, err
 		}
 		log.FromContext(ctx).Info("Expired builder tag", "tag", name)
@@ -288,31 +291,50 @@ func managedDigest(ref string, stream *imagev1.ImageStream, config *automotivev1
 
 // maintainLastUsed records completed uses without creating or modifying spec tags.
 func maintainLastUsed(stream *imagev1.ImageStream, used map[string]time.Time, now time.Time) (map[string]time.Time, bool, error) {
+	previous := map[string]time.Time{}
+	if value := stream.Annotations[lastUsedAnnotation]; value != "" {
+		if err := json.Unmarshal([]byte(value), &previous); err != nil {
+			return nil, false, fmt.Errorf("invalid builder cache last-use annotation: %w", err)
+		}
+	}
+	lastUsed := map[string]time.Time{}
 	// Read old per-tag annotations during migration, but leave spec.tags untouched.
-	legacy := map[string]time.Time{}
+	legacy := map[string]string{}
 	for _, tag := range stream.Spec.Tags {
-		legacy[tag.Name], _ = time.Parse(time.RFC3339Nano, tag.Annotations[lastUsedAnnotation])
+		legacy[tag.Name] = tag.Annotations[lastUsedAnnotation]
 	}
-	var tags []imagev1.NamedTagEventList
 	for _, history := range stream.Status.Tags {
-		if cacheTagPattern.MatchString(history.Tag) || pinPattern.MatchString(history.Tag) {
-			tags = append(tags, history)
+		name := history.Tag
+		if !cacheTagPattern.MatchString(name) && !pinPattern.MatchString(name) {
+			continue
 		}
-	}
-	first := func(tag string) time.Time {
-		if last := legacy[tag]; !last.IsZero() {
-			return last
+		last := previous[name]
+		if last.IsZero() {
+			last, _ = time.Parse(time.RFC3339Nano, legacy[name])
+			if last.IsZero() {
+				last = now
+			}
 		}
-		return now
-	}
-	newest := func(history imagev1.NamedTagEventList) time.Time {
-		var last time.Time
 		for _, item := range history.Items {
+			if item.Created.After(last) {
+				last = item.Created.Time
+			}
 			if used[item.Image].After(last) {
 				last = used[item.Image]
 			}
 		}
-		return last
+		lastUsed[name] = last.UTC()
 	}
-	return cacheretention.LastUsed(stream, lastUsedAnnotation, tags, first, newest)
+	value, err := json.Marshal(lastUsed)
+	if err != nil {
+		return nil, false, err
+	}
+	changed := stream.Annotations[lastUsedAnnotation] != string(value)
+	if changed {
+		if stream.Annotations == nil {
+			stream.Annotations = map[string]string{}
+		}
+		stream.Annotations[lastUsedAnnotation] = string(value)
+	}
+	return lastUsed, changed, nil
 }
