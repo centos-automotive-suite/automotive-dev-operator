@@ -238,6 +238,65 @@ func TestLinkSeedRejectsAnotherBuilder(t *testing.T) {
 	}
 }
 
+// AIB has osbuild save the trees a later build in the same directory could
+// start from. A build that may publish its build root is the only one in its
+// directory, so osbuild saves that tree alone: each other one is a copy of up
+// to several gigabytes that no build reads. Other builds run osbuild as AIB
+// asks.
+func TestPublishingBuildSavesOnlyItsBuildRoot(t *testing.T) {
+	asked := []string{"build", "extra-tree-content", "qm_rootfs_base", "qm_rootfs", "data", "rootfs", builtTree}
+	args := []string{"--store", "/build/osbuild_store", "--output-directory", "/build/image output"}
+	for _, tree := range asked {
+		args = append(args, "--checkpoint", tree)
+	}
+	args = append(args, "--cache-max-size=unlimited", "--export", "image", "/build/image.json")
+	script := "set -e -o pipefail\n" + shellFunctions(t, buildImageScript, "seed_builder() {", "\nprepare_build_directory\n") +
+		shellFunctions(t, buildImageScript, "declare -a COMMON_BUILD_ARGS=(", "\nrun_aib_command() {") + "\n" +
+		`printf '%s\n' "${COMMON_BUILD_ARGS[@]}" > "$TEST_DIR/aib"
+osbuild "$@"`
+	for _, tc := range []struct {
+		name, publishRef string
+		saved            []string
+		unlimited        bool
+	}{
+		{name: "may publish", publishRef: "registry/builds/aib-seed:autosd-amd64-traditional-71077049", saved: []string{"build"}, unlimited: true},
+		{name: "may not publish", saved: asked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			osbuild := filepath.Join(dir, "bin", "osbuild")
+			writeFiles(t, map[string]string{osbuild: "#!/bin/bash\nprintf '%s\\n' \"$@\" > \"$TEST_DIR/osbuild\"\n"})
+			if err := os.Chmod(osbuild, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", append([]string{"-c", script, "build_image.sh"}, args...)...)
+			cmd.Env = append(os.Environ(), "TEST_DIR="+dir, "OSBUILD_PATH="+osbuild, "PATH="+filepath.Dir(osbuild)+":"+os.Getenv("PATH"),
+				"BUILD_DIR="+dir, "SEED_PUBLISH_REF="+tc.publishRef)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("build arguments: %v\n%s", err, out)
+			}
+			lines := func(name string) []string {
+				raw, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+			}
+			want := slices.Clone(args[:4])
+			for _, tree := range tc.saved {
+				want = append(want, "--checkpoint", tree)
+			}
+			want = append(want, args[4+2*len(asked):]...)
+			if got := lines("osbuild"); !slices.Equal(got, want) {
+				t.Errorf("osbuild ran with %q, want %q", got, want)
+			}
+			if got := slices.Contains(lines("aib"), "--cache-max-size=unlimited"); got != tc.unlimited {
+				t.Errorf("osbuild may save trees at all: %t, want %t", got, tc.unlimited)
+			}
+		})
+	}
+}
+
 // buildManifest writes the osbuild manifest of a build whose build pipeline
 // ends in the stage buildRoot, as osbuild --inspect shows it, with an
 // earlier stage of its own and a pipeline that builds on it.
