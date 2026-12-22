@@ -208,8 +208,9 @@ func TestDeleteBuildOnlyRemovesTagsFromOwnStream(t *testing.T) {
 	}
 }
 
-// Nothing else removes a deleted build's tags, so a build whose tags could not
-// be removed is kept, for the delete to be retried.
+// A deleted build's leftover tags stay until its stream's last build is deleted,
+// so a build whose tags could not be removed is kept for the delete to be
+// retried.
 func TestDeleteBuildKeepsBuildUntilTagsAreRemoved(t *testing.T) {
 	for _, failing := range []string{"get ImageStream", "list ImageBuildList", "delete ImageStreamTag", "delete ImageStream"} {
 		t.Run(failing, func(t *testing.T) {

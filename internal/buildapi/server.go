@@ -510,8 +510,9 @@ func (a *APIServer) deleteBuild(c *gin.Context, name string) {
 				// Retrying would not change the owner.
 				a.log.Info("skipping ImageStream owned by another user", "imageStream", streamName)
 			default:
-				// Nothing else removes the tags once the build is gone, so keep
-				// it for the delete to be retried.
+				// Without the build, its tags stay until the stream's last build
+				// is deleted and Kubernetes removes the stream. Keep the build,
+				// so the delete can be retried.
 				a.log.Error(err, "failed to clean up ImageStream", "imageStream", streamName)
 				c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to remove the build's images, try again: %v", err)})
 				return
