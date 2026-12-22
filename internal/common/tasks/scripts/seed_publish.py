@@ -6,8 +6,8 @@ AIB printed for a reference compose with --dump-variables (empty when it
 could not compose one), the mirrors the OperatorConfig shares, separated by
 spaces, the mount of the seed the build started from ("" for none), the
 builder, the AIB image, the publication time and the layout directory. Prints
-"Private", a tab and the reason when the build used a repository of its own,
-and writes nothing; otherwise prints "packed" and writes the layout, whose
+"Private", a tab and the reason when the build root holds a file of the
+build's own, and writes nothing; otherwise prints "packed" and writes the layout, whose
 manifest names reused layers by digest. The layout adds to the seed the build
 started from, so the caller pushes it only while the tag still names that
 seed.
@@ -16,23 +16,21 @@ A seed is shared by every build of its tag, so it holds only packages from
 the repositories the distro and target define, as the reference compose,
 which has none of the build's inputs, names them, and from the mirrors the
 OperatorConfig shares: a build cannot tell a mirror from a repository of its
-own, so only the cluster's admin can vouch for one. The build's osbuild
-manifest names every source the build used: each file it downloaded must
-come from one of those repositories, without credentials. A source of a kind
-the check does not know might feed the build root, so it makes the build
-private too.
+own, so only the cluster's admin can vouch for one. osbuild's build pipeline
+names every file that goes into a build root. Each is a package the manifest
+says where to download, which must be one of those repositories, without
+credentials, or a file of AIB's own, which the manifest holds. Any other
+makes the build root private. What the build puts in its image alone does
+not reach the build root, so it does not count.
 
 A seed holds build roots, the trees of osbuild's build pipeline, each as a
-layer of its own, and the sources the build downloaded, in layers of whole
-files. No other tree is ever published. Its build roots are the build's own
-and those of the seed it started from, if the same builder made them; past
-MAX_BUILD_ROOTS the least recently published go.
+layer of its own. No other tree is ever published. Its build roots are the
+build's own and those of the seed it started from, if the same builder made
+them; past MAX_BUILD_ROOTS the least recently published go.
 
-A layer of the previous seed is reused, so the registry and the nodes that
-pulled it keep it: a build root the seed keeps, and a sources layer while at
-least half its bytes are sources of this build. Reused layers come first, in
-the previous seed's order, so a node keeps the layers it unpacked; new ones
-follow. The sources no kept layer holds go into one new layer.
+A build root the seed keeps is a layer of the previous seed, so the registry
+and the nodes that pulled it keep it. Kept layers come first, in the previous
+seed's order, so a node keeps the layers it unpacked.
 """
 import hashlib
 import json
@@ -46,16 +44,8 @@ from urllib.parse import unquote, urlsplit
 # One tag serves builds with other packages, such as QM's or another
 # target's, each with a build root of its own.
 MAX_BUILD_ROOTS = 4
-# An image volume stacks every layer; past this many sources layers the
-# sources are packed afresh into one.
-MAX_SOURCE_LAYERS = 16
-FILES = "sources/org.osbuild.files"
 # The variables that name the repositories of the distro and target.
 STOCK_REPOS = ["distro_repos", "distro_devel_repos", "distro_debug_repos", "target_repos", "target_build_repos"]
-# Sources that never reach a seed: inline ones come with the manifest, and
-# container images and ostree commits are neither files nor in the build root.
-UNPUBLISHED = {"org.osbuild.inline", "org.osbuild.skopeo", "org.osbuild.skopeo-index", "org.osbuild.containers-storage",
-               "org.osbuild.ostree"}
 
 store, manifest, build_root, reference, shared, previous, builder, aib_image, published, layout = sys.argv[1:]
 blobs = os.path.join(layout, "blobs", "sha256")
@@ -89,46 +79,37 @@ def shown(url):
     return parts._replace(netloc=parts.netloc.rpartition("@")[2], query="", fragment="").geturl()
 
 
-def own_source():
-    """The first source the build did not get from the distro, the target or a shared mirror, or None."""
+def own_file():
+    """The first file in the build root that is neither AIB's nor a package from the distro, the target or a shared mirror, or None."""
     repos = stock_repos() + [urlsplit(url) for url in shared.split()]
-    for name, kind in described["sources"].items():
-        if name in UNPUBLISHED:
+    downloads, aibs_own = (described["sources"][kind]["items"] for kind in ("org.osbuild.curl", "org.osbuild.inline"))
+    build = next(pipeline for pipeline in described["pipelines"] if pipeline["name"] == "build")
+    for name in (name for stage in build["stages"] for files in stage.get("inputs", {}).values() for name in files["references"]):
+        if name in aibs_own:
             continue
-        if name != "org.osbuild.curl":
-            return f"a source of kind {name}"
-        for item in kind["items"].values():
-            url = item if isinstance(item, str) else item["url"]
-            # A query may hold a token.
-            if urlsplit(url).query or isinstance(item, dict) and "secrets" in item:
-                return f"{shown(url)}, which needs credentials"
-            if not any(under(urlsplit(url), repo) for repo in repos):
-                return shown(url)
+        if name not in downloads:
+            return f"{name}, which is neither a package nor a file of AIB's"
+        item = downloads[name]
+        url = item if isinstance(item, str) else item["url"]
+        # A query may hold a token.
+        if urlsplit(url).query or isinstance(item, dict) and "secrets" in item:
+            return f"{shown(url)}, which needs credentials"
+        if not any(under(urlsplit(url), repo) for repo in repos):
+            return shown(url)
     return None
 
 
-own = own_source()
+own = own_file()
 if own:
-    print(f"Private\tthe build used {own}, from outside the repositories of the distro and target and the mirrors the OperatorConfig shares")
+    print(f"Private\tthe build root holds {own}, from outside the repositories of the distro and target and the mirrors the OperatorConfig shares")
     sys.exit(0)
-
-# osbuild fetches only the sources of the pipelines it built.
-sources = {c: os.path.getsize(os.path.join(store, FILES, c))
-           for c in described["sources"]["org.osbuild.curl"]["items"] if os.path.isfile(os.path.join(store, FILES, c))}
 
 before = {"builder": builder, "layers": []}
 if previous:
     with open(os.path.join(previous, "seed.json")) as f:
         before = json.load(f)
 # Build roots another builder made are of no use to this one.
-roots = [layer for layer in before["layers"] if "object" in layer and before["builder"] == builder]
-roots = sorted(roots, key=lambda layer: layer["published"])[max(0, len(roots) + 1 - MAX_BUILD_ROOTS):]
-kept_sources = [layer for layer in before["layers"]
-                if "sources" in layer and 2 * sum(size for c, size in layer["sources"].items() if c in sources) >= sum(layer["sources"].values())]
-if len(kept_sources) >= MAX_SOURCE_LAYERS:
-    kept_sources = []
-held = {c for layer in kept_sources for c in layer["sources"]}
-new = sorted(c for c in sources if c not in held)
+kept = before["layers"][1 - MAX_BUILD_ROOTS:] if before["builder"] == builder else []
 
 
 def pack(directory, names):
@@ -154,18 +135,8 @@ def pack(directory, names):
             "diff_id": "sha256:" + diff_id.hexdigest()}
 
 
-reused = [layer for layer in before["layers"] if layer in roots or layer in kept_sources]
-layers = reused + [{"object": build_root, "published": published}]
-if new:
-    layers.append({"sources": {c: sources[c] for c in new}})
-for layer in layers:
-    if "digest" in layer:
-        continue
-    if "object" in layer:
-        layer |= pack(store, ["--no-recursion", "objects", f"objects/{layer['object']}",
-                              "--recursion", f"objects/{layer['object']}/object.info", f"objects/{layer['object']}/data"])
-    else:
-        layer |= pack(store, ["--no-recursion", "sources", FILES, *(f"{FILES}/{c}" for c in layer["sources"])])
+layers = kept + [{"object": build_root, "published": published} | pack(store, [
+    "--no-recursion", "objects", f"objects/{build_root}", "--recursion", f"objects/{build_root}/object.info", f"objects/{build_root}/data"])]
 seed = {"builder": builder, "aib_image": aib_image, "published": published, "layers": layers}
 with tempfile.TemporaryDirectory() as meta:
     with open(os.path.join(meta, "seed.json"), "w") as f:
@@ -199,6 +170,5 @@ with open(os.path.join(layout, "index.json"), "w") as f:
     json.dump({"schemaVersion": 2, "manifests": [image]}, f)
 with open(os.path.join(layout, "oci-layout"), "w") as f:
     json.dump({"imageLayoutVersion": "1.0.0"}, f)
-print(f"seed: {sum('object' in layer for layer in layers)} build roots in {len(image_layers)} layers, {len(reused)} reused; "
-      f"{sum(layer['size'] for layer in image_layers if layer not in reused)} new bytes", file=sys.stderr)
+print(f"seed: {len(layers)} build roots, {len(kept)} kept; {layers[-1]['size']} new bytes", file=sys.stderr)
 print("packed")

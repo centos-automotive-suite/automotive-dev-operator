@@ -163,7 +163,6 @@ func makeSeed(t *testing.T, seedBuilder string) string {
 		filepath.Join(seed, "objects", seedObject, "data", "tree", "usr", "bin", "sudo"): "sudo",
 		filepath.Join(seed, "objects", seedRPMs, "object.info"):                          "{}",
 		filepath.Join(seed, "objects", seedRPMs, "data", "tree", "etc", "os-release"):    "ID=autosd",
-		filepath.Join(seed, "sources", "org.osbuild.files", "sha256:aa"):                 "RPM:sudo\tsudo-1.9.15-1.el10.x86_64",
 	})
 	return seed
 }
@@ -186,8 +185,7 @@ func runSeedScript(t *testing.T, body string, env ...string) string {
 
 // osbuild locks and touches every object it loads, so a build cannot read the
 // read-only seed in place. Each seeded object gets its own lock and info in
-// the build's store and links its tree from the seed; the RPMs are copied,
-// because the files input hard-links them into the build.
+// the build's store and links its tree from the seed.
 func TestLinkSeedLinksEverySeededObject(t *testing.T) {
 	seed, build := makeSeed(t, builder), t.TempDir()
 	out := runSeedScript(t, `link_seed && printf '%s|%s' "$SEED_RESULT" "$SEED_MESSAGE" > "$BUILD_DIR/result"`,
@@ -206,10 +204,6 @@ func TestLinkSeedLinksEverySeededObject(t *testing.T) {
 			t.Errorf("object %s has no info of its own: %v", id[:8], err)
 		}
 	}
-	source, err := os.Lstat(filepath.Join(store, "sources", "org.osbuild.files", "sha256:aa"))
-	if err != nil || !source.Mode().IsRegular() {
-		t.Errorf("seeded RPM is not a copy in the build's store: %v %v", source, err)
-	}
 	result, _ := os.ReadFile(filepath.Join(build, "result"))
 	if string(result) != "Offered|" {
 		t.Fatalf("result = %q, want Offered with no message\n%s", result, out)
@@ -217,17 +211,13 @@ func TestLinkSeedLinksEverySeededObject(t *testing.T) {
 }
 
 // A seed's trees are only as good as the osbuild and AIB that built them, so
-// a build running others ignores them and says why. Its sources are named by
-// their checksum and serve any builder.
+// a build running others ignores them and says why.
 func TestLinkSeedRejectsAnotherBuilder(t *testing.T) {
 	seed, build := makeSeed(t, "automotive-image-builder-1.3.7-1.el10.noarch osbuild-192-1.el10.x86_64"), t.TempDir()
 	out := runSeedScript(t, `link_seed && printf '%s|%s' "$SEED_RESULT" "$SEED_MESSAGE" > "$BUILD_DIR/result"`,
 		"SEED_REF=registry/builds/aib-seed@sha256:"+strings.Repeat("b", 64), "SEED_PATH="+seed, "BUILD_DIR="+build, "PATH="+fakeTools(t)+":"+os.Getenv("PATH"))
 	if entries, _ := os.ReadDir(filepath.Join(build, "osbuild_store", "objects")); len(entries) != 0 {
 		t.Errorf("objects of a rejected seed were linked: %v", entries)
-	}
-	if source, err := os.Lstat(filepath.Join(build, "osbuild_store", "sources", "org.osbuild.files", "sha256:aa")); err != nil || !source.Mode().IsRegular() {
-		t.Errorf("the sources of a rejected seed, named by checksum, were not copied: %v %v", source, err)
 	}
 	result, _ := os.ReadFile(filepath.Join(build, "result"))
 	if !strings.HasPrefix(string(result), "Rejected|") || !strings.Contains(string(result), "osbuild-192-1.el10.x86_64") || !strings.Contains(string(result), "osbuild-193-1.el10.x86_64") {
@@ -404,65 +394,108 @@ func stockVariables() string {
 	return string(variables) + "\n"
 }
 
-// withSource adds an item to a source of a build's osbuild manifest.
-func withSource(t *testing.T, build, kind, checksum string, item any) {
+// osbuildManifest is the part of an osbuild manifest the seed steps read.
+type osbuildManifest struct {
+	Version   string            `json:"version"`
+	Pipelines []osbuildPipeline `json:"pipelines"`
+	Sources   map[string]struct {
+		Items map[string]any `json:"items"`
+	} `json:"sources"`
+}
+
+type osbuildPipeline struct {
+	Name   string         `json:"name"`
+	Stages []osbuildStage `json:"stages"`
+}
+
+type osbuildStage struct {
+	Type   string                  `json:"type"`
+	ID     string                  `json:"id"`
+	Inputs map[string]osbuildInput `json:"inputs,omitempty"`
+}
+
+type osbuildInput struct {
+	Origin     string         `json:"origin"`
+	References map[string]any `json:"references"`
+}
+
+// withFile has the first stage of a pipeline in a build's manifest take a file
+// from a source of the given kind.
+func withFile(t *testing.T, build, pipeline, kind string, item any) {
 	t.Helper()
 	path := filepath.Join(build, "image.json")
-	var manifest map[string]any
+	var manifest osbuildManifest
 	if raw, err := os.ReadFile(path); err != nil || json.Unmarshal(raw, &manifest) != nil {
 		t.Fatalf("image.json: %v", err)
 	}
-	sources := manifest["sources"].(map[string]any)
-	if _, ok := sources[kind]; !ok {
-		sources[kind] = map[string]any{"items": map[string]any{}}
+	name := "sha256:" + strings.Repeat("f", 64)
+	source := manifest.Sources[kind]
+	if source.Items == nil {
+		source.Items = map[string]any{}
 	}
-	sources[kind].(map[string]any)["items"].(map[string]any)[checksum] = item
-	raw, _ := json.Marshal(manifest)
+	source.Items[name] = item
+	manifest.Sources[kind] = source
+	i := slices.IndexFunc(manifest.Pipelines, func(p osbuildPipeline) bool { return p.Name == pipeline })
+	manifest.Pipelines[i].Stages[0].Inputs["packages"].References[name] = map[string]any{}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeFiles(t, map[string]string{path: string(raw)})
 }
 
 // builtStore is a build directory after osbuild ran: the manifest, as osbuild
-// --inspect shows it, and the store. The store holds the build root, the
-// tree of the build pipeline, named by the pipeline's last stage, the trees
-// of the pipelines after it, the key pipelines' among them, a tree and a
-// source an earlier seed brought, and the sources the manifest names, each
-// "RPM:NAME<tab>NEVRA" from the distro's repository or, for an inline
-// source, text.
-func builtStore(t *testing.T, buildRoot string, sources map[string]string) string {
+// --inspect shows it, and the store. The build pipeline installs a package of
+// the distro and a file AIB brings; the rootfs pipeline also installs one from
+// a repository of the build's own. The store holds the build root, named by
+// the build pipeline's last stage, the trees of the pipelines after it, the
+// key pipelines' among them, a tree an earlier seed brought, and the packages.
+func builtStore(t *testing.T, buildRoot string) string {
 	t.Helper()
 	build := t.TempDir()
 	store := filepath.Join(build, "osbuild_store")
-	curl, inline := map[string]any{}, map[string]any{}
 	files := map[string]string{
 		filepath.Join(store, "objects", buildRoot, "object.info"):                        "{}",
 		filepath.Join(store, "objects", buildRoot, "data", "tree", "usr", "bin", "sudo"): "sudo built for " + t.Name(),
 		filepath.Join(store, "objects", staleTree, "object.info"):                        "{}",
 		filepath.Join(store, "objects", staleTree, "data", "tree", "etc", "os-release"):  "ID=old",
-		filepath.Join(store, "sources", "org.osbuild.files", "sha256:dead"):              "RPM:old\told-1-1.el10.noarch",
+		filepath.Join(store, "sources", "org.osbuild.files", "sha256:aa"):                "sudo",
+		filepath.Join(store, "sources", "org.osbuild.files", "sha256:bb"):                "mine",
 	}
-	pipelines := []any{map[string]any{"name": "build", "stages": []any{
-		map[string]any{"type": "org.osbuild.rpm", "id": strings.Repeat("0", 64)}, map[string]any{"type": "org.osbuild.mkdir", "id": buildRoot},
+	install := func(id string, packages ...string) osbuildStage {
+		references := map[string]any{}
+		for _, name := range packages {
+			references[name] = map[string]any{}
+		}
+		return osbuildStage{Type: "org.osbuild.rpm", ID: id, Inputs: map[string]osbuildInput{"packages": {Origin: "org.osbuild.source", References: references}}}
+	}
+	helper := map[string]osbuildInput{"inlinefile": {Origin: "org.osbuild.source", References: map[string]any{"sha256:ee": map[string]any{}}}}
+	manifest := map[string]any{
+		"version": "2",
+		"sources": map[string]any{
+			"org.osbuild.curl": map[string]any{"items": map[string]any{
+				"sha256:aa": distroRepo + "Packages/sudo-1.9.15-1.el10.x86_64.rpm",
+				"sha256:bb": "https://mine.example.com/rpms/mine-1-1.x86_64.rpm",
+			}},
+			"org.osbuild.inline": map[string]any{"items": map[string]any{"sha256:ee": map[string]any{"encoding": "base64", "data": ""}}},
+		},
+	}
+	pipelines := []osbuildPipeline{{Name: "build", Stages: []osbuildStage{
+		install(strings.Repeat("0", 64), "sha256:aa"),
+		{Type: "org.osbuild.copy", ID: strings.Repeat("1", 64), Inputs: helper},
+		{Type: "org.osbuild.mkdir", ID: buildRoot},
 	}}}
 	for _, name := range slices.Sorted(maps.Keys(laterTrees)) {
-		id := laterTrees[name]
-		pipelines = append(pipelines, map[string]any{"name": name, "build": "name:build", "stages": []any{map[string]any{"type": "org.osbuild.copy", "id": id}}})
-		files[filepath.Join(store, "objects", id, "object.info")] = "{}"
-		files[filepath.Join(store, "objects", id, "data", "tree", name)] = "made by " + name
+		pipelines = append(pipelines, osbuildPipeline{Name: name, Stages: []osbuildStage{install(laterTrees[name], "sha256:aa", "sha256:bb")}})
+		files[filepath.Join(store, "objects", laterTrees[name], "object.info")] = "{}"
+		files[filepath.Join(store, "objects", laterTrees[name], "data", "tree", name)] = "made by " + name
 	}
-	for checksum, content := range sources {
-		files[filepath.Join(store, "sources", "org.osbuild.files", checksum)] = content
-		if strings.HasPrefix(content, "RPM:") {
-			curl[checksum] = distroRepo + "Packages/" + strings.TrimPrefix(checksum, "sha256:") + ".rpm"
-		} else {
-			inline[checksum] = map[string]any{"encoding": "base64", "data": ""}
-		}
+	manifest["pipelines"] = pipelines
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
 	}
-	manifest, _ := json.Marshal(map[string]any{
-		"version":   "2",
-		"pipelines": pipelines,
-		"sources":   map[string]any{"org.osbuild.curl": map[string]any{"items": curl}, "org.osbuild.inline": map[string]any{"items": inline}},
-	})
-	files[filepath.Join(build, "image.json")] = string(manifest)
+	files[filepath.Join(build, "image.json")] = string(raw)
 	writeFiles(t, files)
 	if err := os.Chmod(filepath.Join(store, "objects", buildRoot, "data", "tree", "usr", "bin", "sudo"), 0o755|os.ModeSetuid); err != nil {
 		t.Fatal(err)
@@ -687,10 +720,9 @@ type seedDescription struct {
 	AIBImage  string `json:"aib_image"`
 	Published string `json:"published"`
 	Layers    []struct {
-		Digest    string           `json:"digest"`
-		Object    string           `json:"object"`
-		Published string           `json:"published"`
-		Sources   map[string]int64 `json:"sources"`
+		Digest    string `json:"digest"`
+		Object    string `json:"object"`
+		Published string `json:"published"`
 	} `json:"layers"`
 }
 
@@ -707,9 +739,7 @@ func describedSeed(t *testing.T, mount string) seedDescription {
 func (d seedDescription) buildRoots() []string {
 	var roots []string
 	for _, layer := range d.Layers {
-		if layer.Object != "" {
-			roots = append(roots, layer.Object)
-		}
+		roots = append(roots, layer.Object)
 	}
 	return roots
 }
@@ -722,61 +752,36 @@ func layerDigests(manifest ociManifest) []string {
 	return digests
 }
 
-const (
-	sudoRPM    = "RPM:sudo\tsudo-1.9.15-1.el10.x86_64"
-	newSudoRPM = "RPM:sudo\tsudo-1.9.17-1.el10.x86_64"
-	tmuxRPM    = "RPM:tmux\ttmux-3.4-1.el10.x86_64"
-	inlineUnit = "[Unit]\nDescription=an inline source\n"
-	seedRepo   = "registry/builds/aib-seed@"
-)
-
-// The kernel package dwarfs the others, as it does in a real seed.
-var kernelRPM = "RPM:kernel\tkernel-6.12.0-1.el10.x86_64\n" + strings.Repeat("k", 64<<10)
+const seedRepo = "registry/builds/aib-seed@"
 
 // A seed is an OCI image whose layers lay out an osbuild store: the build
-// root, the tree of osbuild's build pipeline, as a layer of its own, the
-// sources the build downloaded in a layer of whole files, and seed.json last.
-// No other tree is ever published, the key pipelines' least of all, nor
-// sources the build did not use, nor inline sources, which come with the
-// manifest. Owners are numeric and setuid bits survive.
+// root, the tree of osbuild's build pipeline, as a layer of its own, and
+// seed.json last. No other tree is ever published, the key pipelines' least of
+// all, nor the packages, which a build downloads in seconds. Owners are numeric
+// and setuid bits survive.
 func TestPublishSeedHoldsOnlyTheBuildRoot(t *testing.T) {
 	registry := newSeedRegistry(t)
-	build := builtStore(t, seedObject, map[string]string{"sha256:aa": sudoRPM, "sha256:kk": kernelRPM, "sha256:ee": inlineUnit})
-	publication := publishSeed(t, build, offeredSeed{}, builder, "2026-12-10T03:00:00Z")
+	publication := publishSeed(t, builtStore(t, seedObject), offeredSeed{}, builder, "2026-12-10T03:00:00Z")
 	if publication.layout == "" {
-		t.Fatal("a first seed was not pushed")
+		t.Fatalf("a first seed was not pushed\n%s", publication.log)
 	}
 	digest, manifest, _ := registry.push(t, publication.layout)
 	if publication.result != "Published" || publication.ref != seedRepo+digest || publication.message != "" {
 		t.Errorf("publication = %+v, want Published with the pushed digest %s", publication, digest)
 	}
-	if len(manifest.Layers) != 3 {
-		t.Fatalf("layers = %d, want the build root, the sources and seed.json", len(manifest.Layers))
+	if len(manifest.Layers) != 2 {
+		t.Fatalf("layers = %d, want the build root and seed.json", len(manifest.Layers))
 	}
-	for _, layer := range manifest.Layers {
-		for name := range registry.entries(t, layer.Digest) {
-			for pipeline, id := range laterTrees {
-				if strings.Contains(name, id) {
-					t.Errorf("the %s tree is in the seed: %s", pipeline, name)
-				}
-			}
-			if name != "objects" && !strings.HasPrefix(name, "objects/"+seedObject) && !strings.HasPrefix(name, "sources") && name != "seed.json" {
-				t.Errorf("layer %s holds %s, which is not the build root", layer.Digest[:15], name)
-			}
-		}
+	tree := "objects/" + seedObject
+	object := registry.entries(t, manifest.Layers[0].Digest)
+	want := []string{"objects", tree, tree + "/data", tree + "/data/tree", tree + "/data/tree/usr", tree + "/data/tree/usr/bin", tree + "/data/tree/usr/bin/sudo", tree + "/object.info"}
+	if got := slices.Sorted(maps.Keys(object)); !slices.Equal(got, want) {
+		t.Errorf("build root layer = %v, want %v", got, want)
 	}
-	object, sources := registry.entries(t, manifest.Layers[0].Digest), registry.entries(t, manifest.Layers[1].Digest)
-	if mode, ok := object["objects/"+seedObject+"/data/tree/usr/bin/sudo"]; !ok || mode&0o7777 != 0o4755 {
-		t.Errorf("build root layer: sudo mode %o (present %t), want 4755: %v", mode, ok, object)
+	if mode := object[tree+"/data/tree/usr/bin/sudo"]; mode&0o7777 != 0o4755 {
+		t.Errorf("sudo mode = %o, want 4755", mode)
 	}
-	if _, ok := object["objects/"+seedObject+"/object.info"]; !ok {
-		t.Errorf("build root layer lacks object.info: %v", object)
-	}
-	wantSources := []string{"sources", "sources/org.osbuild.files", "sources/org.osbuild.files/sha256:aa", "sources/org.osbuild.files/sha256:kk"}
-	if got := slices.Sorted(maps.Keys(sources)); !slices.Equal(got, wantSources) {
-		t.Errorf("sources layer = %v, want %v", got, wantSources)
-	}
-	if got := slices.Collect(maps.Keys(registry.entries(t, manifest.Layers[2].Digest))); !slices.Equal(got, []string{"seed.json"}) {
+	if got := slices.Collect(maps.Keys(registry.entries(t, manifest.Layers[1].Digest))); !slices.Equal(got, []string{"seed.json"}) {
 		t.Errorf("last layer = %v, want seed.json", got)
 	}
 
@@ -784,9 +789,9 @@ func TestPublishSeedHoldsOnlyTheBuildRoot(t *testing.T) {
 	if description.Builder != builder || description.AIBImage != "registry/aib@sha256:"+strings.Repeat("a", 64) || description.Published != "2026-12-10T03:00:00Z" {
 		t.Errorf("seed.json = %+v", description)
 	}
-	if len(description.Layers) != 2 || description.Layers[0].Object != seedObject || description.Layers[0].Published != "2026-12-10T03:00:00Z" ||
-		description.Layers[0].Digest != manifest.Layers[0].Digest || description.Layers[1].Digest != manifest.Layers[1].Digest || len(description.Layers[1].Sources) != 2 {
-		t.Errorf("seed.json layers = %+v, want the build root and the sources layer by digest", description.Layers)
+	if len(description.Layers) != 1 || description.Layers[0].Object != seedObject || description.Layers[0].Published != "2026-12-10T03:00:00Z" ||
+		description.Layers[0].Digest != manifest.Layers[0].Digest {
+		t.Errorf("seed.json layers = %+v, want the build root by digest", description.Layers)
 	}
 }
 
@@ -798,7 +803,6 @@ func TestPublishSeedHoldsOnlyTheBuildRoot(t *testing.T) {
 // in their order, so a node reuses the layers it unpacked.
 func TestPublishSeedAddsItsBuildRoot(t *testing.T) {
 	registry := newSeedRegistry(t)
-	sources := map[string]string{"sha256:aa": sudoRPM, "sha256:kk": kernelRPM, "sha256:ee": inlineUnit}
 	var offered offeredSeed
 	var previous []string
 	layerOf := map[string]string{}
@@ -806,7 +810,7 @@ func TestPublishSeedAddsItsBuildRoot(t *testing.T) {
 	for i := range 6 {
 		root := strings.Repeat(strconv.Itoa(i+1), 64)
 		roots = append(roots, root)
-		publication := publishSeed(t, builtStore(t, root, sources), offered, builder, fmt.Sprintf("2026-12-1%dT03:00:00Z", i))
+		publication := publishSeed(t, builtStore(t, root), offered, builder, fmt.Sprintf("2026-12-1%dT03:00:00Z", i))
 		if publication.layout == "" {
 			t.Fatalf("build %d missed the seed but published nothing", i+1)
 		}
@@ -832,7 +836,7 @@ func TestPublishSeedAddsItsBuildRoot(t *testing.T) {
 			}
 			if layer.Object == root {
 				layerOf[root] = layer.Digest
-			} else if layer.Object != "" && layer.Digest != layerOf[layer.Object] {
+			} else if layer.Digest != layerOf[layer.Object] {
 				t.Errorf("build %d: build root %s changed layers", i+1, layer.Object[:8])
 			}
 		}
@@ -844,42 +848,27 @@ func TestPublishSeedAddsItsBuildRoot(t *testing.T) {
 // A build root a seed holds was published by a build with the same
 // packages, so a build that finds its own in the seed publishes nothing.
 // A seed another builder made holds build roots this build cannot use, so
-// it drops them but keeps the sources, named by checksum. A sources layer is
-// kept while at least half its bytes are sources of the build.
+// it drops them.
 func TestPublishSeedFromTheOfferedSeed(t *testing.T) {
 	registry := newSeedRegistry(t)
-	first := builtStore(t, seedObject, map[string]string{"sha256:aa": sudoRPM, "sha256:kk": kernelRPM, "sha256:ee": inlineUnit})
-	firstDigest, firstManifest, _ := registry.push(t, publishSeed(t, first, offeredSeed{}, builder, "2026-12-10T03:00:00Z").layout)
+	firstDigest, firstManifest, _ := registry.push(t, publishSeed(t, builtStore(t, seedObject), offeredSeed{}, builder, "2026-12-10T03:00:00Z").layout)
 	mount := registry.mount(t, firstManifest)
-	buildRootLayer, sourcesLayer := firstManifest.Layers[0].Digest, firstManifest.Layers[1].Digest
+	first := firstManifest.Layers[0].Digest
 	otherBuilder := "automotive-image-builder-1.4.0-1.el10.noarch osbuild-194-1.el10.x86_64"
 	otherRoot := strings.Repeat("c", 64)
 
 	for _, tc := range []struct {
 		name, buildRoot, builder, result string
-		sources                          map[string]string
-		// kept are the first seed's layers the new one names; packed the
-		// sources the new layer holds.
-		kept          []string
-		packedSources []string
-		wantRoots     []string
-		wantNothing   bool
+		// wantRoots are the build roots of the seed the build publishes, if any.
+		wantRoots []string
 	}{
-		{name: "build root held", buildRoot: seedObject, builder: builder, result: "Offered",
-			sources: map[string]string{"sha256:aa": sudoRPM, "sha256:kk": kernelRPM}, wantNothing: true},
-		{name: "a package moved on", buildRoot: otherRoot, builder: builder, result: "Offered",
-			sources: map[string]string{"sha256:a2": newSudoRPM, "sha256:kk": kernelRPM, "sha256:ee": inlineUnit},
-			kept:    []string{buildRootLayer, sourcesLayer}, packedSources: []string{"sha256:a2"}, wantRoots: []string{seedObject, otherRoot}},
-		{name: "most of the sources layer unused", buildRoot: otherRoot, builder: builder, result: "Offered",
-			sources: map[string]string{"sha256:aa": sudoRPM, "sha256:tt": tmuxRPM, "sha256:ee": inlineUnit},
-			kept:    []string{buildRootLayer}, packedSources: []string{"sha256:aa", "sha256:tt"}, wantRoots: []string{seedObject, otherRoot}},
-		{name: "another builder", buildRoot: seedObject, builder: otherBuilder, result: "Rejected",
-			sources: map[string]string{"sha256:aa": sudoRPM, "sha256:kk": kernelRPM, "sha256:ee": inlineUnit},
-			kept:    []string{sourcesLayer}, wantRoots: []string{seedObject}},
+		{name: "build root held", buildRoot: seedObject, builder: builder, result: "Offered"},
+		{name: "build root missed", buildRoot: otherRoot, builder: builder, result: "Offered", wantRoots: []string{seedObject, otherRoot}},
+		{name: "another builder", buildRoot: seedObject, builder: otherBuilder, result: "Rejected", wantRoots: []string{seedObject}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			publication := publishSeed(t, builtStore(t, tc.buildRoot, tc.sources), offeredSeed{ref: seedRepo + firstDigest, path: mount, result: tc.result}, tc.builder, "2026-12-11T03:00:00Z")
-			if tc.wantNothing {
+			publication := publishSeed(t, builtStore(t, tc.buildRoot), offeredSeed{ref: seedRepo + firstDigest, path: mount, result: tc.result}, tc.builder, "2026-12-11T03:00:00Z")
+			if tc.wantRoots == nil {
 				// The build root came from the seed: there is nothing to publish.
 				if publication.layout != "" || publication.ref != "" || publication.result != "Reused" {
 					t.Fatalf("publication %+v (pushed %t), want Reused and nothing pushed", publication, publication.layout != "")
@@ -893,31 +882,11 @@ func TestPublishSeedFromTheOfferedSeed(t *testing.T) {
 			if publication.result != "Published" || publication.ref != seedRepo+digest {
 				t.Errorf("publication = %+v, want Published with %s", publication, digest)
 			}
-			layers := layerDigests(manifest)
-			if !slices.Equal(layers[:len(tc.kept)], tc.kept) {
-				t.Errorf("layers = %v, want the kept ones first, in the first seed's order: %v", layers, tc.kept)
-			}
-			for _, old := range []string{buildRootLayer, sourcesLayer} {
-				if slices.Contains(layers, old) != slices.Contains(tc.kept, old) {
-					t.Errorf("layer %s kept: %t, want %t", old[:15], slices.Contains(layers, old), slices.Contains(tc.kept, old))
-				}
-				if slices.Contains(brought, old) {
-					t.Errorf("layer %s of the first seed was pushed again", old[:15])
-				}
-			}
-			description := describedSeed(t, registry.mount(t, manifest))
-			if got := description.buildRoots(); !slices.Equal(got, tc.wantRoots) {
+			if got := describedSeed(t, registry.mount(t, manifest)).buildRoots(); !slices.Equal(got, tc.wantRoots) {
 				t.Errorf("build roots = %v, want %v", got, tc.wantRoots)
 			}
-			var packedSources []string
-			for _, layer := range description.Layers {
-				if !slices.Contains(tc.kept, layer.Digest) {
-					packedSources = append(packedSources, slices.Collect(maps.Keys(layer.Sources))...)
-				}
-			}
-			slices.Sort(packedSources)
-			if !slices.Equal(packedSources, tc.packedSources) {
-				t.Errorf("packed sources %v, want %v", packedSources, tc.packedSources)
+			if kept := slices.Contains(layerDigests(manifest), first); kept != (tc.builder == builder) || slices.Contains(brought, first) {
+				t.Errorf("the first seed's build root kept: %t, pushed again: %t", kept, slices.Contains(brought, first))
 			}
 		})
 	}
@@ -926,7 +895,7 @@ func TestPublishSeedFromTheOfferedSeed(t *testing.T) {
 // The image is built before the seed is published, so a seed that cannot be
 // pushed leaves the build as it was, publishes nothing and reports why.
 func TestPublishSeedFailureOnlyWarns(t *testing.T) {
-	build := builtStore(t, seedObject, map[string]string{"sha256:aa": sudoRPM})
+	build := builtStore(t, seedObject)
 	out := runSeedScript(t, `log_elapsed() { :; }
 seed_builder() { echo "$TEST_BUILDER"; }
 create_service_account_auth() { : > "$2"; }
@@ -946,12 +915,13 @@ printf 'publication: %s\n' "${SEED_PUBLICATION:-null}"`,
 	}
 }
 
-// A seed is shared by every build of its tag, so it holds only packages from
-// the repositories the distro and target define. A build that downloads any
-// file from elsewhere, such as an OCI or workspace repository, a repository
-// of its own or one that needs credentials, publishes nothing but may still
-// use the seed. So does a build with a source a seed check does not know,
-// which might feed its build root. Container images never reach a seed.
+// A seed is shared by every build of its tag, so a build root holds only
+// packages from the repositories the distro and target define, and files of
+// AIB's, which come with the manifest. One that holds any other file, such as a
+// package from an OCI or workspace repository, from a repository of the
+// build's own or from one that needs credentials, is not published, but the
+// build may still use the seed. Neither is one with a file from a source, or
+// a pipeline, the check does not know.
 func TestPublishSeedOnlyFromTheDistroAndTarget(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind string
@@ -961,7 +931,7 @@ func TestPublishSeedOnlyFromTheDistroAndTarget(t *testing.T) {
 		{name: "distro repository", kind: "org.osbuild.curl", item: distroRepo + "Packages/l/libstdc%2B%2B-14.2.1-1.el10.x86_64.rpm", published: true},
 		{name: "target repository", kind: "org.osbuild.curl", item: targetRepo + "pi4-firmware-blob-1-1.noarch.rpm", published: true},
 		{name: "distro debug repository", kind: "org.osbuild.curl", item: "https://autosd.example.com/AutoSD/x86_64/debug/Packages/gdb-debuginfo.rpm", published: true},
-		{name: "container image", kind: "org.osbuild.skopeo", item: map[string]any{"image": map[string]any{"name": "quay.io/me/app", "digest": "sha256:" + strings.Repeat("d", 64)}}, published: true},
+		{name: "file of AIB's", kind: "org.osbuild.inline", item: map[string]any{"encoding": "base64", "data": ""}, published: true},
 		{name: "OCI repository", kind: "org.osbuild.curl", item: "file:///extra-repos/oci-repo/Packages/mine-1-1.x86_64.rpm"},
 		{name: "workspace repository", kind: "org.osbuild.curl", item: "http://10.0.0.1:8080/mine-1-1.x86_64.rpm"},
 		{name: "own repository on the distro's host", kind: "org.osbuild.curl", item: "https://autosd.example.com/private/mine-1-1.x86_64.rpm"},
@@ -971,26 +941,49 @@ func TestPublishSeedOnlyFromTheDistroAndTarget(t *testing.T) {
 		{name: "entitled repository", kind: "org.osbuild.curl", item: map[string]any{"url": distroRepo + "Packages/mine-1-1.x86_64.rpm", "secrets": map[string]any{"name": "org.osbuild.rhsm"}}},
 		{name: "distro repository with a token", kind: "org.osbuild.curl", item: distroRepo + "Packages/mine-1-1.x86_64.rpm?token=s3cr3t"},
 		{name: "repository that needs no URL", kind: "org.osbuild.librepo", item: map[string]any{"path": "Packages/mine-1-1.x86_64.rpm", "mirror": "rhivos"}},
+		{name: "container image", kind: "org.osbuild.skopeo", item: map[string]any{"image": map[string]any{"name": "quay.io/me/app", "digest": "sha256:" + strings.Repeat("d", 64)}}},
 		{name: "long URL", kind: "org.osbuild.curl", item: "https://mine.example.com/" + strings.Repeat("p", 4000) + ".rpm"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			build := builtStore(t, seedObject, map[string]string{"sha256:aa": sudoRPM})
-			withSource(t, build, tc.kind, "sha256:"+strings.Repeat("f", 64), tc.item)
+			build := builtStore(t, seedObject)
+			withFile(t, build, "build", tc.kind, tc.item)
 			publication := publishSeed(t, build, offeredSeed{}, builder, "2026-12-10T03:00:00Z")
 			if got := publication.layout != "" && publication.ref != ""; got != tc.published {
 				t.Fatalf("published %q (pushed %t), want published %t\n%s", publication.ref, publication.layout != "", tc.published, publication.log)
 			}
-			if !tc.published && (!strings.Contains(publication.log, "seed: not published: the build used") || strings.Contains(publication.log, "WARNING")) {
+			if !tc.published && (!strings.Contains(publication.log, "seed: not published: the build root holds ") || strings.Contains(publication.log, "WARNING")) {
 				t.Errorf("a build with a repository of its own failed to publish instead of declining:\n%s", publication.log)
 			}
 			wantResult := map[bool]string{true: "Published", false: "Private"}[tc.published]
-			if publication.result != wantResult || !tc.published && !strings.HasPrefix(publication.message, "the build used ") {
-				t.Errorf("publication = %+v, want %s and, unless published, the source it used", publication, wantResult)
+			if publication.result != wantResult || !tc.published && !strings.HasPrefix(publication.message, "the build root holds ") {
+				t.Errorf("publication = %+v, want %s and, unless published, the file it holds", publication, wantResult)
 			}
 			// The message is a task result, and a step's results share
 			// Tekton's 4 KiB termination message.
 			if len(publication.message) > maxSeedMessage {
 				t.Errorf("message is %d bytes, want at most %d", len(publication.message), maxSeedMessage)
+			}
+		})
+	}
+}
+
+// What a build puts in its image alone never reaches its build root, so a
+// build with packages or containers of its own there still publishes: with
+// the same build pipeline, its build root is that of any other build.
+func TestPublishSeedOfABuildWithItsOwnRepository(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind string
+		item       any
+	}{
+		{name: "package", kind: "org.osbuild.curl", item: "https://mine.example.com/rpms/mine-2-1.x86_64.rpm"},
+		{name: "package that needs credentials", kind: "org.osbuild.curl", item: map[string]any{"url": "https://mine.example.com/rpms/mine-2-1.x86_64.rpm?token=s3cr3t", "secrets": map[string]any{"name": "org.osbuild.mtls"}}},
+		{name: "container image", kind: "org.osbuild.skopeo", item: map[string]any{"image": map[string]any{"name": "quay.io/me/app", "digest": "sha256:" + strings.Repeat("d", 64)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			build := builtStore(t, seedObject)
+			withFile(t, build, "rootfs", tc.kind, tc.item)
+			if publication := publishSeed(t, build, offeredSeed{}, builder, "2026-12-10T03:00:00Z"); publication.result != "Published" || publication.layout == "" {
+				t.Errorf("publication = %+v, want Published", publication)
 			}
 		})
 	}
@@ -1009,11 +1002,11 @@ func TestPrivateSourceHidesCredentials(t *testing.T) {
 		{name: "entitled repository", item: map[string]any{"url": url, "secrets": map[string]any{"name": "org.osbuild.mtls"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			build := builtStore(t, seedObject, map[string]string{"sha256:aa": sudoRPM})
-			withSource(t, build, "org.osbuild.curl", "sha256:"+strings.Repeat("f", 64), tc.item)
+			build := builtStore(t, seedObject)
+			withFile(t, build, "build", "org.osbuild.curl", tc.item)
 			publication := publishSeed(t, build, offeredSeed{}, builder, "2026-12-10T03:00:00Z")
-			if publication.result != "Private" || !strings.HasPrefix(publication.message, "the build used https://mine.example.com/rpms/mine-1-1.x86_64.rpm, ") {
-				t.Errorf("publication = %+v, want Private and the source it used", publication)
+			if publication.result != "Private" || !strings.HasPrefix(publication.message, "the build root holds https://mine.example.com/rpms/mine-1-1.x86_64.rpm, ") {
+				t.Errorf("publication = %+v, want Private and the package it holds", publication)
 			}
 			if strings.Contains(publication.message+publication.log, "s3cr3t") {
 				t.Errorf("the build shows the repository's credentials: %q\n%s", publication.message, publication.log)
@@ -1046,8 +1039,8 @@ func TestPublishSeedFromTheSharedRepositories(t *testing.T) {
 		{name: "AIB names no repositories, none shared", item: distroRepo + "Packages/mine-1-1.x86_64.rpm", aibFails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			build := builtStore(t, seedObject, map[string]string{"sha256:aa": sudoRPM})
-			withSource(t, build, "org.osbuild.curl", "sha256:"+strings.Repeat("f", 64), tc.item)
+			build := builtStore(t, seedObject)
+			withFile(t, build, "build", "org.osbuild.curl", tc.item)
 			env := []string{"SEED_REPOSITORIES=" + tc.shared}
 			if tc.aibFails {
 				env = append(env, "TEST_AIB_FAILS=1")
@@ -1056,7 +1049,7 @@ func TestPublishSeedFromTheSharedRepositories(t *testing.T) {
 			if got := publication.layout != "" && publication.ref != ""; got != tc.published {
 				t.Fatalf("published %q (pushed %t), want published %t\n%s", publication.ref, publication.layout != "", tc.published, publication.log)
 			}
-			if !tc.published && !strings.Contains(publication.log, "seed: not published: the build used") {
+			if !tc.published && !strings.Contains(publication.log, "seed: not published: the build root holds ") {
 				t.Errorf("the build did not say why it published nothing:\n%s", publication.log)
 			}
 			if want := map[bool]string{true: "Published", false: "Private"}[tc.published]; publication.result != want {
@@ -1097,8 +1090,7 @@ seed_reference "$TEST_DIR"`,
 // The first build of a tag finds no image there, which is how every seed
 // starts, so skopeo's error for it stays out of the build's log.
 func TestPublishSeedReadsATagNeverPushedQuietly(t *testing.T) {
-	sources := map[string]string{"sha256:aa": sudoRPM, "sha256:kk": kernelRPM}
-	publication := publishSeed(t, builtStore(t, seedObject, sources), offeredSeed{}, builder, "2026-12-11T03:00:00Z")
+	publication := publishSeed(t, builtStore(t, seedObject), offeredSeed{}, builder, "2026-12-11T03:00:00Z")
 	if publication.layout == "" || publication.result != "Published" {
 		t.Fatalf("publication = %+v, want the first seed pushed\n%s", publication, publication.log)
 	}
@@ -1109,15 +1101,14 @@ func TestPublishSeedReadsATagNeverPushedQuietly(t *testing.T) {
 
 // A build adds its build root to the seed it started from, so it pushes only
 // while the tag still names that seed: pushing over a seed another build
-// published since would drop the build root and sources that build added,
+// published since would drop the build root that build added,
 // and builds of a tag's variants that run together would keep dropping each
 // other's. A build that finds the tag moved publishes nothing; a later build,
 // starting from the new seed, adds its build root. A tag that cannot be read
 // may have moved too, so the build publishes nothing and warns why.
 func TestPublishSeedOnlyOverTheSeedItStartedFrom(t *testing.T) {
 	registry := newSeedRegistry(t)
-	sources := map[string]string{"sha256:aa": sudoRPM, "sha256:kk": kernelRPM}
-	first, firstManifest, _ := registry.push(t, publishSeed(t, builtStore(t, seedObject, sources), offeredSeed{}, builder, "2026-12-10T03:00:00Z").layout)
+	first, firstManifest, _ := registry.push(t, publishSeed(t, builtStore(t, seedObject), offeredSeed{}, builder, "2026-12-10T03:00:00Z").layout)
 	offered := offeredSeed{ref: seedRepo + first, path: registry.mount(t, firstManifest), result: "Offered"}
 	const refused = "unauthorized: authentication required"
 	for _, tc := range []struct {
@@ -1132,7 +1123,7 @@ func TestPublishSeedOnlyOverTheSeedItStartedFrom(t *testing.T) {
 		{name: "tag cannot be read", offered: offered, env: []string{"TEST_TAG=", "TEST_TAG_ERROR=" + refused}, result: "Failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			publication := publishSeed(t, builtStore(t, strings.Repeat("c", 64), sources), tc.offered, builder, "2026-12-11T03:00:00Z", tc.env...)
+			publication := publishSeed(t, builtStore(t, strings.Repeat("c", 64)), tc.offered, builder, "2026-12-11T03:00:00Z", tc.env...)
 			if publication.result != tc.result {
 				t.Fatalf("publication = %+v, want %s\n%s", publication, tc.result, publication.log)
 			}
