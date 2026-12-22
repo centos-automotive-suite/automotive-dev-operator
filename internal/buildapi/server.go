@@ -660,13 +660,6 @@ func (a *APIServer) setupInternalRegistryBuild(
 	ctx context.Context, c *gin.Context, k8sClient client.Client,
 	namespace string, req *buildcontract.BuildRequest,
 ) (string, error) {
-	// Validate: internal registry handles the disk push, so exportOci must not be set.
-	// containerPush (and registryCredentials) MAY be set for hybrid builds where
-	// the bootc container is pushed to an external registry.
-	if req.ExportOCI != "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "useInternalRegistry cannot be used with exportOci"})
-		return "", fmt.Errorf("validation error")
-	}
 	if req.Reproducible {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "reproducible builds cannot use internal registry (OCI referrers not supported)"})
 		return "", fmt.Errorf("validation error")
@@ -685,42 +678,34 @@ func (a *APIServer) setupInternalRegistryBuild(
 	if tag == "" && req.InternalRegistryImageName != "" {
 		tag = req.Name
 	}
-	internalRef := func(tag string) (string, error) {
-		if !ociTagPattern.MatchString(tag) {
-			return "", fmt.Errorf("invalid internal registry tag %q: use letters, digits, '_', '.' and '-', at most 128 characters", tag)
-		}
-		return generateRegistryImageRef(defaultInternalRegistryURL, namespace, imageName, tag), nil
+	internalRef := func(tag string) string {
+		return generateRegistryImageRef(defaultInternalRegistryURL, namespace, imageName, tag)
 	}
 
 	// Set concrete URLs based on build mode.
 	// When ContainerPush is already set (hybrid: external container push),
 	// keep it and only generate internal URLs for what's missing.
 	externalContainerPush := req.ContainerPush != ""
-	var err error
 	if req.Mode.IsBootc() && !req.ResolveOnly {
 		if !externalContainerPush {
-			req.ContainerPush, err = internalRef(cmp.Or(tag, "bootc"))
+			req.ContainerPush = internalRef(cmp.Or(tag, "bootc"))
 		}
 		// Flash requires a disk image
 		if req.FlashEnabled {
 			req.BuildDiskImage = true
 		}
-		if err == nil && req.BuildDiskImage {
+		if req.BuildDiskImage {
 			// The disk shares the container's stream, so it needs a tag of its own.
 			diskTag := "disk"
 			if tag != "" {
 				diskTag = tag + "-disk"
 			}
-			req.ExportOCI, err = internalRef(diskTag)
+			req.ExportOCI = internalRef(diskTag)
 		}
 	} else {
 		// Traditional and disk builds push their disk image, and resolutions
 		// in any mode their lockfile, as an OCI artifact.
-		req.ExportOCI, err = internalRef(cmp.Or(tag, "disk"))
-	}
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return "", err
+		req.ExportOCI = internalRef(cmp.Or(tag, "disk"))
 	}
 
 	// Pre-create ImageStream for internal registry pushes.

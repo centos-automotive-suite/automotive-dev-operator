@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -31,9 +30,6 @@ import (
 
 // defaultInternalRegistryURL is an alias for the shared constant.
 const defaultInternalRegistryURL = tasks.DefaultInternalRegistryURL
-
-// ociTagPattern matches a valid OCI image tag.
-var ociTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 
 func generateRegistryImageRef(host, namespace, imageName, tag string) string {
 	return fmt.Sprintf("%s/%s/%s:%s", host, namespace, imageName, tag)
