@@ -19,8 +19,8 @@ package catalog
 import (
 	"bufio"
 	"fmt"
-	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -83,37 +83,13 @@ func runRemove(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	token, err := resolveAuthToken(cmd, server)
-	if err != nil {
-		return err
-	}
-
-	reqURL := fmt.Sprintf("%s/v1/catalog/images/%s", server, name)
-	req, err := http.NewRequest(http.MethodDelete, reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := newHTTPClient(getInsecureSkipTLS(cmd))
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to make request: %w", err)
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to close response body: %v\n", err)
+	token := authToken
+	requestPath := fmt.Sprintf("/v1/catalog/images/%s", url.PathEscape(name))
+	if err := executeRequest(cmd, server, &token, http.MethodDelete, requestPath, nil, nil, nil, http.StatusOK, http.StatusNoContent); err != nil {
+		if isHTTPStatus(err, http.StatusNotFound) {
+			return fmt.Errorf("catalog image %q not found", name)
 		}
-	}()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("catalog image %q not found", name)
-	}
-
-	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("request failed with status %d: %s", resp.StatusCode, string(body))
+		return err
 	}
 
 	clilog.Infoln("✓ Removed successfully")

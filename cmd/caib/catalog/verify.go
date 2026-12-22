@@ -17,11 +17,9 @@ limitations under the License.
 package catalog
 
 import (
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
+	"net/url"
 
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/clilog"
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/config"
@@ -63,45 +61,16 @@ func runVerify(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("server URL required (use --server, CAIB_SERVER, run 'caib login <server-url>' or 'jmp login <endpoint>')")
 	}
 
-	token, err := resolveAuthToken(cmd, server)
-	if err != nil {
-		return err
-	}
-
 	clilog.Infof("Verifying catalog image %q...\n", name)
 
-	reqURL := fmt.Sprintf("%s/v1/catalog/images/%s/verify", server, name)
-	req, err := http.NewRequest(http.MethodPost, reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := newHTTPClient(getInsecureSkipTLS(cmd))
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to make request: %w", err)
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to close response body: %v\n", err)
-		}
-	}()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("catalog image %q not found", name)
-	}
-
-	body, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("request failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
+	token := authToken
 	var result verifyResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return fmt.Errorf("failed to parse response: %w", err)
+	verifyPath := fmt.Sprintf("/v1/catalog/images/%s/verify", url.PathEscape(name))
+	if err := executeRequest(cmd, server, &token, http.MethodPost, verifyPath, nil, nil, &result, http.StatusOK); err != nil {
+		if isHTTPStatus(err, http.StatusNotFound) {
+			return fmt.Errorf("catalog image %q not found", name)
+		}
+		return err
 	}
 
 	if result.Triggered {
@@ -110,34 +79,23 @@ func runVerify(cmd *cobra.Command, args []string) error {
 		clilog.Infof("Note: %s\n", result.Message)
 	}
 
-	// Optionally get updated status
+	// Optionally get updated status. Reuse the token the verification call
+	// settled on so a recovered credential is not resolved from the rejected
+	// cache again.
 	if verifyWait {
-		getURL := fmt.Sprintf("%s/v1/catalog/images/%s", server, name)
-		getReq, _ := http.NewRequest(http.MethodGet, getURL, nil)
-		getReq.Header.Set("Authorization", "Bearer "+token)
-		getResp, err := client.Do(getReq)
-		if err == nil {
-			defer func() {
-				if err := getResp.Body.Close(); err != nil {
-					fmt.Fprintf(os.Stderr, "Warning: failed to close response body: %v\n", err)
-				}
-			}()
-			if getResp.StatusCode == http.StatusOK {
-				getBody, _ := io.ReadAll(getResp.Body)
-				var img CatalogImageResponse
-				if json.Unmarshal(getBody, &img) == nil {
-					clilog.Infoln()
-					clilog.Infof("Registry URL:  %s\n", img.RegistryURL)
-					clilog.Infof("Status:        %s\n", img.Phase)
-					if img.SizeBytes > 0 {
-						sizeMB := float64(img.SizeBytes) / (1024 * 1024)
-						sizeGB := float64(img.SizeBytes) / (1024 * 1024 * 1024)
-						if sizeGB >= 1 {
-							clilog.Infof("Size:          %.1f GB\n", sizeGB)
-						} else {
-							clilog.Infof("Size:          %.1f MB\n", sizeMB)
-						}
-					}
+		var img CatalogImageResponse
+		getPath := fmt.Sprintf("/v1/catalog/images/%s", url.PathEscape(name))
+		if err := executeRequest(cmd, server, &token, http.MethodGet, getPath, nil, nil, &img, http.StatusOK); err == nil {
+			clilog.Infoln()
+			clilog.Infof("Registry URL:  %s\n", img.RegistryURL)
+			clilog.Infof("Status:        %s\n", img.Phase)
+			if img.SizeBytes > 0 {
+				sizeMB := float64(img.SizeBytes) / (1024 * 1024)
+				sizeGB := float64(img.SizeBytes) / (1024 * 1024 * 1024)
+				if sizeGB >= 1 {
+					clilog.Infof("Size:          %.1f GB\n", sizeGB)
+				} else {
+					clilog.Infof("Size:          %.1f MB\n", sizeMB)
 				}
 			}
 		}

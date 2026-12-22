@@ -19,8 +19,8 @@ package catalog
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -54,43 +54,14 @@ func runGet(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("server URL required (use --server, CAIB_SERVER, run 'caib login <server-url>' or 'jmp login <endpoint>')")
 	}
 
-	token, err := resolveAuthToken(cmd, server)
-	if err != nil {
-		return err
-	}
-
-	reqURL := fmt.Sprintf("%s/v1/catalog/images/%s", server, name)
-
-	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := newHTTPClient(getInsecureSkipTLS(cmd))
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to make request: %w", err)
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to close response body: %v\n", err)
+	token := authToken
+	var body json.RawMessage
+	requestPath := fmt.Sprintf("/v1/catalog/images/%s", url.PathEscape(name))
+	if err := executeRequest(cmd, server, &token, http.MethodGet, requestPath, nil, nil, &body, http.StatusOK); err != nil {
+		if isHTTPStatus(err, http.StatusNotFound) {
+			return fmt.Errorf("catalog image %q not found", name)
 		}
-	}()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("catalog image %q not found", name)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("request failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read response: %w", err)
+		return err
 	}
 
 	format := strings.ToLower(strings.TrimSpace(getOutputFormat(cmd)))

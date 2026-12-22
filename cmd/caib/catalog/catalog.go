@@ -17,13 +17,15 @@ limitations under the License.
 package catalog
 
 import (
-	"crypto/tls"
-	"net/http"
+	"context"
+	"errors"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 
 	caibcommon "github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/common"
+	buildapiclient "github.com/centos-automotive-suite/automotive-dev-operator/internal/buildapi/client"
 	"github.com/spf13/cobra"
 )
 
@@ -64,11 +66,28 @@ func addCommonFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&authToken, "token", "", "Bearer token for authentication (env: CAIB_TOKEN)")
 }
 
-// resolveAuthToken finds the token the way other caib commands do: --token,
-// CAIB_TOKEN, the caib login session, then the kubeconfig.
-func resolveAuthToken(cmd *cobra.Command, server string) (string, error) {
-	token := authToken
-	return caibcommon.ResolveAuthToken(server, &token, getInsecureSkipTLS(cmd))
+// executeRequest runs one catalog API request through the shared build API
+// client. The shared client resolves the same credential sources as other caib
+// commands and retries a rejected credential with a different one.
+func executeRequest(
+	cmd *cobra.Command,
+	server string,
+	token *string,
+	method, requestPath string,
+	query url.Values,
+	body, out any,
+	okStatuses ...int,
+) error {
+	return caibcommon.ExecuteWithReauth(server, token, getInsecureSkipTLS(cmd),
+		func(client *buildapiclient.Client) error {
+			return client.DoJSON(context.Background(), method, requestPath, query, body, out, okStatuses...)
+		})
+}
+
+// isHTTPStatus reports whether err is an API response with the given status.
+func isHTTPStatus(err error, status int) bool {
+	var httpErr buildapiclient.HTTPError
+	return errors.As(err, &httpErr) && httpErr.HTTPStatusCode() == status
 }
 
 // getOutputFormat returns the output format from the root command's --output-format flag.
@@ -107,16 +126,4 @@ func envBool(key string) bool {
 		return false
 	}
 	return b
-}
-
-// newHTTPClient creates an HTTP client with optional insecure TLS
-func newHTTPClient(insecureSkipTLS bool) *http.Client {
-	if insecureSkipTLS {
-		return &http.Client{
-			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-			},
-		}
-	}
-	return &http.Client{}
 }
