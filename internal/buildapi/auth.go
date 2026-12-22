@@ -13,7 +13,6 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	watchpkg "k8s.io/apimachinery/pkg/watch"
-	"k8s.io/apiserver/pkg/authentication/authenticator"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -361,7 +360,7 @@ func (a *APIServer) refreshAuthConfig(k8sClient client.Client, namespace string)
 
 	// Config changed - build authenticator outside lock to avoid blocking
 	// concurrent requests on slow network or crypto operations.
-	var authn authenticator.Token
+	var authn *externalAuthenticator
 	if newConfig != nil {
 		var err error
 		authn, err = newJWTAuthenticator(context.Background(), *newConfig)
@@ -374,30 +373,29 @@ func (a *APIServer) refreshAuthConfig(k8sClient client.Client, namespace string)
 	a.authConfigMu.Lock()
 	defer a.authConfigMu.Unlock()
 
-	// Re-check under lock in case another refresh already applied the same config
-	// while authenticator construction was in flight.
-	if authConfigsEqual(a.authConfig, newConfig) {
-		return refs, nil
-	}
-
 	// Config changed - need to recreate authenticator
 	a.log.Info("auth config changed, recreating OIDC authenticator")
 
+	old := a.externalJWT
+	a.externalJWT = authn
 	if newConfig == nil {
 		a.authConfig = nil
-		a.externalJWT = nil
 		a.internalPrefix = ""
-		return refs, nil
+	} else {
+		a.authConfig = newConfig
+		a.internalPrefix = newConfig.Internal.Prefix
+		if newConfig.ClientID != "" {
+			a.oidcClientID = newConfig.ClientID
+		}
 	}
 
-	// Update config fields
-	a.authConfig = newConfig
-	a.internalPrefix = newConfig.Internal.Prefix
-	if newConfig.ClientID != "" {
-		a.oidcClientID = newConfig.ClientID
+	// Drop the server's reference to the superseded authenticator. Its discovery
+	// stops once the requests still using it finish; without this, an issuer
+	// whose discovery fails would keep retrying and logging errors for a config
+	// that is no longer active.
+	if old != nil {
+		old.release()
 	}
-
-	a.externalJWT = authn
 	return refs, nil
 }
 
@@ -420,7 +418,15 @@ func (a *APIServer) authenticateRequest(c *gin.Context) (string, string, *authEr
 	internalJWT := a.internalJWT
 	internalPrefix := a.internalPrefix
 	externalJWT := a.externalJWT
+	if externalJWT != nil {
+		externalJWT.acquire()
+	}
 	a.authConfigMu.RUnlock()
+	if externalJWT != nil {
+		// Keep the authenticator alive until this request finishes, so a config
+		// change cannot stop it mid-authentication.
+		defer externalJWT.release()
+	}
 
 	if internalJWT != nil {
 		authAttempts = append(authAttempts, "internal_jwt")
@@ -435,7 +441,7 @@ func (a *APIServer) authenticateRequest(c *gin.Context) (string, string, *authEr
 
 	if externalJWT != nil {
 		authAttempts = append(authAttempts, "oidc")
-		result := a.authenticateExternalJWT(c, token, externalJWT)
+		result := a.authenticateExternalJWT(c, token, externalJWT.authn)
 		if result.ok {
 			if internalJWT != nil {
 				if err := a.ensureClientTokenSecret(c, result.username, token); err != nil {

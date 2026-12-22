@@ -189,20 +189,23 @@ func authConfigsEqual(a, b *AuthenticationConfiguration) bool {
 
 // newJWTAuthenticator builds an authenticator for each issuer, each of which
 // discovers its provider in the background for as long as its context lasts.
-// The authenticator returned keeps them running for the rest of lifecycleCtx;
-// a construction that fails stops the ones it started.
-func newJWTAuthenticator(lifecycleCtx context.Context, config AuthenticationConfiguration) (_ authenticator.Token, err error) {
+// The result holds the caller's reference: releasing the last one cancels that
+// context, and until then the issuers keep retrying (and logging) even for a
+// config that is no longer active. It is nil when no issuer is configured. A
+// construction that fails stops the issuers it started.
+func newJWTAuthenticator(lifecycleCtx context.Context, config AuthenticationConfiguration) (_ *externalAuthenticator, err error) {
+	logger := log.FromContext(lifecycleCtx)
+	if len(config.JWT) == 0 {
+		logger.Info("No JWT issuers configured")
+		return nil, nil
+	}
+
 	ctx, cancel := context.WithCancel(lifecycleCtx)
 	defer func() {
 		if err != nil {
 			cancel()
 		}
 	}()
-	logger := log.FromContext(ctx)
-	if len(config.JWT) == 0 {
-		logger.Info("No JWT issuers configured")
-		return nil, nil
-	}
 
 	scheme := runtime.NewScheme()
 	_ = apiserver.AddToScheme(scheme)
@@ -253,13 +256,14 @@ func newJWTAuthenticator(lifecycleCtx context.Context, config AuthenticationConf
 		jwtAuthenticators = append(jwtAuthenticators, oidcAuth)
 	}
 	logger.Info("JWT authenticators configured", "count", len(jwtAuthenticators))
-	return tokenunion.NewFailOnError(jwtAuthenticators...), nil
+	return newExternalAuthenticator(tokenunion.NewFailOnError(jwtAuthenticators...), cancel), nil
 }
 
 // loadAuthenticationConfigurationFromOperatorConfig loads authentication configuration directly from OperatorConfig CRD.
 // CA certificates referenced via CertificateAuthoritySecret or CertificateAuthorityConfigMap are resolved
 // at load time so that CA rotations are picked up on each refresh cycle.
-func loadAuthenticationConfigurationFromOperatorConfig(ctx context.Context, k8sClient client.Client, namespace string) (*AuthenticationConfiguration, authenticator.Token, string, error) {
+// The returned authenticator holds the caller's reference; see newJWTAuthenticator.
+func loadAuthenticationConfigurationFromOperatorConfig(ctx context.Context, k8sClient client.Client, namespace string) (*AuthenticationConfiguration, *externalAuthenticator, string, error) {
 	logger := log.FromContext(ctx)
 
 	operatorConfig := &automotivev1alpha1.OperatorConfig{}

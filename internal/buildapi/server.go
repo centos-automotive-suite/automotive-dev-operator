@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
@@ -129,7 +130,7 @@ type APIServer struct {
 	log                 logr.Logger
 	limits              APILimits
 	internalJWT         *internalJWTConfig
-	externalJWT         authenticator.Token
+	externalJWT         *externalAuthenticator
 	internalPrefix      string
 	authConfig          *AuthenticationConfiguration // Store raw config for API exposure
 	oidcClientID        string
@@ -141,6 +142,40 @@ type APIServer struct {
 	// shellPingInterval is how often a workspace shell's client is pinged;
 	// zero means defaultShellPingInterval.
 	shellPingInterval time.Duration
+}
+
+// externalAuthenticator is an OIDC authenticator and the function that stops
+// its background issuer discovery. It is reference counted: the server holds
+// one reference while the authenticator is installed and each request holds one
+// while it authenticates. Whoever drops the last reference stops the discovery,
+// so replacing the config never stops it mid-request, which could reject a
+// token whose signing key is not cached yet.
+type externalAuthenticator struct {
+	authn authenticator.Token
+	stop  func()
+	refs  atomic.Int32
+}
+
+// newExternalAuthenticator returns an authenticator holding the server's
+// reference.
+func newExternalAuthenticator(authn authenticator.Token, stop func()) *externalAuthenticator {
+	a := &externalAuthenticator{authn: authn, stop: stop}
+	a.refs.Store(1)
+	return a
+}
+
+// acquire adds a reference for a request. The caller reads the pointer under
+// authConfigMu, which a config change holds when it drops the server's
+// reference, so the count is never 0 when a request acquires.
+func (a *externalAuthenticator) acquire() {
+	a.refs.Add(1)
+}
+
+// release drops a reference and stops the discovery when it was the last.
+func (a *externalAuthenticator) release() {
+	if a.refs.Add(-1) == 0 {
+		a.stop()
+	}
 }
 
 //go:embed openapi.yaml
@@ -175,9 +210,8 @@ func NewAPIServerWithLimits(addr string, logger logr.Logger, limits APILimits) *
 	logger.Info("attempting to load authentication config from OperatorConfig", "namespace", namespace)
 	k8sClient, err := a.deps.getCatalogClient()
 	if err == nil {
-		// IMPORTANT: Use context.Background() without cancel - the OIDC authenticator does lazy
-		// initialization in the background and needs the context to remain valid after this function returns.
-		// Using a cancellable context would kill the background JWKS fetch.
+		// The authenticator discovers its issuers in the background, so it
+		// outlives this call. Replacing the config stops that discovery.
 		cfg, authn, prefix, err := loadAuthenticationConfigurationFromOperatorConfig(context.Background(), k8sClient, namespace)
 		if err != nil {
 			// If OperatorConfig doesn't exist or can't be read, log and continue without OIDC
