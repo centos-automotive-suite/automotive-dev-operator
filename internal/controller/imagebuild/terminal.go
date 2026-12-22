@@ -79,48 +79,41 @@ func taskParam(tr *tekton.TaskRun, name string) string {
 	return ""
 }
 
+// collectResults records what pr, the build's finished run, produced. pr is nil
+// for a build that ends without one. Tekton writes a run's results along with
+// its completion, so the copy the caller holds is final even if the run has been
+// deleted since. The run's TaskRuns are read live, as the cache may not show
+// them finished yet.
+//
 // Child results remain usable when aggregate pipeline results are absent because
 // a referenced task failed or was skipped. Only emitted URLs prove publication.
-func (r *ImageBuildReconciler) collectResults(ctx context.Context, ib *api.ImageBuild, requireSettled bool) error {
-	reader := client.Reader(r.Client)
-	if r.APIReader != nil {
-		reader = r.APIReader
-	}
+func (r *ImageBuildReconciler) collectResults(ctx context.Context, ib *api.ImageBuild, pr *tekton.PipelineRun) error {
 	if ib.Status.OCIRepoImagesUsed == nil {
 		ib.Status.OCIRepoImagesUsed = append([]string(nil), ib.Spec.GetOCIRepoImages()...)
 	}
 	if ib.Spec.IsFlashEnabled() && ib.Status.Flash == nil {
 		ib.Status.Flash = &api.FlashOutcomeStatus{Enabled: true, State: "NotStarted"}
 	}
-	if ib.Status.PipelineRunName != "" {
-		pr := &tekton.PipelineRun{}
-		err := reader.Get(ctx, types.NamespacedName{Namespace: ib.Namespace, Name: ib.Status.PipelineRunName}, pr)
-		if err != nil && !errors.IsNotFound(err) {
-			return err
+	if pr != nil {
+		results := map[string]string{}
+		for _, result := range pr.Status.Results {
+			results[result.Name] = result.Value.StringVal
 		}
-		if err == nil {
-			results := map[string]string{}
-			for _, result := range pr.Status.Results {
-				results[result.Name] = result.Value.StringVal
+		addArtifact(&ib.Status, "container", results["container-image-url"], results["container-image-digest"])
+		addArtifact(&ib.Status, "disk", results["disk-artifact-url"], results["disk-artifact-digest"])
+		addArtifact(&ib.Status, "s3", results["s3-artifact-url"], "")
+		ib.Status.AIBImageUsed = ib.Spec.GetAIBImage()
+		ib.Status.BuilderImageUsed = results["builder-image"]
+		ib.Status.LeaseID = results["lease-id"]
+		for _, child := range pr.Status.ChildReferences {
+			if child.Kind != "" && child.Kind != "TaskRun" {
+				continue
 			}
-			addArtifact(&ib.Status, "container", results["container-image-url"], results["container-image-digest"])
-			addArtifact(&ib.Status, "disk", results["disk-artifact-url"], results["disk-artifact-digest"])
-			addArtifact(&ib.Status, "s3", results["s3-artifact-url"], "")
-			if results["builder-image"] != "" {
-				ib.Status.BuilderImageUsed = results["builder-image"]
-			}
-			for _, child := range pr.Status.ChildReferences {
-				if child.Kind != "" && child.Kind != "TaskRun" {
-					continue
-				}
-				if err := collectPipelineChild(ctx, reader, ib, child, requireSettled); err != nil {
-					return err
-				}
-			}
-			if ib.Status.Phase == phaseBuilding || ib.Status.Phase == phaseCancelled {
-				setCompletion(&ib.Status, pr.Status.CompletionTime)
+			if err := collectPipelineChild(ctx, r.APIReader, ib, child); err != nil {
+				return err
 			}
 		}
+		setCompletion(&ib.Status, pr.Status.CompletionTime)
 	}
 	terminal.NormalizeResults(&ib.Status)
 	return nil
@@ -131,9 +124,8 @@ func collectPipelineChild(
 	reader client.Reader,
 	ib *api.ImageBuild,
 	child tekton.ChildStatusReference,
-	requireSettled bool,
 ) error {
-	tr, err := readResultTask(ctx, reader, ib.Namespace, child.Name, requireSettled)
+	tr, err := readResultTask(ctx, reader, ib.Namespace, child.Name)
 	if err != nil {
 		return err
 	}
@@ -177,7 +169,6 @@ func readResultTask(
 	ctx context.Context,
 	reader client.Reader,
 	namespace, name string,
-	requireSettled bool,
 ) (*tekton.TaskRun, error) {
 	tr := &tekton.TaskRun{}
 	if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, tr); err != nil {
@@ -186,7 +177,7 @@ func readResultTask(
 		}
 		return nil, err
 	}
-	if requireSettled && !isTaskRunCompleted(tr) {
+	if !isTaskRunCompleted(tr) {
 		return nil, fmt.Errorf("%w: TaskRun %s", errTerminalResultsPending, tr.Name)
 	}
 	return tr, nil
@@ -198,62 +189,30 @@ func setCompletion(status *api.ImageBuildStatus, completed *metav1.Time) {
 	}
 }
 
-func (r *ImageBuildReconciler) cancellationRuns(ctx context.Context, ib *api.ImageBuild) (*tekton.PipelineRunList, *tekton.TaskRunList, error) {
-	prs := &tekton.PipelineRunList{}
-	trs := &tekton.TaskRunList{}
-	options := []client.ListOption{client.InNamespace(ib.Namespace), client.MatchingLabels{api.LabelImageBuildName: ib.Name}}
-	if err := r.List(ctx, prs, options...); err != nil {
+// cancellationRuns lists the PipelineRuns and TaskRuns started for a build. It
+// reads them live: nothing stops a run of a build that is already Cancelled, so
+// a run the cache does not hold yet must not be missed.
+func (r *ImageBuildReconciler) cancellationRuns(ctx context.Context, ib *api.ImageBuild) ([]tekton.PipelineRun, []tekton.TaskRun, error) {
+	started := []client.ListOption{client.InNamespace(ib.Namespace), client.MatchingLabels{api.LabelImageBuildName: ib.Name}}
+	runs := &tekton.PipelineRunList{}
+	if err := r.APIReader.List(ctx, runs, started...); err != nil {
 		return nil, nil, err
 	}
-	if err := r.List(ctx, trs, options...); err != nil {
+	tasks := &tekton.TaskRunList{}
+	if err := r.APIReader.List(ctx, tasks, started...); err != nil {
 		return nil, nil, err
 	}
-	if ib.Status.PipelineRunName != "" {
-		pr := &tekton.PipelineRun{}
-		err := r.Get(ctx, types.NamespacedName{Namespace: ib.Namespace, Name: ib.Status.PipelineRunName}, pr)
-		if err != nil && !errors.IsNotFound(err) {
-			return nil, nil, err
-		}
-		if err == nil {
-			prs.Items = append(prs.Items, *pr)
-		}
-	}
-	if name := ib.Status.SourceTaskRunName; name != "" {
-		tr := &tekton.TaskRun{}
-		err := r.Get(ctx, types.NamespacedName{Namespace: ib.Namespace, Name: name}, tr)
-		if err != nil && !errors.IsNotFound(err) {
-			return nil, nil, err
-		}
-		if err == nil {
-			trs.Items = append(trs.Items, *tr)
-		}
-	}
-	for _, pr := range prs.Items {
-		for _, child := range pr.Status.ChildReferences {
-			if child.Kind != "" && child.Kind != "TaskRun" {
-				continue
-			}
-			tr := &tekton.TaskRun{}
-			err := r.Get(ctx, types.NamespacedName{Namespace: ib.Namespace, Name: child.Name}, tr)
-			if err != nil && !errors.IsNotFound(err) {
-				return nil, nil, err
-			}
-			if err == nil {
-				trs.Items = append(trs.Items, *tr)
-			}
-		}
-	}
-	return prs, trs, nil
+	return runs.Items, tasks.Items, nil
 }
 
 func (r *ImageBuildReconciler) handleCancellation(ctx context.Context, ib *api.ImageBuild) (ctrl.Result, error) {
-	prs, trs, err := r.cancellationRuns(ctx, ib)
+	runs, tasks, err := r.cancellationRuns(ctx, ib)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	plan := planCancellation(ib, prs.Items, trs.Items)
-	if plan.track != "" {
-		if err := r.updateStatus(ctx, ib, ib.Status.Phase, ib.Status.Message, func(fresh *api.ImageBuild) { fresh.Status.PipelineRunName = plan.track }); err != nil {
+	plan := planCancellation(ib, runs, tasks)
+	if plan.run != nil && ib.Status.PipelineRunName == "" {
+		if err := r.updateStatus(ctx, ib, ib.Status.Phase, ib.Status.Message, func(fresh *api.ImageBuild) { fresh.Status.PipelineRunName = plan.run.Name }); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -271,16 +230,10 @@ func (r *ImageBuildReconciler) handleCancellation(ctx context.Context, ib *api.I
 			return ctrl.Result{}, err
 		}
 	}
-	switch plan.next {
-	case cancelWaiting:
+	if !isTerminalPhase(plan.phase) {
 		return ctrl.Result{RequeueAfter: time.Second * 5}, nil
-	case cancelTooLate:
-		return r.completeBuild(ctx, ib, plan.succeeded)
-	case cancelDone:
-		return ctrl.Result{}, r.updateStatus(ctx, ib, phaseCancelled, msgBuildCancelled)
-	default:
-		panic(fmt.Sprintf("unknown cancellation step %d", plan.next))
 	}
+	return ctrl.Result{}, r.finishBuild(ctx, ib, plan.run, plan.phase)
 }
 
 func latestPipelineRun(runs []tekton.PipelineRun) *tekton.PipelineRun {

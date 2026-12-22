@@ -2,6 +2,7 @@ package imagebuild
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -62,42 +63,31 @@ func TestRunPhase(t *testing.T) {
 	}
 }
 
+// An unfinished build may move anywhere, a finished one only to Expired.
 func TestCanTransition(t *testing.T) {
 	expired := api.ImageBuildPhaseExpired
-	settled := &api.BuildTerminalResult{}
-	cases := []struct {
-		name string
-		from api.ImageBuildStatus
-		to   string
-		want bool
-	}{
-		{"pending starts building", api.ImageBuildStatus{Phase: "Pending"}, phaseBuilding, true},
-		{"building completes", api.ImageBuildStatus{Phase: phaseBuilding}, phaseCompleted, true},
-		{"building is cancelled", api.ImageBuildStatus{Phase: phaseBuilding}, phaseCancelled, true},
-		{"a settled result is final", api.ImageBuildStatus{Phase: phaseCompleted, TerminalResult: settled}, phaseFailed, false},
-		{"a settled result still expires", api.ImageBuildStatus{Phase: phaseCompleted, TerminalResult: settled}, expired, true},
-		{"cancelled stays cancelled", api.ImageBuildStatus{Phase: phaseCancelled}, phaseCompleted, false},
-		{"cancelled may be rewritten", api.ImageBuildStatus{Phase: phaseCancelled}, phaseCancelled, true},
-		{"cancelled expires", api.ImageBuildStatus{Phase: phaseCancelled}, expired, true},
-		{"expired stays expired", api.ImageBuildStatus{Phase: expired}, phaseBuilding, false},
-		{"expired may be rewritten", api.ImageBuildStatus{Phase: expired}, expired, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := canTransition(&tc.from, tc.to); got != tc.want {
-				t.Fatalf("canTransition(%q -> %q) = %t, want %t", tc.from.Phase, tc.to, got, tc.want)
+	unfinished := []string{"", api.ImageBuildPhasePending, phaseUploading, phaseBuilding}
+	finished := []string{phaseCompleted, phaseFailed, phaseCancelled, expired}
+	for _, to := range slices.Concat(unfinished, finished) {
+		for _, from := range unfinished {
+			if !canTransition(from, to) {
+				t.Errorf("canTransition(%q -> %q) = false, want true", from, to)
 			}
-		})
+		}
+		for _, from := range finished {
+			if got, want := canTransition(from, to), to == expired; got != want {
+				t.Errorf("canTransition(%q -> %q) = %t, want %t", from, to, got, want)
+			}
+		}
 	}
 }
 
 func TestPlanCancellation(t *testing.T) {
 	type want struct {
-		track     string
+		run       string
 		stopRuns  []string
 		stopTasks []string
-		next      cancelNext
-		succeeded string
+		phase     string
 	}
 	build := func(phase, run string) *api.ImageBuild {
 		return &api.ImageBuild{
@@ -105,6 +95,7 @@ func TestPlanCancellation(t *testing.T) {
 			Status:     api.ImageBuildStatus{Phase: phase, PipelineRunName: run},
 		}
 	}
+	cancelled := string(tekton.PipelineRunReasonCancelled)
 	cases := []struct {
 		name  string
 		build *api.ImageBuild
@@ -114,65 +105,71 @@ func TestPlanCancellation(t *testing.T) {
 	}{{
 		name:  "nothing has run yet",
 		build: build("Pending", ""),
-		want:  want{next: cancelDone},
+		want:  want{phase: phaseCancelled},
 	}, {
-		name:  "records the newest run and stops it",
+		name:  "takes the newest run when none is recorded, and stops it",
 		build: build(phaseBuilding, ""),
 		runs:  []tekton.PipelineRun{testRun("new", 1, "Running", ""), testRun("old", 0, "Failed", "")},
-		want:  want{track: "new", stopRuns: []string{"new"}, next: cancelWaiting},
+		want:  want{run: "new", stopRuns: []string{"new"}, phase: phaseBuilding},
 	}, {
 		name:  "a run already asked to cancel is not asked again",
 		build: build(phaseBuilding, "p"),
 		runs:  []tekton.PipelineRun{testRun("p", 0, "Running", tekton.PipelineRunSpecStatusCancelled)},
-		want:  want{next: cancelWaiting},
-	}, {
-		name:  "a run listed twice is stopped once",
-		build: build(phaseBuilding, "p"),
-		runs:  []tekton.PipelineRun{testRun("p", 0, "Running", ""), testRun("p", 0, "Running", "")},
-		want:  want{stopRuns: []string{"p"}, next: cancelWaiting},
+		want:  want{run: "p", phase: phaseBuilding},
 	}, {
 		name:  "stops unfinished task runs only",
 		build: build("Pending", ""),
 		tasks: []tekton.TaskRun{*resultTask("source", "Running", nil), *resultTask("done", "Succeeded", nil)},
-		want:  want{stopTasks: []string{"source"}, next: cancelWaiting},
+		want:  want{stopTasks: []string{"source"}, phase: "Pending"},
+	}, {
+		name:  "waits for the tasks of a run that has stopped",
+		build: build(phaseBuilding, "p"),
+		runs:  []tekton.PipelineRun{testRun("p", 0, cancelled, tekton.PipelineRunSpecStatusCancelled)},
+		tasks: []tekton.TaskRun{*resultTask("build-image", "Running", nil)},
+		want:  want{run: "p", stopTasks: []string{"build-image"}, phase: phaseBuilding},
+	}, {
+		name:  "a run that stopped is cancelled",
+		build: build(phaseBuilding, "p"),
+		runs:  []tekton.PipelineRun{testRun("p", 0, cancelled, tekton.PipelineRunSpecStatusCancelled)},
+		want:  want{run: "p", phase: phaseCancelled},
 	}, {
 		name:  "a run that succeeded before the cancel completes the build",
 		build: build(phaseBuilding, "p"),
 		runs:  []tekton.PipelineRun{testRun("p", 0, "Succeeded", "")},
-		want:  want{next: cancelTooLate, succeeded: "p"},
+		want:  want{run: "p", phase: phaseCompleted},
 	}, {
-		name:  "a newly recorded run that succeeded completes the build",
+		name:  "so does one the build has not recorded",
 		build: build(phaseBuilding, ""),
 		runs:  []tekton.PipelineRun{testRun("p", 0, "Succeeded", "")},
-		want:  want{track: "p", next: cancelTooLate, succeeded: "p"},
+		want:  want{run: "p", phase: phaseCompleted},
 	}, {
 		name:  "a failed run is cancelled",
 		build: build(phaseBuilding, "p"),
 		runs:  []tekton.PipelineRun{testRun("p", 0, "Failed", "")},
-		want:  want{next: cancelDone},
+		want:  want{run: "p", phase: phaseCancelled},
 	}, {
 		name:  "only the build's own run can complete it",
 		build: build(phaseBuilding, "p"),
 		runs:  []tekton.PipelineRun{testRun("p", 0, "Failed", ""), testRun("q", 1, "Succeeded", "")},
-		want:  want{next: cancelDone},
+		want:  want{run: "p", phase: phaseCancelled},
 	}, {
-		name:  "only a building build can complete",
-		build: build(phaseUploading, "p"),
-		runs:  []tekton.PipelineRun{testRun("p", 0, "Succeeded", "")},
-		want:  want{next: cancelDone},
+		name:  "a recorded run that is gone leaves nothing to complete",
+		build: build(phaseBuilding, "p"),
+		runs:  []tekton.PipelineRun{testRun("q", 1, "Succeeded", "")},
+		want:  want{phase: phaseCancelled},
 	}}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := planCancellation(tc.build, tc.runs, tc.tasks)
-			got := want{track: plan.track, next: plan.next}
+			got := want{phase: plan.phase}
+			if plan.run != nil {
+				got.run = plan.run.Name
+			}
 			for _, pr := range plan.stopRuns {
 				got.stopRuns = append(got.stopRuns, pr.Name)
 			}
 			for _, tr := range plan.stopTasks {
 				got.stopTasks = append(got.stopTasks, tr.Name)
-			}
-			if plan.succeeded != nil {
-				got.succeeded = plan.succeeded.Name
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("planCancellation = %+v, want %+v", got, tc.want)
