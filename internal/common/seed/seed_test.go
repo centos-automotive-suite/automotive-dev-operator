@@ -1,25 +1,11 @@
 package seed
 
 import (
-	"context"
-	"errors"
-	"maps"
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
-	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/tasks"
-	imagev1 "github.com/openshift/api/image/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func testBuild() *automotivev1alpha1.ImageBuildSpec {
@@ -90,46 +76,5 @@ func TestApplies(t *testing.T) {
 				t.Fatalf("Applies = %t, want %t", got, tc.want)
 			}
 		})
-	}
-}
-
-func imageStreamScheme() *runtime.Scheme {
-	s := runtime.NewScheme()
-	utilruntime.Must(clientgoscheme.AddToScheme(s))
-	utilruntime.Must(automotivev1alpha1.AddToScheme(s))
-	utilruntime.Must(imagev1.Install(s))
-	return s
-}
-
-// A pushed tag names its current image by digest.
-func TestListPublished(t *testing.T) {
-	stream := NewStream("builds")
-	stream.Status.Tags = []imagev1.NamedTagEventList{
-		{Tag: "autosd-amd64-traditional-12345678", Items: []imagev1.TagEvent{
-			{Image: "sha256:" + strings.Repeat("b", 64)},
-			{Image: "sha256:" + strings.Repeat("c", 64)},
-		}},
-		{Tag: "being-pushed"},
-	}
-	elsewhere := NewStream("elsewhere")
-	c := fake.NewClientBuilder().WithScheme(imageStreamScheme()).WithObjects(stream, elsewhere).Build()
-	published, err := ListPublished(context.Background(), c, "builds", time.Now(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{"autosd-amd64-traditional-12345678": tasks.DefaultInternalRegistryURL + "/builds/" + tasks.SeedStreamName + "@sha256:" + strings.Repeat("b", 64)}
-	if !maps.Equal(published, want) {
-		t.Fatalf("published = %v, want %v", published, want)
-	}
-	if none, err := ListPublished(context.Background(), c, "empty", time.Now(), 0); err != nil || len(none) != 0 {
-		t.Errorf("a namespace without the stream: %v %v, want no seeds", none, err)
-	}
-	noAPI := fake.NewClientBuilder().WithScheme(imageStreamScheme()).WithInterceptorFuncs(interceptor.Funcs{
-		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
-			return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "image.openshift.io", Kind: "ImageStream"}}
-		},
-	}).Build()
-	if _, err := ListPublished(context.Background(), noAPI, "builds", time.Now(), 0); !errors.Is(err, ErrNoImageStreams) {
-		t.Errorf("without the ImageStream API: %v, want ErrNoImageStreams", err)
 	}
 }

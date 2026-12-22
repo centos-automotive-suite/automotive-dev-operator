@@ -2,7 +2,6 @@ package imagebuild
 
 import (
 	"context"
-	stderrors "errors"
 	"fmt"
 	"strings"
 	"time"
@@ -13,6 +12,8 @@ import (
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // resolveSeed decides a build's seed. A build a seed applies to is offered
@@ -42,23 +43,29 @@ func (r *ImageBuildReconciler) publishedSeed(ctx context.Context, build *automot
 	if err != nil {
 		return nil, err
 	}
-	tag := seed.Tag(&build.Spec)
-	published, err := seed.ListPublished(ctx, r.APIReader, build.Namespace, time.Now(), ttl)
-	if stderrors.Is(err, seed.ErrNoImageStreams) {
+	status := &automotivev1alpha1.BuildSeedStatus{Tag: seed.Tag(&build.Spec), Result: automotivev1alpha1.SeedUnavailable}
+	stream := seed.NewStream(build.Namespace)
+	// Read uncached: the cached client would start a watch on every ImageStream.
+	err = r.APIReader.Get(ctx, client.ObjectKeyFromObject(stream), stream)
+	switch {
+	case meta.IsNoMatchError(err):
 		return nil, nil
+	case errors.IsNotFound(err):
+		// The build will publish the stream's first seed, and build pods may
+		// push to an ImageStream but not create one.
+		if err := r.Create(ctx, stream); err != nil && !errors.IsAlreadyExists(err) {
+			return nil, fmt.Errorf("failed to create the %s ImageStream: %w", tasks.SeedStreamName, err)
+		}
+		return status, nil
+	case err != nil:
+		return nil, fmt.Errorf("failed to get the %s ImageStream: %w", tasks.SeedStreamName, err)
 	}
-	if err != nil {
-		return nil, err
+	for _, tag := range stream.Status.Tags {
+		if tag.Tag == status.Tag && len(tag.Items) > 0 && !seed.Expired(tag.Items[0].Created.Time, time.Now(), ttl) {
+			status.Image, status.Result = seed.Repository(build.Namespace)+"@"+tag.Items[0].Image, automotivev1alpha1.SeedOffered
+		}
 	}
-	if image, ok := published[tag]; ok {
-		return &automotivev1alpha1.BuildSeedStatus{Tag: tag, Image: image, Result: automotivev1alpha1.SeedOffered}, nil
-	}
-	// The build will publish its tag's first seed, and build pods may push to
-	// an ImageStream but not create one.
-	if err := r.Create(ctx, seed.NewStream(build.Namespace)); err != nil && !errors.IsAlreadyExists(err) {
-		return nil, fmt.Errorf("failed to create the %s ImageStream: %w", tasks.SeedStreamName, err)
-	}
-	return &automotivev1alpha1.BuildSeedStatus{Tag: tag, Result: automotivev1alpha1.SeedUnavailable}, nil
+	return status, nil
 }
 
 // seedMount is the seed image the build task mounts, or "" for none.

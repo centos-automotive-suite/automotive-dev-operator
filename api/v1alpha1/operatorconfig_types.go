@@ -948,12 +948,14 @@ type OSBuildsConfig struct {
 // that builds publish to the aib-seed ImageStream and mount from it.
 type SharedBuildCacheConfig struct {
 	// Enabled lets builds mount and publish the shared build cache. Turning it
-	// off keeps the cache's images; TTL still removes them once unused.
+	// off keeps the cache's images until TTL removes them.
 	// +kubebuilder:default=true
 	Enabled bool `json:"enabled"`
 
-	// TTL removes cache tags that no build has used for this long. Uses Go
-	// duration format; "0" disables expiry. Default: "720h" (30 days).
+	// TTL is how long builds use a cache tag after the last build published to
+	// it. The next build then makes its build root anew and publishes it; a tag
+	// that no build publishes to again is removed a day later. Uses Go duration
+	// format; "0" disables expiry. Default: "720h" (30 days).
 	// +kubebuilder:validation:Pattern=`^0$|^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
 	// +optional
 	TTL string `json:"ttl,omitempty"`
@@ -1039,8 +1041,8 @@ func (c *OSBuildsConfig) GetSharedBuildCacheRepositories() []string {
 	return c.SharedBuildCache.Repositories
 }
 
-// GetSharedBuildCacheTTL returns how long a shared build cache tag no build
-// uses is kept; zero disables expiry.
+// GetSharedBuildCacheTTL returns how long builds use a shared build cache tag
+// after the last build published to it; zero disables expiry.
 func (c *OSBuildsConfig) GetSharedBuildCacheTTL() (time.Duration, error) {
 	value := "720h"
 	if c != nil && c.SharedBuildCache != nil && c.SharedBuildCache.TTL != "" {
