@@ -503,8 +503,18 @@ func (a *APIServer) deleteBuild(c *gin.Context, name string) {
 	// Remove the tags this build pushed, and the stream once it is empty.
 	if build.Spec.GetUseServiceAccountAuth() {
 		if streamName, tags := resolveImageStreamRefs(build); streamName != "" {
-			if err := imagestream.RemoveTags(ctx, k8sClient, namespace, streamName, owner, build.Name, tags); err != nil {
+			err := imagestream.RemoveTags(ctx, k8sClient, namespace, streamName, owner, build.Name, tags)
+			switch {
+			case err == nil:
+			case errors.Is(err, imagestream.ErrNotOwned):
+				// Retrying would not change the owner.
+				a.log.Info("skipping ImageStream owned by another user", "imageStream", streamName)
+			default:
+				// Nothing else removes the tags once the build is gone, so keep
+				// it for the delete to be retried.
 				a.log.Error(err, "failed to clean up ImageStream", "imageStream", streamName)
+				c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to remove the build's images, try again: %v", err)})
+				return
 			}
 		}
 	}

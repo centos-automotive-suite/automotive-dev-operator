@@ -3,6 +3,7 @@ package buildapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,9 +17,11 @@ import (
 	imagev1 "github.com/openshift/api/image/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // Anyone may read a build by name, but only its requester may change what goes into it.
@@ -200,6 +203,82 @@ func TestDeleteBuildOnlyRemovesTagsFromOwnStream(t *testing.T) {
 			}
 			if tagErr != nil || streamErr != nil {
 				t.Fatalf("another user's tag or stream deleted: tag err=%v, stream err=%v", tagErr, streamErr)
+			}
+		})
+	}
+}
+
+// Nothing else removes a deleted build's tags, so a build whose tags could not
+// be removed is kept, for the delete to be retried.
+func TestDeleteBuildKeepsBuildUntilTagsAreRemoved(t *testing.T) {
+	for _, failing := range []string{"get ImageStream", "list ImageBuildList", "delete ImageStreamTag", "delete ImageStream"} {
+		t.Run(failing, func(t *testing.T) {
+			build := &api.ImageBuild{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "demo", Namespace: "test-ns",
+					Annotations: map[string]string{labels.RequestedBy: "alice"},
+				},
+				Spec: api.ImageBuildSpec{Export: &api.ExportSpec{
+					UseServiceAccountAuth: true,
+					Disk:                  &api.DiskExport{OCI: defaultInternalRegistryURL + "/test-ns/shared:disk"},
+				}},
+			}
+			stream := ownedStream("shared", "alice")
+			tag := &imagev1.ImageStreamTag{ObjectMeta: metav1.ObjectMeta{Name: "shared:disk", Namespace: "test-ns"}}
+
+			broken := true
+			check := func(c client.Client, verb string, obj runtime.Object) error {
+				gvk, err := c.GroupVersionKindFor(obj)
+				if err != nil {
+					return err
+				}
+				if broken && verb+" "+gvk.Kind == failing {
+					return errors.New("API unavailable")
+				}
+				return nil
+			}
+			k8s := newSealedTestClientWithFuncs(t, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if err := check(c, "get", obj); err != nil {
+						return err
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if err := check(c, "list", list); err != nil {
+						return err
+					}
+					return c.List(ctx, list, opts...)
+				},
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if err := check(c, "delete", obj); err != nil {
+						return err
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			}, build, stream, tag)
+			server := newTestServer(t, func(deps *apiDependencies) {
+				deps.getClientFromRequest = func(*gin.Context) (client.Client, error) { return k8s, nil }
+			})
+			deleteDemo := func() *httptest.ResponseRecorder {
+				return postAs(t, "alice", "/v1/builds/demo", "", func(c *gin.Context) { server.deleteBuild(c, "demo") })
+			}
+
+			if response := deleteDemo(); response.Code != http.StatusInternalServerError {
+				t.Errorf("response: %d %s, want 500", response.Code, response.Body)
+			}
+			if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(build), &api.ImageBuild{}); err != nil {
+				t.Fatalf("build not kept: %v", err)
+			}
+
+			broken = false
+			if response := deleteDemo(); response.Code != http.StatusOK {
+				t.Fatalf("retry: %d %s, want 200", response.Code, response.Body)
+			}
+			for _, obj := range []client.Object{build, tag, stream} {
+				if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); !k8serrors.IsNotFound(err) {
+					t.Errorf("%T %s left after the retry: %v", obj, obj.GetName(), err)
+				}
 			}
 		})
 	}
