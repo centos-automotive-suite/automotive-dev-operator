@@ -589,6 +589,10 @@ components:
           description: Digest is the OCI digest or a checksum of uploaded bytes, never an S3 ETag.
           pattern: ^sha256:[a-f0-9]{64}$
           type: string
+        endpoint:
+          description: Endpoint is the custom S3 endpoint an s3 URL resolves against; empty means AWS.
+          maxLength: 2048
+          type: string
         kind:
           enum:
             - container
