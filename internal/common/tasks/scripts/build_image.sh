@@ -414,6 +414,24 @@ link_seed() {
   SEED_RESULT=Offered
 }
 
+# save_only_build_root puts an osbuild on PATH that ignores the trees AIB asks
+# it to save, other than the build root. They are for later builds in the same
+# build directory, and this build is the only one in its own.
+save_only_build_root() {
+  local bin
+  bin=$(mktemp -d /tmp/osbuild.XXXXXX)
+  cat > "$bin/osbuild" <<EOF
+#!/bin/bash
+args=()
+while [ "\$#" -gt 0 ]; do
+  if [ "\$1" = --checkpoint ] && [ "\$2" != build ]; then shift 2; else args+=("\$1"); shift; fi
+done
+exec "$OSBUILD_PATH" "\${args[@]}"
+EOF
+  chmod +x "$bin/osbuild"
+  PATH="$bin:$PATH"
+}
+
 # seed_build_root prints the ID of the build's build root: the tree of its
 # manifest's build pipeline, which osbuild names by the pipeline's last stage.
 seed_build_root() {
@@ -888,9 +906,12 @@ if [ "$USE_PERSISTENT_CACHE" = "true" ]; then
 elif [ "$REPRODUCIBLE" = "true" ]; then
   COMMON_BUILD_ARGS+=(--define "reproducible_image=true")
 fi
-# osbuild keeps no checkpoint in a build directory AIB did not create unless given a size, and a
-# build that may publish its build root needs that checkpoint.
-[ -z "$SEED_PUBLISH_REF" ] || COMMON_BUILD_ARGS+=(--cache-max-size=unlimited)
+# A build that may publish its build root needs osbuild to save it, and osbuild saves no tree in a
+# build directory AIB did not create unless given a size.
+if [ -n "$SEED_PUBLISH_REF" ]; then
+  COMMON_BUILD_ARGS+=(--cache-max-size=unlimited)
+  save_only_build_root
+fi
 
 run_aib_command() {
   run_aib_command_impl true "$@"
