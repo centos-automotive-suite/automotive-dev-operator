@@ -107,56 +107,29 @@ func seedVolume(status *automotivev1alpha1.BuildSeedStatus) corev1.Volume {
 	return corev1.Volume{Name: tasks.VolumeNameSeed, VolumeSource: source}
 }
 
-// seedReport is what the build step reports about the seed in build-timing.
+// seedReport is what the build step reports about the build's seed in
+// build-timing.
 type seedReport struct {
-	Result automotivev1alpha1.SeedResult `json:"result"`
+	Result      automotivev1alpha1.SeedResult       `json:"result"`
+	Publication *automotivev1alpha1.SeedPublication `json:"publication"`
 }
 
-// observeSeed records a build step's seed report on the seed the build was
-// offered. A report the controller cannot read leaves the seed as offered.
+// observeSeed records on a build's seed what the build step reports became of
+// it. The status schema has no other results, so one the controller does not
+// know is left out instead of failing the whole status.
 func observeSeed(status *automotivev1alpha1.ImageBuildStatus, report *seedReport) {
-	if report == nil || status.Seed == nil || status.Seed.Result != automotivev1alpha1.SeedOffered {
+	if report == nil || status.Seed == nil {
 		return
 	}
 	switch report.Result {
 	case automotivev1alpha1.SeedHit, automotivev1alpha1.SeedMiss:
 		status.Seed.Result = report.Result
 	}
-}
-
-// seedPublicationReport is what the build step reports in build-timing
-// about publishing its build root.
-type seedPublicationReport struct {
-	Result  automotivev1alpha1.SeedPublicationResult `json:"result"`
-	Image   string                                   `json:"image"`
-	Message string                                   `json:"message"`
-}
-
-// observeSeedPublication records on a build's seed whether the build
-// published its build root. A report the controller cannot read records
-// nothing.
-func observeSeedPublication(status *automotivev1alpha1.ImageBuildStatus, report *seedPublicationReport) {
-	if report == nil || status.Seed == nil {
+	if report.Publication == nil {
 		return
 	}
-	publication := automotivev1alpha1.SeedPublication{Result: report.Result, Message: seedMessage(report.Message)}
-	switch report.Result {
-	case automotivev1alpha1.SeedPublished:
-		if report.Image == "" {
-			return
-		}
-		publication.Image = report.Image
-	case automotivev1alpha1.SeedReused, automotivev1alpha1.SeedSuperseded, automotivev1alpha1.SeedPrivate, automotivev1alpha1.SeedPublishFailed:
-	default:
-		return
+	switch report.Publication.Result {
+	case automotivev1alpha1.SeedPublished, automotivev1alpha1.SeedAlreadyPublished, automotivev1alpha1.SeedPrivate, automotivev1alpha1.SeedPublishFailed:
+		status.Seed.Publication = report.Publication
 	}
-	status.Seed.Publication = &publication
-}
-
-// seedMessage keeps a build's message within the status schema's 1024 bytes.
-func seedMessage(message string) string {
-	if len(message) > 1024 {
-		return message[:1024]
-	}
-	return message
 }

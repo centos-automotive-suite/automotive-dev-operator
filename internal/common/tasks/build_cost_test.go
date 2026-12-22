@@ -33,26 +33,22 @@ func TestBuildTimingReportsUnmeasuredCostAsNull(t *testing.T) {
 	want := map[string]any{
 		"setup_s": float64(2), "build_s": float64(90), "post_build_s": float64(8), "total_s": float64(100),
 		"artifact_bytes": float64(734003200), "downloaded_bytes": nil, "peak_workspace_bytes": float64(0),
-		"seed": nil, "seed_publication": nil,
+		"seed": nil,
 	}
 	if !reflect.DeepEqual(timing, want) {
 		t.Fatalf("build-timing = %v, want %v", timing, want)
 	}
 }
 
-// A seeded build reports what became of the seed, and whether it published
-// its build root, in the build-timing result the controller already reads.
+// A build that uses the shared build cache reports what became of its seed in
+// the build-timing result the controller already reads.
 func TestBuildTimingCarriesTheSeed(t *testing.T) {
-	published := "image-registry.openshift-image-registry.svc:5000/builds/aib-seed@sha256:" + strings.Repeat("d", 64)
-	out := runBuildCostScript(t, `build_timing_json 2 90 8 100 1 2 3 '{"result":"Miss"}' "{\"result\":\"Published\",\"image\":\"$TEST_PUBLISHED\"}"`, "TEST_PUBLISHED="+published)
-	var timing struct {
-		Seed        map[string]any `json:"seed"`
-		Publication map[string]any `json:"seed_publication"`
-	}
+	out := runBuildCostScript(t, `build_timing_json 2 90 8 100 1 2 3 '{"result":"Miss","publication":{"result":"AlreadyPublished"}}'`)
+	var timing struct{ Seed seedReport }
 	if err := json.Unmarshal([]byte(out), &timing); err != nil {
 		t.Fatalf("build-timing is not JSON: %v: %q", err, out)
 	}
-	if timing.Seed["result"] != "Miss" || timing.Publication["result"] != "Published" || timing.Publication["image"] != published {
+	if timing.Seed.Result != "Miss" || timing.Seed.Publication.Result != "AlreadyPublished" {
 		t.Fatalf("build-timing = %s", out)
 	}
 }

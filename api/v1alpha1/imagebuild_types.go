@@ -398,29 +398,24 @@ type BuildSeedStatus struct {
 	Image  string     `json:"image,omitempty"`
 	Result SeedResult `json:"result"`
 	// Publication records whether the build published its build root to
-	// Tag. It is absent while the build runs and when the build failed
-	// before its image was built.
+	// Tag. It is absent while the build runs, when the seed held the build
+	// root, and when the build failed before its image was built.
 	// +optional
 	Publication *SeedPublication `json:"publication,omitempty"`
 }
 
-// SeedPublicationResult is what a build did with its build root once its
-// image was built: published it to the seed's tag or, if not, why not.
-// +kubebuilder:validation:Enum=Published;Reused;Superseded;Private;Failed
+// SeedPublicationResult is what a build did, once its image was built, with
+// the build root its seed lacked: published it to the seed's tag or, if not,
+// why not.
+// +kubebuilder:validation:Enum=Published;AlreadyPublished;Private;Failed
 type SeedPublicationResult string
 
 const (
-	// SeedPublished means the build pushed a seed with its build root to the
-	// tag.
+	// SeedPublished means the build added its build root to the tag's seed.
 	SeedPublished SeedPublicationResult = "Published"
-	// SeedReused means the build's build root came from the seed, so it had
-	// nothing to publish.
-	SeedReused SeedPublicationResult = "Reused"
-	// SeedSuperseded means another build published to the tag after this
-	// one started. This build's seed adds to the seed it started from, so
-	// pushing it would drop what the other build added; a later build that
-	// starts from the new seed adds this build root.
-	SeedSuperseded SeedPublicationResult = "Superseded"
+	// SeedAlreadyPublished means another build published the same build root
+	// to the tag while this one ran.
+	SeedAlreadyPublished SeedPublicationResult = "AlreadyPublished"
 	// SeedPrivate means the build root holds a package from outside the
 	// distro's and target's repositories and the mirrors the OperatorConfig
 	// shares, so it is not shared. Packages of the image alone do not count.
@@ -437,9 +432,8 @@ type SeedPublication struct {
 	// set only when Result is Published.
 	// +optional
 	Image string `json:"image,omitempty"`
-	// Message explains why the build did not publish: the package its build
-	// root holds, that another build published first, or what failed.
-	// +kubebuilder:validation:MaxLength=1024
+	// Message explains why the build did not publish: the file its build
+	// root holds, or what failed.
 	// +optional
 	Message string `json:"message,omitempty"`
 }

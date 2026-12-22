@@ -644,8 +644,8 @@ spec:
                   publication:
                     description: |-
                       Publication records whether the build published its build root to
-                      Tag. It is absent while the build runs and when the build failed
-                      before its image was built.
+                      Tag. It is absent while the build runs, when the seed held the build
+                      root, and when the build failed before its image was built.
                     properties:
                       image:
                         description: |-
@@ -654,18 +654,17 @@ spec:
                         type: string
                       message:
                         description: |-
-                          Message explains why the build did not publish: the package its build
-                          root holds, that another build published first, or what failed.
-                        maxLength: 1024
+                          Message explains why the build did not publish: the file its build
+                          root holds, or what failed.
                         type: string
                       result:
                         description: |-
-                          SeedPublicationResult is what a build did with its build root once its
-                          image was built: published it to the seed's tag or, if not, why not.
+                          SeedPublicationResult is what a build did, once its image was built, with
+                          the build root its seed lacked: published it to the seed's tag or, if not,
+                          why not.
                         enum:
                         - Published
-                        - Reused
-                        - Superseded
+                        - AlreadyPublished
                         - Private
                         - Failed
                         type: string

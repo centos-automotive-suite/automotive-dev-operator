@@ -209,14 +209,13 @@ image from the namespace's `aib-seed` repository, and publishes its build root
 there when the cache lacks it and every package in it comes from the distro's or
 target's repositories. Packages that a build gets from a repository of its own
 for the image alone are not in the build root, so they do not matter. A build's
-`status.seed` says whether its build root came from the
-cache, and `status.seed.publication` whether the build published its own
-(`Published`) or why not: it came from the cache (`Reused`), another build
-published to the tag while it ran (`Superseded`; a later build adds its build
-root), it holds a package from elsewhere (`Private`), or publishing
-failed (`Failed`, with the reason). Builds that publish at the same moment can
-all report `Published`, but the tag keeps only the last one's build root until
-a later build adds the others. When the controller cannot read or create
+`status.seed` says whether its build root came from the cache and, if it did
+not, `status.seed.publication` whether the build published its own
+(`Published`) or why not: another build published the same one while it ran
+(`AlreadyPublished`), it holds a package from elsewhere (`Private`), or
+publishing failed (`Failed`, with the reason). Builds that push at the same
+moment can all report `Published`, but the tag keeps only the last one's build
+root until a later build adds the others. When the controller cannot read or create
 the `aib-seed` ImageStream, the build runs without the cache and gets a
 `SharedBuildCacheSkipped` warning event; on a cluster without the ImageStream
 API, builds run without the cache and get no event. Set
