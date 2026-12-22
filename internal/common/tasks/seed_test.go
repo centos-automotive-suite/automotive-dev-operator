@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,7 +92,6 @@ const (
 	seedRPMs   = "5a42babe6542d74e760641899a4c6850639d5c7652318cf4f49aa4e6a8027d09"
 	builtTree  = "4d065c25fcd09eb6ac65acb687619d2eff961872aa56432c5e92f59187f543bf"
 	staleTree  = "9b3e1f0c6a2d4e8f7a5b3c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f"
-	builder    = "automotive-image-builder-1.3.8-1.el10.noarch osbuild-193-1.el10.x86_64"
 )
 
 func writeFiles(t *testing.T, files map[string]string) {
@@ -108,14 +106,13 @@ func writeFiles(t *testing.T, files map[string]string) {
 	}
 }
 
-// fakeTools puts rpm, pigz, osbuild, aib-dev and skopeo stand-ins on PATH.
-// rpm -q reports the builder packages. osbuild --inspect prints the manifest,
-// which the tests write with the IDs osbuild would add.
+// fakeTools puts pigz, osbuild, aib-dev and skopeo stand-ins on PATH. osbuild
+// --inspect prints the manifest, which the tests write with the IDs osbuild
+// would add.
 func fakeTools(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	writeFiles(t, map[string]string{
-		filepath.Join(dir, "rpm"):     "#!/bin/bash\n[ \"$1\" = -q ] && printf 'osbuild-193-1.el10.x86_64\\nautomotive-image-builder-1.3.8-1.el10.noarch\\n'\n",
 		filepath.Join(dir, "pigz"):    "#!/bin/bash\nexec gzip \"$@\"\n",
 		filepath.Join(dir, "osbuild"): "#!/bin/bash\n[ \"$1\" = --inspect ] && exec cat \"$2\"\nexit 1\n",
 		// aib-dev records its arguments and manifest, logs to stderr and
@@ -140,7 +137,7 @@ echo "time=\"2026-12-13T12:00:00Z\" level=fatal msg=\"Error parsing image name \
 exit 1
 `,
 	})
-	for _, tool := range []string{"rpm", "pigz", "osbuild", "aib-dev", "skopeo"} {
+	for _, tool := range []string{"pigz", "osbuild", "aib-dev", "skopeo"} {
 		if err := os.Chmod(filepath.Join(dir, tool), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -148,16 +145,11 @@ exit 1
 	return dir
 }
 
-// makeSeed lays out a seed as the image volume shows it: a published store
-// with seed.json at its root.
-func makeSeed(t *testing.T, seedBuilder string) string {
+// makeSeed lays out a seed as the image volume shows it: an osbuild store.
+func makeSeed(t *testing.T) string {
 	t.Helper()
 	seed := t.TempDir()
-	meta, _ := json.Marshal(map[string]any{
-		"builder": seedBuilder, "published": "2026-12-04T03:10:00Z",
-	})
 	writeFiles(t, map[string]string{
-		filepath.Join(seed, "seed.json"):                                                 string(meta),
 		filepath.Join(seed, "objects", seedObject, "object.info"):                        "{}",
 		filepath.Join(seed, "objects", seedObject, "object.lock"):                        "",
 		filepath.Join(seed, "objects", seedObject, "data", "tree", "usr", "bin", "sudo"): "sudo",
@@ -169,7 +161,7 @@ func makeSeed(t *testing.T, seedBuilder string) string {
 
 func runSeedScript(t *testing.T, body string, env ...string) string {
 	t.Helper()
-	functions := "fail() { echo \"ERROR: $*\" >&2; exit 1; }\n" + shellFunctions(t, buildImageScript, "seed_builder() {", "\nprepare_build_directory\n")
+	functions := "fail() { echo \"ERROR: $*\" >&2; exit 1; }\n" + shellFunctions(t, buildImageScript, "link_seed() {", "\nprepare_build_directory\n")
 	cmd := exec.Command("bash", "-c", "set -e -o pipefail\n"+functions+"\n"+body)
 	scripts, err := filepath.Abs("scripts")
 	if err != nil {
@@ -187,9 +179,8 @@ func runSeedScript(t *testing.T, body string, env ...string) string {
 // read-only seed in place. Each seeded object gets its own lock and info in
 // the build's store and links its tree from the seed.
 func TestLinkSeedLinksEverySeededObject(t *testing.T) {
-	seed, build := makeSeed(t, builder), t.TempDir()
-	out := runSeedScript(t, `link_seed && printf '%s|%s' "$SEED_RESULT" "$SEED_MESSAGE" > "$BUILD_DIR/result"`,
-		"SEED_REF=registry/builds/aib-seed@sha256:"+strings.Repeat("b", 64), "SEED_PATH="+seed, "BUILD_DIR="+build, "PATH="+fakeTools(t)+":"+os.Getenv("PATH"))
+	seed, build := makeSeed(t), t.TempDir()
+	runSeedScript(t, "link_seed", "SEED_REF=registry/builds/aib-seed@sha256:"+strings.Repeat("b", 64), "SEED_PATH="+seed, "BUILD_DIR="+build)
 	store := filepath.Join(build, "osbuild_store")
 	for _, id := range []string{seedObject, seedRPMs} {
 		target, err := os.Readlink(filepath.Join(store, "objects", id, "data"))
@@ -203,28 +194,6 @@ func TestLinkSeedLinksEverySeededObject(t *testing.T) {
 		if info, err := os.Lstat(filepath.Join(store, "objects", id, "object.info")); err != nil || !info.Mode().IsRegular() {
 			t.Errorf("object %s has no info of its own: %v", id[:8], err)
 		}
-	}
-	result, _ := os.ReadFile(filepath.Join(build, "result"))
-	if string(result) != "Offered|" {
-		t.Fatalf("result = %q, want Offered with no message\n%s", result, out)
-	}
-}
-
-// A seed's trees are only as good as the osbuild and AIB that built them, so
-// a build running others ignores them and says why.
-func TestLinkSeedRejectsAnotherBuilder(t *testing.T) {
-	seed, build := makeSeed(t, "automotive-image-builder-1.3.7-1.el10.noarch osbuild-192-1.el10.x86_64"), t.TempDir()
-	out := runSeedScript(t, `link_seed && printf '%s|%s' "$SEED_RESULT" "$SEED_MESSAGE" > "$BUILD_DIR/result"`,
-		"SEED_REF=registry/builds/aib-seed@sha256:"+strings.Repeat("b", 64), "SEED_PATH="+seed, "BUILD_DIR="+build, "PATH="+fakeTools(t)+":"+os.Getenv("PATH"))
-	if entries, _ := os.ReadDir(filepath.Join(build, "osbuild_store", "objects")); len(entries) != 0 {
-		t.Errorf("objects of a rejected seed were linked: %v", entries)
-	}
-	result, _ := os.ReadFile(filepath.Join(build, "result"))
-	if !strings.HasPrefix(string(result), "Rejected|") || !strings.Contains(string(result), "osbuild-192-1.el10.x86_64") || !strings.Contains(string(result), "osbuild-193-1.el10.x86_64") {
-		t.Fatalf("result = %q, want Rejected naming both builders", result)
-	}
-	if !strings.Contains(out, "WARNING") {
-		t.Errorf("a rejected seed is not reported in the log:\n%s", out)
 	}
 }
 
@@ -240,7 +209,7 @@ func TestPublishingBuildSavesOnlyItsBuildRoot(t *testing.T) {
 		args = append(args, "--checkpoint", tree)
 	}
 	args = append(args, "--cache-max-size=unlimited", "--export", "image", "/build/image.json")
-	script := "set -e -o pipefail\n" + shellFunctions(t, buildImageScript, "seed_builder() {", "\nprepare_build_directory\n") +
+	script := "set -e -o pipefail\n" + shellFunctions(t, buildImageScript, "link_seed() {", "\nprepare_build_directory\n") +
 		shellFunctions(t, buildImageScript, "declare -a COMMON_BUILD_ARGS=(", "\nrun_aib_command() {") + "\n" +
 		`printf '%s\n' "${COMMON_BUILD_ARGS[@]}" > "$TEST_DIR/aib"
 osbuild "$@"`
@@ -306,40 +275,22 @@ func buildManifest(t *testing.T, build, buildRoot string) {
 
 // A seed hits when it holds the build's build root: the tree of the
 // manifest's build pipeline, which osbuild names by the pipeline's last stage
-// and loads from the store instead of building. A rejected seed's trees were
-// never linked, so it stays rejected. A build without a seed reports nothing
-// but still finds its build root.
+// and loads from the store instead of building. A build without a seed reports
+// nothing but still finds its build root.
 func TestSeedOutcome(t *testing.T) {
 	seedRef := "SEED_REF=registry/builds/aib-seed@sha256:" + strings.Repeat("b", 64)
-	for _, tc := range []struct {
-		name, buildRoot, result, seedRef string
-		want                             any
-	}{
-		{name: "hit", buildRoot: seedObject, result: "Offered", seedRef: seedRef, want: map[string]any{"result": "Hit"}},
-		{name: "miss", buildRoot: strings.Repeat("c", 64), result: "Offered", seedRef: seedRef,
-			want: map[string]any{"result": "Miss", "message": "the seed holds no build root for this build's manifest"}},
-		{name: "rejected", buildRoot: seedObject, result: "Rejected", seedRef: seedRef,
-			want: map[string]any{"result": "Rejected", "message": "seed was built by X"}},
-		{name: "no seed", buildRoot: seedObject, seedRef: "SEED_REF=", want: nil},
+	for _, tc := range []struct{ name, buildRoot, seedRef, want string }{
+		{name: "hit", buildRoot: seedObject, seedRef: seedRef, want: `{"result":"Hit"}`},
+		{name: "miss", buildRoot: strings.Repeat("c", 64), seedRef: seedRef, want: `{"result":"Miss"}`},
+		{name: "no seed", buildRoot: seedObject, seedRef: "SEED_REF=", want: "null"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			seed, build := makeSeed(t, builder), t.TempDir()
+			build := t.TempDir()
 			buildManifest(t, build, tc.buildRoot)
-			out := runSeedScript(t, `SEED_RESULT="$TEST_RESULT"; [ "$SEED_RESULT" != Rejected ] || SEED_MESSAGE="seed was built by X"
-seed_outcome
-seed_report > "$BUILD_DIR/outcome"
-printf '%s' "$SEED_BUILD_ROOT" > "$BUILD_DIR/build-root"`,
-				tc.seedRef, "SEED_PATH="+seed, "BUILD_DIR="+build, "TEST_RESULT="+tc.result, "PATH="+fakeTools(t)+":"+os.Getenv("PATH"))
-			raw, _ := os.ReadFile(filepath.Join(build, "outcome"))
-			var got any
-			if err := json.Unmarshal(raw, &got); err != nil {
-				t.Fatalf("outcome is not JSON: %v: %q\n%s", err, raw, out)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("outcome = %v, want %v", got, tc.want)
-			}
-			if root, _ := os.ReadFile(filepath.Join(build, "build-root")); string(root) != tc.buildRoot {
-				t.Errorf("build root = %q, want the build pipeline's last stage %s", root, tc.buildRoot)
+			out := runSeedScript(t, `seed_outcome; printf '%s %s' "$(seed_report)" "$SEED_BUILD_ROOT"`,
+				tc.seedRef, "SEED_PATH="+makeSeed(t), "BUILD_DIR="+build, "PATH="+fakeTools(t)+":"+os.Getenv("PATH"))
+			if want := tc.want + " " + tc.buildRoot; out != want {
+				t.Fatalf("outcome and build root = %q, want %q", out, want)
 			}
 		})
 	}
@@ -349,9 +300,9 @@ printf '%s' "$SEED_BUILD_ROOT" > "$BUILD_DIR/build-root"`,
 func TestSeedOutcomeNeedsABuildPipeline(t *testing.T) {
 	build := t.TempDir()
 	writeFiles(t, map[string]string{filepath.Join(build, "image.json"): `{"version":"2","pipelines":[{"name":"rootfs","stages":[{"type":"org.osbuild.rpm","id":"` + builtTree + `"}]}]}`})
-	out := runSeedScript(t, `SEED_RESULT=Offered; if seed_outcome; then echo found; else echo "none: $SEED_RESULT"; fi`,
-		"BUILD_DIR="+build, "PATH="+fakeTools(t)+":"+os.Getenv("PATH"))
-	if !strings.HasSuffix(strings.TrimSpace(out), "none: Offered") {
+	out := runSeedScript(t, `if seed_outcome; then echo found; else echo "none: $(seed_report)"; fi`,
+		"SEED_REF=registry/builds/aib-seed@sha256:"+strings.Repeat("b", 64), "SEED_PATH="+makeSeed(t), "BUILD_DIR="+build, "PATH="+fakeTools(t)+":"+os.Getenv("PATH"))
+	if !strings.HasSuffix(strings.TrimSpace(out), "none: null") {
 		t.Fatalf("seed_outcome on a manifest without a build pipeline:\n%s", out)
 	}
 }
@@ -660,13 +611,13 @@ type seedPublication struct {
 	log string
 }
 
-// offeredSeed is the seed a build was offered: its digest reference, its
-// mount and what linking it found, Offered or Rejected.
-type offeredSeed struct{ ref, path, result string }
+// offeredSeed is the seed a build was offered: its digest reference and its
+// mount.
+type offeredSeed struct{ ref, path string }
 
 // publishSeed runs a build's seed steps after osbuild ran: it finds the
 // build root and whether the offered seed held it, and publishes.
-func publishSeed(t *testing.T, build string, offered offeredSeed, seedBuilder, published string, env ...string) seedPublication {
+func publishSeed(t *testing.T, build string, offered offeredSeed, published string, env ...string) seedPublication {
 	t.Helper()
 	pushed := filepath.Join(t.TempDir(), "pushed")
 	// Unless a test says otherwise, the tag still names the seed the build
@@ -676,15 +627,13 @@ func publishSeed(t *testing.T, build string, offered offeredSeed, seedBuilder, p
 		tag = tagNaming(t, strings.TrimPrefix(offered.ref, seedRepo))
 	}
 	env = append([]string{"SEED_PUBLISH_REF=registry/builds/aib-seed:autosd-amd64-traditional-71077049", "SEED_REF=" + offered.ref, "SEED_PATH=" + offered.path, "TEST_TAG=" + tag,
-		"BUILD_DIR=" + build, "TEST_PUSHED=" + pushed, "TEST_BUILDER=" + seedBuilder, "TEST_RESULT=" + offered.result, "TEST_PUBLISHED=" + published,
+		"BUILD_DIR=" + build, "TEST_PUSHED=" + pushed, "TEST_PUBLISHED=" + published,
 		"AIB_IMAGE_PINNED=registry/aib@sha256:" + strings.Repeat("a", 64), "DISTRO=autosd", "TARGET=rpi4", "ARCH=x86_64",
 		"PATH=" + fakeTools(t) + ":" + os.Getenv("PATH")}, env...)
 	out := runSeedScript(t, `log_elapsed() { :; }
-seed_builder() { echo "$TEST_BUILDER"; }
 create_service_account_auth() { : > "$2"; }
 date() { echo "$TEST_PUBLISHED"; }
 copy_to_registry() { cp -a "${1#oci:}" "$TEST_PUSHED" && jq -r '.manifests[0].digest' "$TEST_PUSHED/index.json" > "$3"; }
-SEED_RESULT=$TEST_RESULT
 seed_outcome
 publish_seed
 printf '%s' "${SEED_PUBLICATION:-null}" > "$TEST_PUSHED.json"`, env...)
@@ -716,7 +665,6 @@ func tagNaming(t *testing.T, digest string) string {
 }
 
 type seedDescription struct {
-	Builder   string `json:"builder"`
 	AIBImage  string `json:"aib_image"`
 	Published string `json:"published"`
 	Layers    []struct {
@@ -761,7 +709,7 @@ const seedRepo = "registry/builds/aib-seed@"
 // and setuid bits survive.
 func TestPublishSeedHoldsOnlyTheBuildRoot(t *testing.T) {
 	registry := newSeedRegistry(t)
-	publication := publishSeed(t, builtStore(t, seedObject), offeredSeed{}, builder, "2026-12-10T03:00:00Z")
+	publication := publishSeed(t, builtStore(t, seedObject), offeredSeed{}, "2026-12-10T03:00:00Z")
 	if publication.layout == "" {
 		t.Fatalf("a first seed was not pushed\n%s", publication.log)
 	}
@@ -786,7 +734,7 @@ func TestPublishSeedHoldsOnlyTheBuildRoot(t *testing.T) {
 	}
 
 	description := describedSeed(t, registry.mount(t, manifest))
-	if description.Builder != builder || description.AIBImage != "registry/aib@sha256:"+strings.Repeat("a", 64) || description.Published != "2026-12-10T03:00:00Z" {
+	if description.AIBImage != "registry/aib@sha256:"+strings.Repeat("a", 64) || description.Published != "2026-12-10T03:00:00Z" {
 		t.Errorf("seed.json = %+v", description)
 	}
 	if len(description.Layers) != 1 || description.Layers[0].Object != seedObject || description.Layers[0].Published != "2026-12-10T03:00:00Z" ||
@@ -810,7 +758,7 @@ func TestPublishSeedAddsItsBuildRoot(t *testing.T) {
 	for i := range 6 {
 		root := strings.Repeat(strconv.Itoa(i+1), 64)
 		roots = append(roots, root)
-		publication := publishSeed(t, builtStore(t, root), offered, builder, fmt.Sprintf("2026-12-1%dT03:00:00Z", i))
+		publication := publishSeed(t, builtStore(t, root), offered, fmt.Sprintf("2026-12-1%dT03:00:00Z", i))
 		if publication.layout == "" {
 			t.Fatalf("build %d missed the seed but published nothing", i+1)
 		}
@@ -840,55 +788,38 @@ func TestPublishSeedAddsItsBuildRoot(t *testing.T) {
 				t.Errorf("build %d: build root %s changed layers", i+1, layer.Object[:8])
 			}
 		}
-		offered = offeredSeed{ref: seedRepo + digest, path: registry.mount(t, manifest), result: "Offered"}
+		offered = offeredSeed{ref: seedRepo + digest, path: registry.mount(t, manifest)}
 		previous = layers[:len(layers)-1]
 	}
 }
 
 // A build root a seed holds was published by a build with the same
-// packages, so a build that finds its own in the seed publishes nothing.
-// A seed another builder made holds build roots this build cannot use, so
-// it drops them.
+// packages, so a build that finds its own in the seed publishes nothing. One
+// that misses adds its own.
 func TestPublishSeedFromTheOfferedSeed(t *testing.T) {
 	registry := newSeedRegistry(t)
-	firstDigest, firstManifest, _ := registry.push(t, publishSeed(t, builtStore(t, seedObject), offeredSeed{}, builder, "2026-12-10T03:00:00Z").layout)
-	mount := registry.mount(t, firstManifest)
-	first := firstManifest.Layers[0].Digest
-	otherBuilder := "automotive-image-builder-1.4.0-1.el10.noarch osbuild-194-1.el10.x86_64"
-	otherRoot := strings.Repeat("c", 64)
+	firstDigest, firstManifest, _ := registry.push(t, publishSeed(t, builtStore(t, seedObject), offeredSeed{}, "2026-12-10T03:00:00Z").layout)
+	offered := offeredSeed{ref: seedRepo + firstDigest, path: registry.mount(t, firstManifest)}
 
-	for _, tc := range []struct {
-		name, buildRoot, builder, result string
-		// wantRoots are the build roots of the seed the build publishes, if any.
-		wantRoots []string
-	}{
-		{name: "build root held", buildRoot: seedObject, builder: builder, result: "Offered"},
-		{name: "build root missed", buildRoot: otherRoot, builder: builder, result: "Offered", wantRoots: []string{seedObject, otherRoot}},
-		{name: "another builder", buildRoot: seedObject, builder: otherBuilder, result: "Rejected", wantRoots: []string{seedObject}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			publication := publishSeed(t, builtStore(t, tc.buildRoot), offeredSeed{ref: seedRepo + firstDigest, path: mount, result: tc.result}, tc.builder, "2026-12-11T03:00:00Z")
-			if tc.wantRoots == nil {
-				// The build root came from the seed: there is nothing to publish.
-				if publication.layout != "" || publication.ref != "" || publication.result != "Reused" {
-					t.Fatalf("publication %+v (pushed %t), want Reused and nothing pushed", publication, publication.layout != "")
-				}
-				return
-			}
-			if publication.layout == "" {
-				t.Fatal("a build that missed the seed published nothing")
-			}
-			digest, manifest, brought := registry.push(t, publication.layout)
-			if publication.result != "Published" || publication.ref != seedRepo+digest {
-				t.Errorf("publication = %+v, want Published with %s", publication, digest)
-			}
-			if got := describedSeed(t, registry.mount(t, manifest)).buildRoots(); !slices.Equal(got, tc.wantRoots) {
-				t.Errorf("build roots = %v, want %v", got, tc.wantRoots)
-			}
-			if kept := slices.Contains(layerDigests(manifest), first); kept != (tc.builder == builder) || slices.Contains(brought, first) {
-				t.Errorf("the first seed's build root kept: %t, pushed again: %t", kept, slices.Contains(brought, first))
-			}
-		})
+	hit := publishSeed(t, builtStore(t, seedObject), offered, "2026-12-11T03:00:00Z")
+	if hit.layout != "" || hit.ref != "" || hit.result != "Reused" {
+		t.Errorf("publication of a build root the seed holds = %+v (pushed %t), want Reused and nothing pushed", hit, hit.layout != "")
+	}
+
+	root := strings.Repeat("c", 64)
+	miss := publishSeed(t, builtStore(t, root), offered, "2026-12-11T03:00:00Z")
+	if miss.layout == "" {
+		t.Fatal("a build that missed the seed published nothing")
+	}
+	digest, manifest, brought := registry.push(t, miss.layout)
+	if miss.result != "Published" || miss.ref != seedRepo+digest {
+		t.Errorf("publication = %+v, want Published with %s", miss, digest)
+	}
+	if got, want := describedSeed(t, registry.mount(t, manifest)).buildRoots(), []string{seedObject, root}; !slices.Equal(got, want) {
+		t.Errorf("build roots = %v, want %v", got, want)
+	}
+	if first := firstManifest.Layers[0].Digest; !slices.Contains(layerDigests(manifest), first) || slices.Contains(brought, first) {
+		t.Errorf("the seed's build root was dropped or pushed again: layers %v, pushed %v", layerDigests(manifest), brought)
 	}
 }
 
@@ -897,13 +828,12 @@ func TestPublishSeedFromTheOfferedSeed(t *testing.T) {
 func TestPublishSeedFailureOnlyWarns(t *testing.T) {
 	build := builtStore(t, seedObject)
 	out := runSeedScript(t, `log_elapsed() { :; }
-seed_builder() { echo "$TEST_BUILDER"; }
 create_service_account_auth() { : > "$2"; }
 copy_to_registry() { echo "unauthorized" >&2; return 1; }
 seed_outcome
 publish_seed
 printf 'publication: %s\n' "${SEED_PUBLICATION:-null}"`,
-		"SEED_PUBLISH_REF=registry/builds/aib-seed:autosd-amd64-traditional-71077049", "SEED_REF=", "BUILD_DIR="+build, "TEST_BUILDER="+builder,
+		"SEED_PUBLISH_REF=registry/builds/aib-seed:autosd-amd64-traditional-71077049", "SEED_REF=", "BUILD_DIR="+build,
 		"AIB_IMAGE_PINNED=registry/aib@sha256:"+strings.Repeat("a", 64), "DISTRO=autosd", "TARGET=rpi4", "ARCH=x86_64",
 		"PATH="+fakeTools(t)+":"+os.Getenv("PATH"))
 	want := `publication: {"result":"Failed","message":"could not push the seed to registry/builds/aib-seed:autosd-amd64-traditional-71077049"}`
@@ -947,7 +877,7 @@ func TestPublishSeedOnlyFromTheDistroAndTarget(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			build := builtStore(t, seedObject)
 			withFile(t, build, "build", tc.kind, tc.item)
-			publication := publishSeed(t, build, offeredSeed{}, builder, "2026-12-10T03:00:00Z")
+			publication := publishSeed(t, build, offeredSeed{}, "2026-12-10T03:00:00Z")
 			if got := publication.layout != "" && publication.ref != ""; got != tc.published {
 				t.Fatalf("published %q (pushed %t), want published %t\n%s", publication.ref, publication.layout != "", tc.published, publication.log)
 			}
@@ -982,7 +912,7 @@ func TestPublishSeedOfABuildWithItsOwnRepository(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			build := builtStore(t, seedObject)
 			withFile(t, build, "rootfs", tc.kind, tc.item)
-			if publication := publishSeed(t, build, offeredSeed{}, builder, "2026-12-10T03:00:00Z"); publication.result != "Published" || publication.layout == "" {
+			if publication := publishSeed(t, build, offeredSeed{}, "2026-12-10T03:00:00Z"); publication.result != "Published" || publication.layout == "" {
 				t.Errorf("publication = %+v, want Published", publication)
 			}
 		})
@@ -1004,7 +934,7 @@ func TestPrivateSourceHidesCredentials(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			build := builtStore(t, seedObject)
 			withFile(t, build, "build", "org.osbuild.curl", tc.item)
-			publication := publishSeed(t, build, offeredSeed{}, builder, "2026-12-10T03:00:00Z")
+			publication := publishSeed(t, build, offeredSeed{}, "2026-12-10T03:00:00Z")
 			if publication.result != "Private" || !strings.HasPrefix(publication.message, "the build root holds https://mine.example.com/rpms/mine-1-1.x86_64.rpm, ") {
 				t.Errorf("publication = %+v, want Private and the package it holds", publication)
 			}
@@ -1045,7 +975,7 @@ func TestPublishSeedFromTheSharedRepositories(t *testing.T) {
 			if tc.aibFails {
 				env = append(env, "TEST_AIB_FAILS=1")
 			}
-			publication := publishSeed(t, build, offeredSeed{}, builder, "2026-12-10T03:00:00Z", env...)
+			publication := publishSeed(t, build, offeredSeed{}, "2026-12-10T03:00:00Z", env...)
 			if got := publication.layout != "" && publication.ref != ""; got != tc.published {
 				t.Fatalf("published %q (pushed %t), want published %t\n%s", publication.ref, publication.layout != "", tc.published, publication.log)
 			}
@@ -1090,7 +1020,7 @@ seed_reference "$TEST_DIR"`,
 // The first build of a tag finds no image there, which is how every seed
 // starts, so skopeo's error for it stays out of the build's log.
 func TestPublishSeedReadsATagNeverPushedQuietly(t *testing.T) {
-	publication := publishSeed(t, builtStore(t, seedObject), offeredSeed{}, builder, "2026-12-11T03:00:00Z")
+	publication := publishSeed(t, builtStore(t, seedObject), offeredSeed{}, "2026-12-11T03:00:00Z")
 	if publication.layout == "" || publication.result != "Published" {
 		t.Fatalf("publication = %+v, want the first seed pushed\n%s", publication, publication.log)
 	}
@@ -1108,8 +1038,8 @@ func TestPublishSeedReadsATagNeverPushedQuietly(t *testing.T) {
 // may have moved too, so the build publishes nothing and warns why.
 func TestPublishSeedOnlyOverTheSeedItStartedFrom(t *testing.T) {
 	registry := newSeedRegistry(t)
-	first, firstManifest, _ := registry.push(t, publishSeed(t, builtStore(t, seedObject), offeredSeed{}, builder, "2026-12-10T03:00:00Z").layout)
-	offered := offeredSeed{ref: seedRepo + first, path: registry.mount(t, firstManifest), result: "Offered"}
+	first, firstManifest, _ := registry.push(t, publishSeed(t, builtStore(t, seedObject), offeredSeed{}, "2026-12-10T03:00:00Z").layout)
+	offered := offeredSeed{ref: seedRepo + first, path: registry.mount(t, firstManifest)}
 	const refused = "unauthorized: authentication required"
 	for _, tc := range []struct {
 		name    string
@@ -1123,7 +1053,7 @@ func TestPublishSeedOnlyOverTheSeedItStartedFrom(t *testing.T) {
 		{name: "tag cannot be read", offered: offered, env: []string{"TEST_TAG=", "TEST_TAG_ERROR=" + refused}, result: "Failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			publication := publishSeed(t, builtStore(t, strings.Repeat("c", 64)), tc.offered, builder, "2026-12-11T03:00:00Z", tc.env...)
+			publication := publishSeed(t, builtStore(t, strings.Repeat("c", 64)), tc.offered, "2026-12-11T03:00:00Z", tc.env...)
 			if publication.result != tc.result {
 				t.Fatalf("publication = %+v, want %s\n%s", publication, tc.result, publication.log)
 			}
@@ -1145,7 +1075,7 @@ const maxSeedMessage = 256
 // A build whose manifest has no build root to find has nothing to publish,
 // and reports why.
 func TestPublishSeedWithoutABuildRoot(t *testing.T) {
-	out := runSeedScript(t, `SEED_RESULT=Offered SEED_BUILD_ROOT=
+	out := runSeedScript(t, `SEED_BUILD_ROOT=
 publish_seed
 printf '%s' "${SEED_PUBLICATION:-null}"`,
 		"SEED_PUBLISH_REF=registry/builds/aib-seed:autosd-amd64-traditional-71077049", "BUILD_DIR="+t.TempDir(), "PATH="+fakeTools(t)+":"+os.Getenv("PATH"))

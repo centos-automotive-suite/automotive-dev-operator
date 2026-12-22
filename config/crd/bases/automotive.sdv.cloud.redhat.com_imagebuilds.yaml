@@ -641,10 +641,6 @@ spec:
                       Image is the digest reference of the seed the build was given. It is
                       empty when no seed was published for Tag or it had expired.
                     type: string
-                  message:
-                    description: Message explains a rejection or a miss.
-                    maxLength: 1024
-                    type: string
                   publication:
                     description: |-
                       Publication records whether the build published its build root to
@@ -683,7 +679,6 @@ spec:
                     enum:
                     - Unavailable
                     - Offered
-                    - Rejected
                     - Hit
                     - Miss
                     type: string

@@ -46,7 +46,7 @@ WORKSPACE_PEAK_FILE="/tmp/workspace-peak-bytes"
 WORKSPACE_SAMPLER_PID=""
 NETWORK_RX_START=""
 CONTAINER_IMAGE_BYTES=""
-SEED_RESULT="" SEED_MESSAGE="" SEED_BUILD_ROOT="" SEED_OUTCOME=null SEED_PUBLICATION=null
+SEED_RESULT="" SEED_BUILD_ROOT="" SEED_OUTCOME=null SEED_PUBLICATION=null
 
 cleanup() {
   local status=$?
@@ -388,27 +388,19 @@ restore_sources_if_requested() {
 
 # Seeds: an osbuild store of build roots that earlier builds of the tag published, mounted
 # read-only. osbuild locks each object it loads, so seeded objects get their own lock and info
-# and link their tree.
-seed_builder() { rpm -q --qf '%{NEVRA}\n' osbuild automotive-image-builder | sort | paste -sd ' ' -; }
-
+# and link their tree. It names a tree by the hash of its pipeline in the manifest, so a build
+# only finds the build root it would make itself.
 link_seed() {
   [ -n "$SEED_REF" ] || return 0
-  local s="$BUILD_DIR/osbuild_store" o seeded have
-  seeded=$(jq -er .builder "$SEED_PATH/seed.json") || fail "seed $SEED_REF has no seed.json"
-  mkdir -p "$s/objects"
-  have=$(seed_builder)
-  if [ "$seeded" != "$have" ]; then
-    SEED_RESULT=Rejected SEED_MESSAGE="seed was built by $seeded; this build runs $have"
-    echo "WARNING: not using seed $SEED_REF: $SEED_MESSAGE"
-    return 0
-  fi
+  local o objects="$BUILD_DIR/osbuild_store/objects"
+  mkdir -p "$objects"
   for o in "$SEED_PATH"/objects/*; do
     o=${o##*/}
-    mkdir "$s/objects/$o" && : > "$s/objects/$o/object.lock"
-    cp -a "$SEED_PATH/objects/$o/object.info" "$s/objects/$o/"
-    ln -s "$SEED_PATH/objects/$o/data" "$s/objects/$o/data"
+    mkdir "$objects/$o"
+    : > "$objects/$o/object.lock"
+    cp -a "$SEED_PATH/objects/$o/object.info" "$objects/$o/"
+    ln -s "$SEED_PATH/objects/$o/data" "$objects/$o/data"
   done
-  SEED_RESULT=Offered
 }
 
 # save_only_build_root puts an osbuild on PATH that ignores the trees AIB asks
@@ -436,23 +428,17 @@ seed_build_root() {
     | jq -er '[.pipelines[] | select(.name == "build")] | if length == 1 then .[0].stages[-1].id else error("no single build pipeline") end'
 }
 
-# seed_outcome finds the build root and whether the offered seed held it, in
-# which case osbuild loaded it from the store instead of building it.
+# seed_outcome finds the build root and whether the seed held it, in which case
+# osbuild loaded it from the store instead of building it.
 seed_outcome() {
   SEED_BUILD_ROOT=$(seed_build_root) || return 1
-  [ "$SEED_RESULT" = Offered ] || return 0
-  if [ -d "$SEED_PATH/objects/$SEED_BUILD_ROOT" ]; then
-    SEED_RESULT=Hit
-  else
-    SEED_RESULT=Miss SEED_MESSAGE="the seed holds no build root for this build's manifest"
-  fi
+  [ -n "$SEED_REF" ] || return 0
+  if [ -d "$SEED_PATH/objects/$SEED_BUILD_ROOT" ]; then SEED_RESULT=Hit; else SEED_RESULT=Miss; fi
 }
 
 # seed_report is what the build reports about the seed it was offered.
 seed_report() {
-  [ -n "$SEED_REF" ] || { printf null; return 0; }
-  jq -cn --arg result "$SEED_RESULT" --arg message "$SEED_MESSAGE" \
-    '{result: $result} + (if $message == "" then {} else {message: $message} end)'
+  if [ -n "$SEED_RESULT" ]; then printf '{"result":"%s"}' "$SEED_RESULT"; else printf null; fi
 }
 
 # seed_reference has AIB compose, in $1, a manifest for the build's distro,
@@ -529,7 +515,7 @@ push_seed() {
     : > "$d/reference.out"
   fi
   out=$(python3 "$TASK_SCRIPTS_DIR/seed_publish.py" "$BUILD_DIR/osbuild_store" "$BUILD_DIR/image.json" "$SEED_BUILD_ROOT" \
-    "$d/reference.out" "$SEED_REPOSITORIES" "$previous" "$(seed_builder)" "$AIB_IMAGE_PINNED" "$(date -u +%FT%TZ)" "$d/layout") \
+    "$d/reference.out" "$SEED_REPOSITORIES" "$previous" "$AIB_IMAGE_PINNED" "$(date -u +%FT%TZ)" "$d/layout") \
     || { seed_published Failed "could not pack the seed"; return 1; }
   IFS=$'\t' read -r state reason <<< "$out"
   if [ "$state" != packed ]; then
