@@ -34,19 +34,14 @@ import (
 func TestSeedOutcomeFromBuildTask(t *testing.T) {
 	image := tasks.DefaultInternalRegistryURL + "/builds/" + tasks.SeedStreamName + "@sha256:" + strings.Repeat("b", 64)
 	offered := automotivev1alpha1.BuildSeedStatus{Tag: "t", Image: image, Result: automotivev1alpha1.SeedOffered}
-	miss := "the seed holds no build root for this build's manifest"
 	for _, tc := range []struct {
 		name, timing string
 		want         automotivev1alpha1.BuildSeedStatus
 	}{
 		{"hit", `{"setup_s":9,"build_s":70,"seed":{"result":"Hit"}}`,
 			automotivev1alpha1.BuildSeedStatus{Tag: "t", Image: image, Result: automotivev1alpha1.SeedHit}},
-		{"miss", `{"seed":{"result":"Miss","message":"` + miss + `"}}`,
-			automotivev1alpha1.BuildSeedStatus{Tag: "t", Image: image, Result: automotivev1alpha1.SeedMiss, Message: miss}},
-		{"rejected", `{"seed":{"result":"Rejected","message":"seed was built by osbuild-192-1.el10.x86_64"}}`,
-			automotivev1alpha1.BuildSeedStatus{Tag: "t", Image: image, Result: automotivev1alpha1.SeedRejected, Message: "seed was built by osbuild-192-1.el10.x86_64"}},
-		{"long message", `{"seed":{"result":"Miss","message":"` + strings.Repeat("m", 2000) + `"}}`,
-			automotivev1alpha1.BuildSeedStatus{Tag: "t", Image: image, Result: automotivev1alpha1.SeedMiss, Message: strings.Repeat("m", 1024)}},
+		{"miss", `{"seed":{"result":"Miss"}}`,
+			automotivev1alpha1.BuildSeedStatus{Tag: "t", Image: image, Result: automotivev1alpha1.SeedMiss}},
 		{"unknown result", `{"seed":{"result":"Bogus"}}`, offered},
 		{"no report", `{"setup_s":9}`, offered},
 	} {

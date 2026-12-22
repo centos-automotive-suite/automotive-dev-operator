@@ -370,7 +370,7 @@ type BuildCost struct {
 
 // SeedResult is what became of the shared osbuild seed for a build's distro,
 // architecture, kind of build and AIB image.
-// +kubebuilder:validation:Enum=Unavailable;Offered;Rejected;Hit;Miss
+// +kubebuilder:validation:Enum=Unavailable;Offered;Hit;Miss
 type SeedResult string
 
 const (
@@ -380,9 +380,6 @@ const (
 	// SeedOffered means the build was given the seed and has not reported what
 	// osbuild did with it: it is running, or it failed before osbuild ran.
 	SeedOffered SeedResult = "Offered"
-	// SeedRejected means the seed was built by another osbuild or AIB than the
-	// build runs, so the build ignored it.
-	SeedRejected SeedResult = "Rejected"
 	// SeedHit means the seed held the build's build root, the tree of its
 	// osbuild manifest's build pipeline, so osbuild reused it.
 	SeedHit SeedResult = "Hit"
@@ -400,10 +397,6 @@ type BuildSeedStatus struct {
 	// +optional
 	Image  string     `json:"image,omitempty"`
 	Result SeedResult `json:"result"`
-	// Message explains a rejection or a miss.
-	// +kubebuilder:validation:MaxLength=1024
-	// +optional
-	Message string `json:"message,omitempty"`
 	// Publication records whether the build published its build root to
 	// Tag. It is absent while the build runs and when the build failed
 	// before its image was built.

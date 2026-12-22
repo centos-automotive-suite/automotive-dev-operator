@@ -109,8 +109,7 @@ func seedVolume(status *automotivev1alpha1.BuildSeedStatus) corev1.Volume {
 
 // seedReport is what the build step reports about the seed in build-timing.
 type seedReport struct {
-	Result  automotivev1alpha1.SeedResult `json:"result"`
-	Message string                        `json:"message"`
+	Result automotivev1alpha1.SeedResult `json:"result"`
 }
 
 // observeSeed records a build step's seed report on the seed the build was
@@ -120,12 +119,9 @@ func observeSeed(status *automotivev1alpha1.ImageBuildStatus, report *seedReport
 		return
 	}
 	switch report.Result {
-	case automotivev1alpha1.SeedHit, automotivev1alpha1.SeedMiss, automotivev1alpha1.SeedRejected:
-	default:
-		return
+	case automotivev1alpha1.SeedHit, automotivev1alpha1.SeedMiss:
+		status.Seed.Result = report.Result
 	}
-	status.Seed.Result = report.Result
-	status.Seed.Message = seedMessage(report.Message)
 }
 
 // seedPublicationReport is what the build step reports in build-timing

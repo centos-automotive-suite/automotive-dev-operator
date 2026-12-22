@@ -195,7 +195,6 @@ func TestOnlyBuildsGivenASeedUseItsTag(t *testing.T) {
 		"":                           false,
 		automotivev1.SeedUnavailable: false,
 		automotivev1.SeedOffered:     true,
-		automotivev1.SeedRejected:    true,
 		automotivev1.SeedHit:         true,
 		automotivev1.SeedMiss:        true,
 	} {

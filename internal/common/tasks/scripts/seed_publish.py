@@ -4,10 +4,10 @@ layers the registry lacks.
 Arguments: the store, the build's osbuild manifest, the build root's ID, what
 AIB printed for a reference compose with --dump-variables (empty when it
 could not compose one), the mirrors the OperatorConfig shares, separated by
-spaces, the mount of the seed the build started from ("" for none), the
-builder, the AIB image, the publication time and the layout directory. Prints
-"Private", a tab and the reason when the build root holds a file of the
-build's own, and writes nothing; otherwise prints "packed" and writes the layout, whose
+spaces, the mount of the seed the build started from ("" for none), the AIB
+image, the publication time and the layout directory. Prints "Private", a tab
+and the reason when the build root holds a file of the build's own, and
+writes nothing; otherwise prints "packed" and writes the layout, whose
 manifest names reused layers by digest. The layout adds to the seed the build
 started from, so the caller pushes it only while the tag still names that
 seed.
@@ -25,8 +25,8 @@ not reach the build root, so it does not count.
 
 A seed holds build roots, the trees of osbuild's build pipeline, each as a
 layer of its own. No other tree is ever published. Its build roots are the
-build's own and those of the seed it started from, if the same builder made
-them; past MAX_BUILD_ROOTS the least recently published go.
+build's own and those of the seed it started from; past MAX_BUILD_ROOTS the
+least recently published go.
 
 A build root the seed keeps is a layer of the previous seed, so the registry
 and the nodes that pulled it keep it. Kept layers come first, in the previous
@@ -47,7 +47,7 @@ MAX_BUILD_ROOTS = 4
 # The variables that name the repositories of the distro and target.
 STOCK_REPOS = ["distro_repos", "distro_devel_repos", "distro_debug_repos", "target_repos", "target_build_repos"]
 
-store, manifest, build_root, reference, shared, previous, builder, aib_image, published, layout = sys.argv[1:]
+store, manifest, build_root, reference, shared, previous, aib_image, published, layout = sys.argv[1:]
 blobs = os.path.join(layout, "blobs", "sha256")
 
 with open(manifest) as f:
@@ -104,12 +104,10 @@ if own:
     print(f"Private\tthe build root holds {own}, from outside the repositories of the distro and target and the mirrors the OperatorConfig shares")
     sys.exit(0)
 
-before = {"builder": builder, "layers": []}
+kept = []
 if previous:
     with open(os.path.join(previous, "seed.json")) as f:
-        before = json.load(f)
-# Build roots another builder made are of no use to this one.
-kept = before["layers"][1 - MAX_BUILD_ROOTS:] if before["builder"] == builder else []
+        kept = json.load(f)["layers"][1 - MAX_BUILD_ROOTS:]
 
 
 def pack(directory, names):
@@ -137,7 +135,7 @@ def pack(directory, names):
 
 layers = kept + [{"object": build_root, "published": published} | pack(store, [
     "--no-recursion", "objects", f"objects/{build_root}", "--recursion", f"objects/{build_root}/object.info", f"objects/{build_root}/data"])]
-seed = {"builder": builder, "aib_image": aib_image, "published": published, "layers": layers}
+seed = {"aib_image": aib_image, "published": published, "layers": layers}
 with tempfile.TemporaryDirectory() as meta:
     with open(os.path.join(meta, "seed.json"), "w") as f:
         json.dump(seed, f)
