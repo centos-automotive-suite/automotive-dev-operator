@@ -27,8 +27,8 @@ func TestPrepareManifestUploads_LocalPaths(t *testing.T) {
 		files     []string
 	}{
 		{name: "file", key: "source_path", source: "../../files/app.conf", files: []string{"files/app.conf"}},
-		{name: "legacy source", key: "source", source: "../../files/app.conf", files: []string{"files/app.conf"}},
 		{name: "glob", key: "source_glob", source: "../../files/*.conf", files: []string{"files/app.conf", "files/other.conf"}},
+		{name: "QM file", key: "source_path", source: "../../files/app.conf", qm: true, files: []string{"files/app.conf"}},
 		{name: "recursive QM glob", key: "source_glob", source: "../../files/**/*.conf", qm: true, files: []string{"files/app.conf", "files/nested/other.conf"}},
 		{name: "workspace with local file", key: "source_path", source: "../../files/app.conf", workspace: true, files: []string{"files/app.conf"}},
 		{name: "internal parent", key: "source_path", source: "../../files/unused/../app.conf", files: []string{"files/app.conf"}},
@@ -106,9 +106,6 @@ func TestPrepareManifestUploads_LocalPaths(t *testing.T) {
 			}
 
 			t.Run("build script resolves uploaded files", func(t *testing.T) {
-				if _, err := exec.LookPath("yq"); err != nil {
-					t.Skip("yq is required to exercise find_manifest.sh")
-				}
 				configDir := filepath.Join(root, "config")
 				workDir := filepath.Join(root, "manifest-work")
 				if err := os.MkdirAll(workDir, 0o755); err != nil {
@@ -127,6 +124,11 @@ func TestPrepareManifestUploads_LocalPaths(t *testing.T) {
 				builtManifest, err := os.ReadFile(filepath.Join(workDir, "image.aib.yml"))
 				if err != nil {
 					t.Fatal(err)
+				}
+				// AIB resolves relative add_files paths against the manifest's
+				// directory, where the uploads are staged.
+				if string(builtManifest) != req.Manifest {
+					t.Fatalf("find_manifest.sh changed the manifest:\n%s\nwant:\n%s", builtManifest, req.Manifest)
 				}
 				_, builtRefs, err := common.PrepareLocalFileUploads(string(builtManifest), workDir, false)
 				if err != nil {

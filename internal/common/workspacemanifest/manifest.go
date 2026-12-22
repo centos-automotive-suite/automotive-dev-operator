@@ -47,7 +47,7 @@ func ExtractWorkspaceAddFiles(manifest string) (string, []WorkspaceHydrateRef, e
 //
 //   - file:///workspace/export/... repo/file URLs become http://<workspace>/...;
 //     other file:///workspace URLs are rejected because they are not served
-//   - add_files source_path / source_glob / source under /workspace become
+//   - add_files source_path / source_glob under /workspace become
 //     relative paths (src/...) for find_manifest.sh, and are returned as
 //     hydrate refs to copy onto the upload PVC
 //
@@ -182,7 +182,7 @@ func rewriteWorkspaceValue(v any, wsURL string, rewriteFileURLs bool, refs *[]Wo
 
 func rewriteAddFileEntry(m map[string]any, wsURL string, rewriteFileURLs bool, refs *[]WorkspaceHydrateRef) (bool, error) {
 	dirty := false
-	for _, key := range []string{"source_path", "source", "source_glob"} {
+	for _, key := range []string{"source_path", "source_glob"} {
 		s, ok := m[key].(string)
 		if !ok || s == "" {
 			continue
