@@ -369,6 +369,8 @@ spec:
                               exporter needs no target mapping. When a selector is also set, or comes
                               from the target mapping, Jumpstarter checks the named exporter against it
                               and rejects the lease if they do not match.
+                            maxLength: 253
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                             type: string
                           exporterSelector:
                             description: |-
@@ -394,6 +396,11 @@ spec:
                               the Jumpstarter lease (comma-separated)
                             type: string
                         type: object
+                        x-kubernetes-validations:
+                        - message: exporterName cannot be used with an existing lease
+                          rule: '!(has(self.leaseName) && size(self.leaseName) > 0
+                            && has(self.exporterName) && size(self.exporterName) >
+                            0)'
                       pushSecretRef:
                         description: |-
                           PushSecretRef is the name of the kubernetes.io/dockerconfigjson secret the

@@ -771,11 +771,19 @@ func (c *Client) StopWorkspace(ctx context.Context, name string) (*buildapi.Work
 	return c.workspaceAction(ctx, name, "stop")
 }
 
-// SetWorkspaceLease updates the lease ID on a workspace.
-func (c *Client) SetWorkspaceLease(ctx context.Context, name, leaseID string) error {
-	body := fmt.Sprintf(`{"leaseID":%q}`, leaseID)
+// SetWorkspaceLease updates the lease ID on a workspace, provided it still
+// holds expectedLeaseID. An empty expectation means the workspace must have no
+// lease. The server answers 409 when the lease changed in the meantime.
+func (c *Client) SetWorkspaceLease(ctx context.Context, name, leaseID, expectedLeaseID string) error {
+	body, err := json.Marshal(struct {
+		LeaseID         string `json:"leaseID"`
+		ExpectedLeaseID string `json:"expectedLeaseID"`
+	}{LeaseID: leaseID, ExpectedLeaseID: expectedLeaseID})
+	if err != nil {
+		return err
+	}
 	endpoint := c.resolve(path.Join("/v1/workspaces", url.PathEscape(name), "lease"))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, strings.NewReader(string(body)))
 	if err != nil {
 		return err
 	}

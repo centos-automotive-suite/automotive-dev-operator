@@ -105,8 +105,15 @@ func (h *Handler) waitForBuildCompletion(ctx context.Context, api *buildapiclien
 				}
 				pb.Complete()
 				if leaseID != "" && h.opts.Build.Workspace != "" {
+					// Only replace the lease the build's flash replaced; an empty
+					// expectation means the workspace had no lease. The server
+					// refuses the write if the workspace moved on since.
+					expectedLease := ""
+					if st.Flash != nil {
+						expectedLease = st.Flash.ReplacedWorkspaceLease
+					}
 					leaseCtx, cancelLease := context.WithTimeout(ctx, 10*time.Second)
-					leaseErr := api.SetWorkspaceLease(leaseCtx, h.opts.Build.Workspace, leaseID)
+					leaseErr := api.SetWorkspaceLease(leaseCtx, h.opts.Build.Workspace, leaseID, expectedLease)
 					cancelLease()
 					if leaseErr != nil {
 						fmt.Fprintf(os.Stderr, "Warning: failed to update workspace lease: %v\n", leaseErr)

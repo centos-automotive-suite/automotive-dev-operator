@@ -64,6 +64,7 @@ echo "Flash command: ${FLASH_CMD}"
 
 # Only a lease this script creates is released when the flash fails.
 CREATED_LEASE=false
+WORKSPACE_LEASE_REPLACED=false
 LEASE_NAME=""
 
 if [[ -n "${EXISTING_LEASE}" ]]; then
@@ -119,14 +120,16 @@ for exporter in json.load(sys.stdin)["exporters"]:
                 if [[ -n "${EXPORTER_NAME}" && -n "${EXPORTER_SELECTOR}" ]]; then
                     WANTED="${EXPORTER_NAME} (${EXPORTER_SELECTOR})"
                 fi
-                echo "Workspace lease ${WORKSPACE_LEASE} was not reused because its board ${LEASED_EXPORTER} does not match ${WANTED}; release it with: jmp delete leases ${WORKSPACE_LEASE}"
+                WORKSPACE_LEASE_REPLACED=true
+                echo "Workspace lease ${WORKSPACE_LEASE} was not reused because its board ${LEASED_EXPORTER} does not match ${WANTED}"
             fi
             ;;
         waiting)
             if [[ -n "${EXPORTER_NAME}" ]]; then
                 # The lease waits for a selector, not for a device, so nothing
                 # shows that it will get the named exporter.
-                echo "Workspace lease ${WORKSPACE_LEASE} was not reused because it does not wait for exporter ${EXPORTER_NAME}; release it with: jmp delete leases ${WORKSPACE_LEASE}"
+                WORKSPACE_LEASE_REPLACED=true
+                echo "Workspace lease ${WORKSPACE_LEASE} was not reused because it does not wait for exporter ${EXPORTER_NAME}"
             else
                 # A waiting lease's selector is matched against the boards' labels
                 # when it gets one, so the lease fits when its selector requires
@@ -140,7 +143,8 @@ print(any(lease["name"] == sys.argv[1] for lease in json.load(sys.stdin)["leases
                     echo "Reusing workspace lease: ${WORKSPACE_LEASE}, which is still waiting for a board"
                     LEASE_NAME="${WORKSPACE_LEASE}"
                 else
-                    echo "Workspace lease ${WORKSPACE_LEASE} was not reused because the board it is waiting for may not match ${EXPORTER_SELECTOR}; release it with: jmp delete leases ${WORKSPACE_LEASE}"
+                    WORKSPACE_LEASE_REPLACED=true
+                    echo "Workspace lease ${WORKSPACE_LEASE} was not reused because the board it is waiting for may not match ${EXPORTER_SELECTOR}"
                 fi
             fi
             ;;
@@ -247,4 +251,8 @@ if [ ${FLASH_EXIT} -ne 0 ]; then
 fi
 
 FLASH_SUCCESS=true
+if [[ "${WORKSPACE_LEASE_REPLACED}" == true ]]; then
+    echo ""
+    echo "The flash used a new lease; release the workspace's previous lease with: jmp delete leases ${WORKSPACE_LEASE}"
+fi
 emit_progress "Flashing device" 1 1

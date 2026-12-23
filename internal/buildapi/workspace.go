@@ -306,7 +306,8 @@ func (a *APIServer) setWorkspaceStopped(c *gin.Context, name string, stopped boo
 func (a *APIServer) handleSetWorkspaceLease(c *gin.Context) {
 	name := c.Param("name")
 	var req struct {
-		LeaseID string `json:"leaseID"`
+		LeaseID         string  `json:"leaseID"`
+		ExpectedLeaseID *string `json:"expectedLeaseID"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request: " + err.Error()})
@@ -323,6 +324,15 @@ func (a *APIServer) handleSetWorkspaceLease(c *gin.Context) {
 		return
 	}
 
+	// A caller that names the lease it expects must not overwrite a lease
+	// chosen in the meantime, for example after a build replaced one.
+	if !leaseUpdateAllowed(ws.Spec.LeaseID, req.LeaseID, req.ExpectedLeaseID) {
+		c.JSON(http.StatusConflict, gin.H{
+			"error": fmt.Sprintf("workspace lease changed: expected %q, found %q", *req.ExpectedLeaseID, ws.Spec.LeaseID),
+		})
+		return
+	}
+
 	k8sClient, err := a.getK8sClientOrFail(c)
 	if err != nil {
 		return
@@ -336,6 +346,16 @@ func (a *APIServer) handleSetWorkspaceLease(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, workspaceResponseFromCR(ws))
+}
+
+// leaseUpdateAllowed reports whether a workspace lease may be set to newLease.
+// A caller that names the lease it expects must not overwrite a lease chosen
+// in the meantime; an empty expectation means the workspace had no lease.
+func leaseUpdateAllowed(current, newLease string, expected *string) bool {
+	if current == newLease {
+		return true
+	}
+	return expected == nil || current == *expected
 }
 
 func (a *APIServer) getOwnedWorkspace(c *gin.Context, name string) (*automotivev1alpha1.Workspace, error) {

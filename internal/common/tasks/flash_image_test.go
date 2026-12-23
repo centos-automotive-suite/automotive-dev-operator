@@ -101,7 +101,7 @@ func TestFlashLeaseSelection(t *testing.T) {
 		return `{"exporters": [` + strings.Join(entries, ", ") + `]}`
 	}
 	const (
-		releaseHint    = "release it with: jmp delete leases lease-ws"
+		releaseHint    = "release the workspace's previous lease with: jmp delete leases lease-ws"
 		createSelector = "create lease --client-config %s -l board=rpi --duration 03:00:00 -o name"
 		createNamed    = "create lease --client-config %s -n rpi-5 --duration 03:00:00 -o name"
 		createBoth     = "create lease --client-config %s -l board=rpi -n rpi-5 --duration 03:00:00 -o name"
@@ -114,6 +114,7 @@ func TestFlashLeaseSelection(t *testing.T) {
 		wantGets                            []string
 		wantCreate                          string // %s is the client config path; empty means no lease is created
 		wantFlashLease, wantLog             string
+		flashExit                           string // shell exit status; empty means the flash fails
 		wantReleaseHint                     bool
 		wantDeleted                         []string
 	}{
@@ -129,8 +130,8 @@ func TestFlashLeaseSelection(t *testing.T) {
 		{
 			name: "workspace lease on a board for another target is replaced", workspaceLease: "lease-ws",
 			leases: onRpi1, exporters: exporters("rpi-0", "rpi-10"), wantGets: []string{"leases", "exporters"}, wantCreate: createSelector,
-			wantFlashLease: "lease-new", wantLog: "its board rpi-1 does not match board=rpi", wantReleaseHint: true,
-			wantDeleted: []string{"lease-new"},
+			wantFlashLease: "lease-new", wantLog: "its board rpi-1 does not match board=rpi", flashExit: "0",
+			wantReleaseHint: true,
 		},
 		{
 			name: "workspace lease waiting for a board for the target is reused", workspaceLease: "lease-ws",
@@ -140,8 +141,8 @@ func TestFlashLeaseSelection(t *testing.T) {
 		{
 			name: "workspace lease waiting for a board for another target is replaced", workspaceLease: "lease-ws",
 			leases: waiting, targetLeases: noneForTarget, exporters: exporters("rpi-1"), wantGets: []string{"leases", "target-leases"}, wantCreate: createSelector,
-			wantFlashLease: "lease-new", wantLog: "the board it is waiting for may not match board=rpi", wantReleaseHint: true,
-			wantDeleted: []string{"lease-new"},
+			wantFlashLease: "lease-new", wantLog: "the board it is waiting for may not match board=rpi", flashExit: "0",
+			wantReleaseHint: true,
 		},
 		{
 			name: "workspace lease waiting for a named board for the target is reused", workspaceLease: "lease-ws",
@@ -195,32 +196,32 @@ func TestFlashLeaseSelection(t *testing.T) {
 		{
 			name: "named workspace lease on a board outside the selector is replaced", exporterName: "rpi-5", exporterSelector: "board=rpi",
 			workspaceLease: "lease-ws", leases: holdsNamed, exporters: exporters("rpi-0", "rpi-1"), wantGets: []string{"leases", "exporters"}, wantCreate: createBoth,
-			wantFlashLease: "lease-new", wantLog: "its board rpi-5 does not match rpi-5 (board=rpi)",
-			wantReleaseHint: true, wantDeleted: []string{"lease-new"},
+			wantFlashLease: "lease-new", wantLog: "its board rpi-5 does not match rpi-5 (board=rpi)", flashExit: "0",
+			wantReleaseHint: true,
 		},
 		{
 			name: "named workspace lease holding another board is replaced", exporterName: "rpi-5", exporterSelector: "board=rpi",
 			workspaceLease: "lease-ws", leases: holdsOther, exporters: exporters("rpi-1", "rpi-5"), wantGets: []string{"leases"}, wantCreate: createBoth,
-			wantFlashLease: "lease-new", wantLog: "its board rpi-1 does not match rpi-5 (board=rpi)",
-			wantReleaseHint: true, wantDeleted: []string{"lease-new"},
+			wantFlashLease: "lease-new", wantLog: "its board rpi-1 does not match rpi-5 (board=rpi)", flashExit: "0",
+			wantReleaseHint: true,
 		},
 		{
 			name: "named workspace lease waiting for the exporter outside the selector is replaced", exporterName: "rpi-5", exporterSelector: "board=rpi",
 			workspaceLease: "lease-ws", leases: waitsNamed, exporters: exporters("rpi-0"), wantGets: []string{"leases", "exporters"}, wantCreate: createBoth,
-			wantFlashLease: "lease-new", wantLog: "its board rpi-5 does not match rpi-5 (board=rpi)",
-			wantReleaseHint: true, wantDeleted: []string{"lease-new"},
+			wantFlashLease: "lease-new", wantLog: "its board rpi-5 does not match rpi-5 (board=rpi)", flashExit: "0",
+			wantReleaseHint: true,
 		},
 		{
 			name: "workspace lease waiting for a selector is not a named exporter", exporterName: "rpi-5", exporterSelector: "-", workspaceLease: "lease-ws",
 			leases: waitsOther, wantGets: []string{"leases"}, wantCreate: createNamed,
-			wantFlashLease: "lease-new", wantLog: "does not wait for exporter rpi-5",
-			wantReleaseHint: true, wantDeleted: []string{"lease-new"},
+			wantFlashLease: "lease-new", wantLog: "does not wait for exporter rpi-5", flashExit: "0",
+			wantReleaseHint: true,
 		},
 		{
 			name: "workspace lease holding another board than the name is replaced", exporterName: "rpi-5", exporterSelector: "-", workspaceLease: "lease-ws",
 			leases: holdsOther, wantGets: []string{"leases"}, wantCreate: createNamed,
 			wantFlashLease: "lease-new", wantLog: "its board rpi-1 does not match rpi-5",
-			wantReleaseHint: true, wantDeleted: []string{"lease-new"},
+			wantDeleted: []string{"lease-new"},
 		},
 		{
 			name: "workspace lease that has ended is replaced for a named exporter", exporterName: "rpi-5", workspaceLease: "lease-ws",
@@ -257,7 +258,7 @@ jmp() {
             [[ "$resource" != "$FAIL_GET" ]]
             ;;
         create) echo lease-new ;;
-        shell) return 1 ;;
+        shell) return "$FLASH_EXIT" ;;
         delete) ;;
         *) return 1 ;;
     esac
@@ -271,6 +272,10 @@ jmp() {
 			} else if exporterSelector == "" && tc.exporterName == "" {
 				exporterSelector = "board=rpi"
 			}
+			flashExit := tc.flashExit
+			if flashExit == "" {
+				flashExit = "1"
+			}
 			cmd := exec.Command("bash", "-c", body)
 			cmd.Env = append(os.Environ(),
 				"JMP_CLIENT_CONFIG="+config,
@@ -278,7 +283,9 @@ jmp() {
 				"IMAGE_REF=registry/image:tag",
 				"EXPORTER_SELECTOR="+exporterSelector,
 				"EXPORTER_NAME="+tc.exporterName,
+				// The case's lease, not one inherited from the test runner.
 				"EXISTING_LEASE="+tc.existingLease,
+				"FLASH_EXIT="+flashExit,
 				"WORKSPACE_LEASE="+tc.workspaceLease,
 				"ACTIVE_LEASES="+tc.leases,
 				"TARGET_LEASES="+tc.targetLeases,
@@ -286,7 +293,11 @@ jmp() {
 				"FAIL_GET="+tc.failGet,
 			)
 			out, err := cmd.CombinedOutput()
-			if err == nil {
+			if tc.flashExit == "0" {
+				if err != nil {
+					t.Fatalf("flash failed, want success\n%s", out)
+				}
+			} else if err == nil {
 				t.Fatalf("flash succeeded, want failure\n%s", out)
 			}
 			data, err := os.ReadFile(callsFile)

@@ -796,7 +796,7 @@ components:
         flashEnabled:
           type: boolean
         flashExporterName:
-          description: Target a specific Jumpstarter exporter by name (jmp create lease -n). Jumpstarter rejects the lease when the exporter does not match flashExporterSelector or the target's selector.
+          description: Target a specific Jumpstarter exporter by name (jmp create lease -n). Jumpstarter rejects the lease when the exporter does not match flashExporterSelector or the target's selector. Cannot be combined with flashLeaseName.
           type: string
         flashExporterSelector:
           type: string
@@ -1150,7 +1150,7 @@ components:
           type: string
           writeOnly: true
         exporterName:
-          description: Target a specific Jumpstarter exporter/device by name (jmp create lease -n). Jumpstarter rejects the lease when the exporter does not match exporterSelector or the target's selector.
+          description: Target a specific Jumpstarter exporter/device by name (jmp create lease -n). Jumpstarter rejects the lease when the exporter does not match exporterSelector or the target's selector. Cannot be combined with leaseName.
           type: string
         exporterSelector:
           type: string

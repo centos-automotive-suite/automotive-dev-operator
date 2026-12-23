@@ -35,13 +35,21 @@ type httpError struct {
 // selected: its mapping supplies the flash command and, for a named exporter,
 // the selector Jumpstarter checks the exporter against. A manifest that cannot
 // be read is an error, unlike one that simply has no target annotation, so a
-// flash never runs with a mapping it could not resolve.
+// flash never runs with a mapping it could not resolve. The exception is an
+// explicit selector: it already picks the device and keeps the generic flash
+// command (see standaloneFlashCommand), so the target adds nothing and a
+// selector flash keeps working against a registry the server cannot read.
 func (a *APIServer) autoDetectFlashTarget(ctx context.Context, req *buildcontract.FlashRequest) error {
 	if req.Target != "" {
 		return nil
 	}
 	detected, err := resolveTargetFromImage(ctx, req.ImageRef, req.RegistryCredentials)
 	if err != nil {
+		if req.ExporterSelector != "" {
+			a.log.Info("could not read image manifest to detect the target; using the exporter selector",
+				"image", req.ImageRef, "error", err.Error())
+			return nil
+		}
 		return err
 	}
 	if detected != "" {
@@ -74,6 +82,18 @@ func validateLeaseTarget(leaseName, exporterName string) error {
 		return errors.New("an exporter name cannot be used with an existing lease")
 	}
 	return nil
+}
+
+// standaloneFlashCommand keeps an explicitly selected exporter on the flash
+// command it had before target detection. A caller that set a selector and no
+// target chose the generic command by omission; a mapping for the detected
+// target may be for a different set of devices. An explicit --target or
+// --flash-cmd still wins, and a named exporter uses its mapping.
+func standaloneFlashCommand(req buildcontract.FlashRequest, targetDetected bool, mappedCmd string) string {
+	if targetDetected && req.ExporterSelector != "" {
+		return req.FlashCmd
+	}
+	return mappedCmd
 }
 
 func catalogFlashDigest(img *automotivev1alpha1.CatalogImage) string {

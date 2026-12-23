@@ -78,6 +78,9 @@ func resolveFlashTarget(imageBuild *automotivev1alpha1.ImageBuild, operatorConfi
 	selector, command := operatorConfig.Spec.Jumpstarter.ResolveFlashTarget(
 		target, imageBuild.Spec.GetFlashExporterSelector(), imageBuild.Spec.GetFlashCmd())
 	name := imageBuild.Spec.GetFlashExporterName()
+	if name != "" && imageBuild.Spec.GetFlashLeaseName() != "" {
+		return nil, fmt.Errorf("flash.exporterName cannot be used with flash.leaseName: %w", errTerminalConfig)
+	}
 	if selector == "" && name == "" {
 		return nil, fmt.Errorf("flash enabled but no Jumpstarter target mapping found for target %q; "+
 			"configure OperatorConfig.spec.jumpstarter.targetMappings[%q] with selector and flashCmd, "+

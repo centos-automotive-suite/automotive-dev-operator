@@ -356,6 +356,22 @@ func TestResolveFlashTargetExporterNameWithSelector(t *testing.T) {
 	}
 }
 
+// An existing lease is used as it is, so a named exporter next to it would
+// flash a device other than the one the user named.
+func TestResolveFlashTargetRejectsExporterNameWithLease(t *testing.T) {
+	build := planTestBuild()
+	build.Spec.AIB.Target = "board"
+	build.Spec.Flash = &automotivev1alpha1.FlashSpec{
+		ClientConfigSecretRef: "jumpstarter-client", ExporterName: "rpi-5", LeaseName: "lease-1",
+	}
+	build.Spec.Export = &automotivev1alpha1.ExportSpec{Disk: &automotivev1alpha1.DiskExport{OCI: "registry.example/disk:latest"}}
+
+	_, err := resolveFlashTarget(build, &automotivev1alpha1.OperatorConfig{}, "")
+	if err == nil || !errors.Is(err, errTerminalConfig) || !strings.Contains(err.Error(), "cannot be used") {
+		t.Fatalf("error = %v, want a terminal lease-with-name error", err)
+	}
+}
+
 // Without a selector, a name, or a mapping there is no target.
 func TestResolveFlashTargetRequiresSelectorOrName(t *testing.T) {
 	build := planTestBuild()

@@ -67,6 +67,7 @@ func (a *APIServer) createFlash(c *gin.Context) {
 	}
 
 	// Auto-detect target from OCI image annotations when not specified
+	targetDetected := req.Target == ""
 	if err := a.autoDetectFlashTarget(ctx, &req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": fmt.Sprintf("could not read image manifest to detect the target (set target explicitly): %v", err),
@@ -76,6 +77,7 @@ func (a *APIServer) createFlash(c *gin.Context) {
 
 	// Resolve exporter selector and flash command from OperatorConfig
 	exporterSelector, flashCmd := operatorConfig.Spec.Jumpstarter.ResolveFlashTarget(req.Target, req.ExporterSelector, req.FlashCmd)
+	flashCmd = standaloneFlashCommand(req, targetDetected, flashCmd)
 	if exporterSelector == "" && req.ExporterName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "exporterSelector, exporterName or valid target is required"})
 		return

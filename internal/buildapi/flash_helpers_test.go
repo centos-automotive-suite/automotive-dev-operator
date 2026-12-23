@@ -137,6 +137,31 @@ var _ = Describe("autoDetectFlashTarget", func() {
 		Expect(server.autoDetectFlashTarget(context.Background(), &req)).To(Succeed())
 		Expect(req.Target).To(BeEmpty())
 	})
+
+	// An explicit selector already picks the device and keeps the generic
+	// flash command, so an unreadable manifest must not reject the flash.
+	DescribeTable("an unreadable manifest",
+		func(exporterName, exporterSelector string, wantErr bool) {
+			readImageAnnotationsFn = func(_ context.Context, _ string, _ *types.SystemContext) (map[string]string, error) {
+				return nil, fmt.Errorf("connection refused")
+			}
+			server := newTestServer(GinkgoT(), nil)
+			req := buildcontract.FlashRequest{
+				ImageRef: "quay.io/test/image:v1", ExporterName: exporterName, ExporterSelector: exporterSelector,
+			}
+			err := server.autoDetectFlashTarget(context.Background(), &req)
+			if wantErr {
+				Expect(err).To(MatchError(ContainSubstring("connection refused")))
+			} else {
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(req.Target).To(BeEmpty())
+		},
+		Entry("is ignored with an exporter selector", "", "board=rpi", false),
+		Entry("is ignored with a selector and a name", "rpi-5", "board=rpi", false),
+		Entry("fails a named exporter without a selector", "rpi-5", "", true),
+		Entry("fails a request with no exporter", "", "", true),
+	)
 })
 
 var _ = Describe("normalizeFlashExporterName", func() {
@@ -274,4 +299,18 @@ var _ = Describe("resolveFlashImageFromCatalog", func() {
 		Expect(httpErr.code).To(Equal(http.StatusBadRequest))
 		Expect(httpErr.message).To(ContainSubstring("not Available"))
 	})
+})
+
+var _ = Describe("standaloneFlashCommand", func() {
+	const mapped = "j storage flash --board-specific"
+	DescribeTable("keeps an explicitly selected exporter on the generic command",
+		func(req buildcontract.FlashRequest, targetDetected bool, want string) {
+			Expect(standaloneFlashCommand(req, targetDetected, mapped)).To(Equal(want))
+		},
+		Entry("selector only, target detected", buildcontract.FlashRequest{ExporterSelector: "board=rpi"}, true, ""),
+		Entry("name only, target detected", buildcontract.FlashRequest{ExporterName: "rpi-5"}, true, mapped),
+		Entry("selector only, explicit target", buildcontract.FlashRequest{ExporterSelector: "board=rpi"}, false, mapped),
+		Entry("selector and command, target detected", buildcontract.FlashRequest{ExporterSelector: "board=rpi", FlashCmd: "custom"}, true, "custom"),
+		Entry("no selector, target detected", buildcontract.FlashRequest{}, true, mapped),
+	)
 })
