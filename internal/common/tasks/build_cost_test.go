@@ -33,9 +33,23 @@ func TestBuildTimingReportsUnmeasuredCostAsNull(t *testing.T) {
 	want := map[string]any{
 		"setup_s": float64(2), "build_s": float64(90), "post_build_s": float64(8), "total_s": float64(100),
 		"artifact_bytes": float64(734003200), "downloaded_bytes": nil, "peak_workspace_bytes": float64(0),
+		"seed": nil,
 	}
 	if !reflect.DeepEqual(timing, want) {
 		t.Fatalf("build-timing = %v, want %v", timing, want)
+	}
+}
+
+// A build that uses the shared build cache reports what became of its seed in
+// the build-timing result the controller already reads.
+func TestBuildTimingCarriesTheSeed(t *testing.T) {
+	out := runBuildCostScript(t, `build_timing_json 2 90 8 100 1 2 3 '{"result":"Miss","publication":{"result":"AlreadyPublished"}}'`)
+	var timing struct{ Seed seedReport }
+	if err := json.Unmarshal([]byte(out), &timing); err != nil {
+		t.Fatalf("build-timing is not JSON: %v: %q", err, out)
+	}
+	if timing.Seed.Result != "Miss" || timing.Seed.Publication.Result != "AlreadyPublished" {
+		t.Fatalf("build-timing = %s", out)
 	}
 }
 

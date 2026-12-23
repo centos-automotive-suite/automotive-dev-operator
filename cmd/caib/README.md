@@ -203,6 +203,37 @@ blocking cleanup. The `BuilderCacheCleanupDeferred` condition on OperatorConfig
 reports safety deferrals and clears when they are resolved. Cache pull failures fall
 back to rebuilding, including with `--builder-cache-policy reuse`.
 
+**Shared build cache:** Package and bootc builds without a workspace cache,
+and that are neither secure nor reproducible, share osbuild's build root.
+`caib image resolve` makes no image, so it does not use the cache. Each
+build mounts the cache image for its distro, architecture, kind of build and AIB
+image from the namespace's `aib-seed` repository, and publishes its build root
+there when the cache lacks it and every package in it comes from the distro's or
+target's repositories. Packages that a build gets from a repository of its own
+for the image alone are not in the build root, so they do not matter. A build's
+`status.seed` says whether its build root came from the cache and, if it did
+not, `status.seed.publication` whether the build published its own
+(`Published`) or why not: another build published the same one while it ran
+(`AlreadyPublished`), it holds a package from elsewhere (`Private`), or
+publishing failed (`Failed`, with the reason). Builds that push at the same
+moment can all report `Published`, but the tag keeps only the last one's build
+root until a later build adds the others. When the controller cannot read or create
+the `aib-seed` ImageStream, the build runs without the cache and gets a
+`SharedBuildCacheSkipped` warning event; on a cluster without the ImageStream
+API, builds run without the cache and get no event. Set
+`OperatorConfig.spec.osBuilds.sharedBuildCache.enabled` to `false` to
+turn the cache off. A cache tag expires `sharedBuildCache.ttl` (default `720h`;
+`0` disables expiry) after the last build published to it. The next build then
+makes its build root anew and publishes it, and the controller removes a tag
+that no build publishes to again a day later. Builds that get the distro's
+packages from a mirror publish only when the mirror is listed in
+`sharedBuildCache.repositories`, for example
+`["https://mirror.example.com/autosd/"]`: a build cannot tell a mirror from a
+repository of its own, so only the cluster's admin can vouch for one. Taking a
+mirror off the list does not remove its packages from the cache: to do that,
+delete the `aib-seed` ImageStream while no builds run, and the next build starts
+a new one.
+
 **Examples:**
 
 ```bash

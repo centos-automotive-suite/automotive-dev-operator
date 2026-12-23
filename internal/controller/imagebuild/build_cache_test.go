@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,8 @@ func TestPipelineRunGivesTheCacheToTheBuildTaskOnly(t *testing.T) {
 				t.Fatalf("taskRunSpecs = %+v, want one for %s", specs, tasks.PipelineTaskBuildImage)
 			}
 			volumes := specs[0].PodTemplate.Volumes
-			if len(volumes) != 1 || volumes[0].Name != tasks.VolumeNameBuildCache || volumes[0].VolumeSource.String() != tc.volume.String() {
+			cache := slices.IndexFunc(volumes, func(v corev1.Volume) bool { return v.Name == tasks.VolumeNameBuildCache })
+			if cache < 0 || volumes[cache].VolumeSource.String() != tc.volume.String() {
 				t.Fatalf("build task volumes = %+v, want %s backed by %s", volumes, tasks.VolumeNameBuildCache, tc.volume.String())
 			}
 			if template := run.Spec.TaskRunTemplate.PodTemplate; template != nil {

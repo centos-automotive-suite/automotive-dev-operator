@@ -76,6 +76,7 @@ const (
 	eventReasonBuildExpired     = "BuildExpired"
 	eventReasonPhaseChanged     = "PhaseChanged"
 	eventReasonPipelineRunReady = "PipelineRunReady"
+	eventReasonSeedSkipped      = "SharedBuildCacheSkipped"
 	eventReasonUploadPodReady   = "UploadPodReady"
 	eventReasonBuildCompleted   = "BuildCompleted"
 	eventReasonBuildStarted     = "BuildStarted"
@@ -774,7 +775,7 @@ func (r *ImageBuildReconciler) handleBuildingState(
 
 			// Only update status if PipelineRunName is not already set
 			if latestImageBuild.Status.PipelineRunName != pr.Name {
-				latestImageBuild.Status.PipelineRunName = pr.Name
+				recordPipelineRun(latestImageBuild, &pr)
 				if err := r.Status().Update(ctx, latestImageBuild); err != nil {
 					log.Error(err, "Failed to update ImageBuild with PipelineRun name")
 					return ctrl.Result{}, err
@@ -1232,6 +1233,7 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 		manifestConfigMap: manifestConfigMapName(imageBuild),
 		flashAuthSecret:   flashAuthSecret,
 		cacheAffinity:     cacheAffinity,
+		seed:              r.resolveSeed(ctx, imageBuild, operatorConfig.Spec.OSBuilds),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to plan PipelineRun: %w", err)
@@ -1256,9 +1258,7 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 		return fmt.Errorf("failed to get fresh ImageBuild: %w", err)
 	}
 
-	fresh.Status.PipelineRunName = pipelineRun.Name
-	fresh.Status.ResolvedExportFormat = exportFormat
-	fresh.Status.OCIRepoImagesUsed = append([]string(nil), imageBuild.Spec.GetOCIRepoImages()...)
+	recordPipelineRun(fresh, pipelineRun)
 	if err := r.Status().Update(ctx, fresh); err != nil {
 		return fmt.Errorf("failed to update ImageBuild with PipelineRun name: %w", err)
 	}
@@ -1277,6 +1277,16 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 
 	log.Info("Successfully created PipelineRun", "name", pipelineRun.Name)
 	return nil
+}
+
+// recordPipelineRun records a build's PipelineRun and what the run was given. The
+// update that does so when the run is created can be lost, so whoever adopts
+// the run later reads the same from the run.
+func recordPipelineRun(imageBuild *automotivev1alpha1.ImageBuild, run *tektonv1.PipelineRun) {
+	imageBuild.Status.PipelineRunName = run.Name
+	imageBuild.Status.ResolvedExportFormat = paramValue(run.Spec.Params, "export-format")
+	imageBuild.Status.OCIRepoImagesUsed = append([]string(nil), imageBuild.Spec.GetOCIRepoImages()...)
+	imageBuild.Status.Seed = seedFromParams(run.Spec.Params)
 }
 
 func manifestConfigMapName(imageBuild *automotivev1alpha1.ImageBuild) string {
@@ -1547,12 +1557,13 @@ func taskRunFailureMessage(taskRun *tektonv1.TaskRun, fallback string) string {
 // extractProvenance extracts build provenance information from PipelineRun results
 // buildTiming holds the timing and cost breakdown written by build_image.sh.
 type buildTiming struct {
-	SetupS             float64 `json:"setup_s"`
-	BuildS             float64 `json:"build_s"`
-	PostBuildS         float64 `json:"post_build_s"`
-	ArtifactBytes      *int64  `json:"artifact_bytes"`
-	DownloadedBytes    *int64  `json:"downloaded_bytes"`
-	PeakWorkspaceBytes *int64  `json:"peak_workspace_bytes"`
+	SetupS             float64     `json:"setup_s"`
+	BuildS             float64     `json:"build_s"`
+	PostBuildS         float64     `json:"post_build_s"`
+	ArtifactBytes      *int64      `json:"artifact_bytes"`
+	DownloadedBytes    *int64      `json:"downloaded_bytes"`
+	PeakWorkspaceBytes *int64      `json:"peak_workspace_bytes"`
+	Seed               *seedReport `json:"seed"`
 }
 
 func parseBuildTiming(value string) (buildTiming, bool) {

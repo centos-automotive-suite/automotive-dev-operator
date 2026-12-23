@@ -38,14 +38,15 @@ func (r *ImageBuildReconciler) waitForBuildCache(ctx context.Context, imageBuild
 		"Build cache PVC %s did not bind within %d minutes", imageBuild.Spec.BuildCachePVC, int(buildCacheBindTimeout.Minutes())))
 }
 
-// buildCacheTaskRunSpecs gives the cache volume to the build task alone: the
-// workspace's build-cache PVC, or an emptyDir when the build keeps no cache.
+// buildTaskRunSpecs gives the cache and seed volumes to the build task alone.
+// The cache is the workspace's build-cache PVC, or an emptyDir when the build
+// keeps no cache; the seed is described at seedVolume.
 // Push tasks hold registry and S3 credentials, and a pod with an fsGroup, such
 // as the upload pod, rewrites the group and modes of every file on a volume it
 // mounts, osbuild's cached trees included. The cache can't be a second
 // workspace instead: Tekton's affinity assistant rejects a TaskRun that binds
 // two PVCs.
-func buildCacheTaskRunSpecs(build *automotivev1alpha1.ImageBuild) []tektonv1.PipelineTaskRunSpec {
+func buildTaskRunSpecs(build *automotivev1alpha1.ImageBuild, seed *automotivev1alpha1.BuildSeedStatus) []tektonv1.PipelineTaskRunSpec {
 	volume := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
 	if build.Spec.BuildCachePVC != "" {
 		volume = corev1.VolumeSource{
@@ -55,7 +56,7 @@ func buildCacheTaskRunSpecs(build *automotivev1alpha1.ImageBuild) []tektonv1.Pip
 	return []tektonv1.PipelineTaskRunSpec{{
 		PipelineTaskName: tasks.PipelineTaskBuildImage,
 		PodTemplate: &pod.PodTemplate{
-			Volumes: []corev1.Volume{{Name: tasks.VolumeNameBuildCache, VolumeSource: volume}},
+			Volumes: []corev1.Volume{{Name: tasks.VolumeNameBuildCache, VolumeSource: volume}, seedVolume(seed)},
 		},
 	}}
 }

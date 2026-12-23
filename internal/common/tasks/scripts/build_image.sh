@@ -20,6 +20,7 @@ BUILD_START_TIME=$(date +%s)
 : "${CONTAINER_PUSH:=}"
 : "${CONTAINER_REF:=}"
 : "${RESTORE_SOURCES_REF:=}"
+: "${SEED_REF:=}" "${SEED_PUBLISH_REF:=}" "${SEED_PATH:=}" "${SEED_REPOSITORIES:=}"
 : "${EXPORT_FORMAT:=}"
 : "${HERMETO_PREFETCH:=false}"
 : "${RESOLVE_ONLY:=false}"
@@ -45,6 +46,7 @@ WORKSPACE_PEAK_FILE="/tmp/workspace-peak-bytes"
 WORKSPACE_SAMPLER_PID=""
 NETWORK_RX_START=""
 CONTAINER_IMAGE_BYTES=""
+SEED_OUTCOME=null
 
 cleanup() {
   local status=$?
@@ -173,9 +175,10 @@ json_number_or_null() {
   if [[ "$1" =~ ^[0-9]+$ ]]; then printf '%s' "$1"; else printf 'null'; fi
 }
 
+# $8 is the seed outcome as JSON.
 build_timing_json() {
-  printf '{"setup_s":%d,"build_s":%d,"post_build_s":%d,"total_s":%d,"artifact_bytes":%s,"downloaded_bytes":%s,"peak_workspace_bytes":%s}' \
-    "$1" "$2" "$3" "$4" "$(json_number_or_null "$5")" "$(json_number_or_null "$6")" "$(json_number_or_null "$7")"
+  printf '{"setup_s":%d,"build_s":%d,"post_build_s":%d,"total_s":%d,"artifact_bytes":%s,"downloaded_bytes":%s,"peak_workspace_bytes":%s,"seed":%s}' \
+    "$1" "$2" "$3" "$4" "$(json_number_or_null "$5")" "$(json_number_or_null "$6")" "$(json_number_or_null "$7")" "${8:-null}"
 }
 
 validate_config() {
@@ -209,6 +212,8 @@ validate_config() {
   fi
   validate_boolean "hermeto-prefetch" "$HERMETO_PREFETCH"
   validate_boolean "insecure-registry" "$INSECURE_REGISTRY"
+  [ -z "$SEED_REF" ] || validate_container_ref "$SEED_REF"
+  [ -z "$SEED_PUBLISH_REF" ] || validate_container_ref "$SEED_PUBLISH_REF"
 
   validate_container_ref "$AIB_IMAGE_REF"
   [ -z "$BUILDER_IMAGE" ] || validate_container_ref "$BUILDER_IMAGE"
@@ -381,8 +386,59 @@ restore_sources_if_requested() {
   echo "Sources restored: $(find "$BUILD_DIR/osbuild_store/sources" -type f | wc -l) blobs"
 }
 
+# Seeds: an osbuild store of build roots that earlier builds of the tag published, mounted
+# read-only. osbuild locks each object it loads, so seeded objects get their own lock and info
+# and link their tree. It names a tree by the hash of its pipeline in the manifest, so a build
+# only finds the build root it would make itself.
+link_seed() {
+  [ -n "$SEED_REF" ] || return 0
+  local o objects="$BUILD_DIR/osbuild_store/objects"
+  mkdir -p "$objects"
+  for o in "$SEED_PATH"/objects/*; do
+    o=${o##*/}
+    mkdir "$objects/$o"
+    : > "$objects/$o/object.lock"
+    cp -a "$SEED_PATH/objects/$o/object.info" "$objects/$o/"
+    ln -s "$SEED_PATH/objects/$o/data" "$objects/$o/data"
+  done
+}
+
+# save_only_build_root puts an osbuild on PATH that ignores the trees AIB asks
+# it to save, other than the build root. They are for later builds in the same
+# build directory, and this build is the only one in its own.
+save_only_build_root() {
+  local bin
+  bin=$(mktemp -d /tmp/osbuild.XXXXXX)
+  cat > "$bin/osbuild" <<EOF
+#!/bin/bash
+args=()
+while [ "\$#" -gt 0 ]; do
+  if [ "\$1" = --checkpoint ] && [ "\$2" != build ]; then shift 2; else args+=("\$1"); shift; fi
+done
+exec "$OSBUILD_PATH" "\${args[@]}"
+EOF
+  chmod +x "$bin/osbuild"
+  PATH="$bin:$PATH"
+}
+
+# publish_seed reports what became of the build's seed, in SEED_OUTCOME, and publishes the build
+# root the seed lacked. The image is built, so nothing here fails the build.
+publish_seed() {
+  [ -n "$SEED_PUBLISH_REF" ] || return 0
+  local start auth_file
+  start=$(date +%s)
+  auth_file=$(mktemp /tmp/seed-auth.XXXXXX)
+  create_service_account_auth "${SEED_PUBLISH_REF%%/*}" "$auth_file"
+  SEED_OUTCOME=$(REGISTRY_AUTH_FILE="$auth_file" python3 "$TASK_SCRIPTS_DIR/seed_publish.py" "$BUILD_DIR" "${SEED_REF:+$SEED_PATH}" \
+    "$SEED_PUBLISH_REF" "$SEED_REPOSITORIES" "$DISTRO" "$TARGET" "$ARCH" "$BUILD_START_TIME") \
+    || echo "WARNING: could not report what became of the seed"
+  rm -f "$auth_file"
+  log_elapsed "Seed publication" "$start"
+}
+
 prepare_build_directory
 install_custom_ca_certs
+link_seed
 
 cd "$WORKSPACE_PATH" || exit 1
 
@@ -728,6 +784,12 @@ if [ "$USE_PERSISTENT_CACHE" = "true" ]; then
   COMMON_BUILD_ARGS+=(--define "reproducible_image=true" --cache-max-size=unlimited)
 elif [ "$REPRODUCIBLE" = "true" ]; then
   COMMON_BUILD_ARGS+=(--define "reproducible_image=true")
+fi
+# A build that may publish its build root needs osbuild to save it, and osbuild saves no tree in a
+# build directory AIB did not create unless given a size.
+if [ -n "$SEED_PUBLISH_REF" ]; then
+  COMMON_BUILD_ARGS+=(--cache-max-size=unlimited)
+  save_only_build_root
 fi
 
 run_aib_command() {
@@ -1198,6 +1260,7 @@ package_reproducible_inputs() {
 }
 
 package_reproducible_inputs
+publish_seed
 emit_progress "Finalizing build" "$PROGRESS_TOTAL" "$PROGRESS_TOTAL"
 
 BUILD_END_TIME=$(date +%s)
@@ -1218,6 +1281,7 @@ BUILD_TIMING=$(build_timing_json \
   "$((BUILD_END_TIME - BUILD_START_TIME))" \
   "$(artifact_bytes)" \
   "$DOWNLOADED_BYTES" \
-  "$(workspace_peak_bytes)")
+  "$(workspace_peak_bytes)" \
+  "$SEED_OUTCOME")
 echo "Build timing and cost: $BUILD_TIMING"
 write_result build-timing "$BUILD_TIMING"

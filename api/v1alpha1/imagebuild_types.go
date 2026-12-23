@@ -368,6 +368,76 @@ type BuildCost struct {
 	PeakWorkspaceBytes *int64 `json:"peakWorkspaceBytes,omitempty"`
 }
 
+// SeedResult is what became of the shared osbuild seed for a build's distro,
+// architecture, kind of build and AIB image.
+// +kubebuilder:validation:Enum=Unavailable;Offered;Hit;Miss
+type SeedResult string
+
+const (
+	// SeedUnavailable means no seed is published for the build's tag, or only
+	// one that has expired, so the build started from an empty osbuild store.
+	SeedUnavailable SeedResult = "Unavailable"
+	// SeedOffered means the build was given the seed and has not reported what
+	// osbuild did with it: it is running, or it failed before osbuild ran.
+	SeedOffered SeedResult = "Offered"
+	// SeedHit means the seed held the build's build root, the tree of its
+	// osbuild manifest's build pipeline, so osbuild reused it.
+	SeedHit SeedResult = "Hit"
+	// SeedMiss means the seed held no build root for the build's manifest.
+	SeedMiss SeedResult = "Miss"
+)
+
+// BuildSeedStatus records the shared osbuild seed a build was offered.
+type BuildSeedStatus struct {
+	// Tag is the seed's tag in the aib-seed ImageStream: the build's distro,
+	// architecture, kind of build and AIB image.
+	Tag string `json:"tag"`
+	// Image is the digest reference of the seed the build was given. It is
+	// empty when no seed was published for Tag or it had expired.
+	// +optional
+	Image  string     `json:"image,omitempty"`
+	Result SeedResult `json:"result"`
+	// Publication records whether the build published its build root to
+	// Tag. It is absent while the build runs, when the seed held the build
+	// root, and when the build failed before its image was built.
+	// +optional
+	Publication *SeedPublication `json:"publication,omitempty"`
+}
+
+// SeedPublicationResult is what a build did, once its image was built, with
+// the build root its seed lacked: published it to the seed's tag or, if not,
+// why not.
+// +kubebuilder:validation:Enum=Published;AlreadyPublished;Private;Failed
+type SeedPublicationResult string
+
+const (
+	// SeedPublished means the build added its build root to the tag's seed.
+	SeedPublished SeedPublicationResult = "Published"
+	// SeedAlreadyPublished means another build published the same build root
+	// to the tag while this one ran.
+	SeedAlreadyPublished SeedPublicationResult = "AlreadyPublished"
+	// SeedPrivate means the build root holds a package from outside the
+	// distro's and target's repositories and the mirrors the OperatorConfig
+	// shares, so it is not shared. Packages of the image alone do not count.
+	SeedPrivate SeedPublicationResult = "Private"
+	// SeedPublishFailed means the build could not publish its build root. The
+	// image was built all the same.
+	SeedPublishFailed SeedPublicationResult = "Failed"
+)
+
+// SeedPublication records whether a build published its build root.
+type SeedPublication struct {
+	Result SeedPublicationResult `json:"result"`
+	// Image is the digest reference of the seed the build published. It is
+	// set only when Result is Published.
+	// +optional
+	Image string `json:"image,omitempty"`
+	// Message explains why the build did not publish: the file its build
+	// root holds, or what failed.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
 // ImageBuildStatus defines the observed state of ImageBuild
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.terminalResult) || has(self.terminalResult)",message="terminal result cannot be removed"
 type ImageBuildStatus struct {
@@ -395,6 +465,15 @@ type ImageBuildStatus struct {
 	// stage fails. Check Phase for the overall build outcome.
 	// +optional
 	Cost *BuildCost `json:"cost,omitempty"`
+	// Seed records the shared osbuild seed the build was offered, what
+	// osbuild did with it and whether the build published its own build
+	// root. It is absent for builds no seed applies to:
+	// secure, reproducible, disk and lockfile-only builds, and builds with a
+	// workspace cache or restored sources. A build that ran without the shared
+	// build cache because its ImageStream could not be read or created has none
+	// either.
+	// +optional
+	Seed *BuildSeedStatus `json:"seed,omitempty"`
 	// ObservedGeneration is the most recent generation observed by the controller.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`

@@ -733,6 +733,40 @@ spec:
                       RuntimeClassName specifies the runtime class to use for the build pod
                       More info: https://kubernetes.io/docs/concepts/containers/runtime-class/
                     type: string
+                  sharedBuildCache:
+                    description: |-
+                      SharedBuildCache configures the cache of osbuild build roots that
+                      package and bootc builds share through the aib-seed ImageStream.
+                    properties:
+                      enabled:
+                        default: true
+                        description: |-
+                          Enabled lets builds mount and publish the shared build cache. Turning it
+                          off keeps the cache's images until TTL removes them.
+                        type: boolean
+                      repositories:
+                        description: |-
+                          Repositories are mirrors of the distro's and targets' repositories,
+                          such as a cluster's own copy of them. A build publishes to the cache
+                          only packages from the repositories AIB names for its distro and
+                          target, and a build cannot tell a mirror from a repository of its own,
+                          so packages from a mirror count only when it is listed here. Each URL
+                          covers its path and everything below it; a bare host covers the host.
+                        items:
+                          pattern: ^https?://\S+$
+                          type: string
+                        type: array
+                      ttl:
+                        description: |-
+                          TTL is how long builds use a cache tag after the last build published to
+                          it. The next build then makes its build root anew and publishes it; a tag
+                          that no build publishes to again is removed a day later. Uses Go duration
+                          format; "0" disables expiry. Default: "720h" (30 days).
+                        pattern: ^0$|^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
+                        type: string
+                    required:
+                    - enabled
+                    type: object
                   storageClass:
                     description: |-
                       StorageClass specifies the storage class for build PVCs
