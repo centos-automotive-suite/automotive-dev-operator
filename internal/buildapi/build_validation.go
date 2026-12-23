@@ -21,6 +21,10 @@ var digestPinnedRef = regexp.MustCompile(`^.+@sha256:[a-fA-F0-9]{64}$`)
 
 var artifactNameRE = regexp.MustCompile(automotivev1alpha1.ArtifactNamePattern)
 
+// internalRegistryTagRE matches the image tags a request may ask for: OCI tags,
+// which hold 128 characters, with room for a bootc disk's "-disk" suffix.
+var internalRegistryTagRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,122}$`)
+
 func validateRepoRequest(req *buildcontract.BuildRequest) error {
 	if err := validateOCIRepoImages(req.OCIRepoImages); err != nil {
 		return err
@@ -106,10 +110,25 @@ func validateBuildRequest(req *buildcontract.BuildRequest) error {
 	if req.Reproducible && !req.SecureBuild {
 		return fmt.Errorf("reproducible builds require secureBuild to be true")
 	}
-	if req.SecureBuild && req.UseInternalRegistry {
+
+	return validateInternalRegistryRequest(req)
+}
+
+func validateInternalRegistryRequest(req *buildcontract.BuildRequest) error {
+	if !req.UseInternalRegistry {
+		return nil
+	}
+	if req.SecureBuild {
 		return fmt.Errorf("secure builds cannot use the internal registry because required OCI referrers are unsupported; use an external referrer-capable registry")
 	}
-
+	// The internal registry takes the disk push. A containerPush may still name
+	// an external registry (hybrid build).
+	if req.ExportOCI != "" {
+		return fmt.Errorf("useInternalRegistry cannot be used with exportOci")
+	}
+	if req.InternalRegistryTag != "" && !internalRegistryTagRE.MatchString(req.InternalRegistryTag) {
+		return fmt.Errorf("invalid internalRegistryTag %q: use at most 123 letters, digits, '.', '_' or '-', starting with a letter, digit or '_'", req.InternalRegistryTag)
+	}
 	return nil
 }
 

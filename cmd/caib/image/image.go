@@ -141,7 +141,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 	// Internal registry options
 	buildCmd.Flags().BoolVar(&opts.Registry.UseInternalRegistry, "internal-registry", false, "push to OpenShift internal registry")
 	buildCmd.Flags().StringVar(&opts.Registry.InternalRegistryImageName, "image-name", "", "override image name for internal registry (default: build name)")
-	buildCmd.Flags().StringVar(&opts.Registry.InternalRegistryTag, "image-tag", "", "tag for internal registry image (default: bootc)")
+	buildCmd.Flags().StringVar(&opts.Registry.InternalRegistryTag, "image-tag", "", "tag for internal registry image; a disk image gets <tag>-disk (default: bootc and disk, or the build name with --image-name)")
 	addS3Flags(buildCmd, opts)
 
 	resolveCmd.Flags().StringVar(&opts.Connection.ServerURL, "server", defaultServer, "REST API server base URL")
@@ -231,7 +231,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 	// Internal registry options
 	diskCmd.Flags().BoolVar(&opts.Registry.UseInternalRegistry, "internal-registry", false, "push to OpenShift internal registry")
 	diskCmd.Flags().StringVar(&opts.Registry.InternalRegistryImageName, "image-name", "", "override image name for internal registry (default: build name)")
-	diskCmd.Flags().StringVar(&opts.Registry.InternalRegistryTag, "image-tag", "", "tag for internal registry image (default: disk)")
+	diskCmd.Flags().StringVar(&opts.Registry.InternalRegistryTag, "image-tag", "", "tag for internal registry image (default: disk, or the build name with --image-name)")
 	addS3Flags(diskCmd, opts)
 
 	// build-dev command flags (package-based builds)
@@ -287,7 +287,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 	// Internal registry options
 	buildDevCmd.Flags().BoolVar(&opts.Registry.UseInternalRegistry, "internal-registry", false, "push to OpenShift internal registry")
 	buildDevCmd.Flags().StringVar(&opts.Registry.InternalRegistryImageName, "image-name", "", "override image name for internal registry (default: build name)")
-	buildDevCmd.Flags().StringVar(&opts.Registry.InternalRegistryTag, "image-tag", "", "tag for internal registry image (default: disk)")
+	buildDevCmd.Flags().StringVar(&opts.Registry.InternalRegistryTag, "image-tag", "", "tag for internal registry image (default: disk, or the build name with --image-name)")
 	addS3Flags(buildDevCmd, opts)
 
 	// logs command flags

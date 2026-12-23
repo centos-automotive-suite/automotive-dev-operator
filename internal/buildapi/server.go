@@ -1,6 +1,7 @@
 package buildapi
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	_ "embed"
@@ -502,8 +503,19 @@ func (a *APIServer) deleteBuild(c *gin.Context, name string) {
 	// Remove the tags this build pushed, and the stream once it is empty.
 	if build.Spec.GetUseServiceAccountAuth() {
 		if streamName, tags := resolveImageStreamRefs(build); streamName != "" {
-			if err := imagestream.RemoveTags(ctx, k8sClient, namespace, streamName, owner, tags); err != nil {
+			err := imagestream.RemoveTags(ctx, k8sClient, namespace, streamName, owner, build.Name, tags)
+			switch {
+			case err == nil:
+			case errors.Is(err, imagestream.ErrNotOwned):
+				// Retrying would not change the owner.
+				a.log.Info("skipping ImageStream owned by another user", "imageStream", streamName)
+			default:
+				// Without the build, its tags stay until the stream's last build
+				// is deleted and Kubernetes removes the stream. Keep the build,
+				// so the delete can be retried.
 				a.log.Error(err, "failed to clean up ImageStream", "imageStream", streamName)
+				c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to remove the build's images, try again: %v", err)})
+				return
 			}
 		}
 	}
@@ -659,13 +671,6 @@ func (a *APIServer) setupInternalRegistryBuild(
 	ctx context.Context, c *gin.Context, k8sClient client.Client,
 	namespace string, req *buildcontract.BuildRequest,
 ) (string, error) {
-	// Validate: internal registry handles the disk push, so exportOci must not be set.
-	// containerPush (and registryCredentials) MAY be set for hybrid builds where
-	// the bootc container is pushed to an external registry.
-	if req.ExportOCI != "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "useInternalRegistry cannot be used with exportOci"})
-		return "", fmt.Errorf("validation error")
-	}
 	if req.Reproducible {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "reproducible builds cannot use internal registry (OCI referrers not supported)"})
 		return "", fmt.Errorf("validation error")
@@ -676,12 +681,17 @@ func (a *APIServer) setupInternalRegistryBuild(
 		return "", err
 	}
 
-	// Generate image name and tag
-	imageName := req.InternalRegistryImageName
-	if imageName == "" {
-		imageName = req.Name
-	}
+	// A build's own stream holds only its images, under fixed tags. Builds that
+	// share a stream (--image-name) default to their own name as the tag, so
+	// they don't overwrite each other's images.
+	imageName := cmp.Or(req.InternalRegistryImageName, req.Name)
 	tag := req.InternalRegistryTag
+	if tag == "" && req.InternalRegistryImageName != "" {
+		tag = req.Name
+	}
+	internalRef := func(tag string) string {
+		return generateRegistryImageRef(defaultInternalRegistryURL, namespace, imageName, tag)
+	}
 
 	// Set concrete URLs based on build mode.
 	// When ContainerPush is already set (hybrid: external container push),
@@ -689,36 +699,29 @@ func (a *APIServer) setupInternalRegistryBuild(
 	externalContainerPush := req.ContainerPush != ""
 	if req.Mode.IsBootc() && !req.ResolveOnly {
 		if !externalContainerPush {
-			bootcTag := tag
-			if bootcTag == "" {
-				bootcTag = "bootc"
-			}
-			req.ContainerPush = generateRegistryImageRef(defaultInternalRegistryURL, namespace, imageName, bootcTag)
+			req.ContainerPush = internalRef(cmp.Or(tag, "bootc"))
 		}
 		// Flash requires a disk image
-		if req.FlashEnabled && !req.BuildDiskImage {
+		if req.FlashEnabled {
 			req.BuildDiskImage = true
 		}
 		if req.BuildDiskImage {
-			diskTag := tag
-			if diskTag == "" {
-				diskTag = "disk"
+			// The disk shares the container's stream, so it needs a tag of its own.
+			diskTag := "disk"
+			if tag != "" {
+				diskTag = tag + "-disk"
 			}
-			req.ExportOCI = generateRegistryImageRef(defaultInternalRegistryURL, namespace, imageName, diskTag)
+			req.ExportOCI = internalRef(diskTag)
 		}
 	} else {
 		// Traditional and disk builds push their disk image, and resolutions
 		// in any mode their lockfile, as an OCI artifact.
-		diskTag := tag
-		if diskTag == "" {
-			diskTag = "disk"
-		}
-		req.ExportOCI = generateRegistryImageRef(defaultInternalRegistryURL, namespace, imageName, diskTag)
+		req.ExportOCI = internalRef(cmp.Or(tag, "disk"))
 	}
 
 	// Pre-create ImageStream for internal registry pushes.
 	// All images (bootc container and disk) share the same ImageStream,
-	// distinguished by tag (:bootc, :disk).
+	// distinguished by tag.
 	needsImageStream := !externalContainerPush || req.BuildDiskImage || !req.Mode.IsBootc()
 	if needsImageStream {
 		if _, err := imagestream.Ensure(ctx, k8sClient, namespace, imageName, a.resolveRequester(c)); err != nil {

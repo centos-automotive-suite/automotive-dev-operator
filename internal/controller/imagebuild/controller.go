@@ -1025,7 +1025,7 @@ func (r *ImageBuildReconciler) deleteExpiredImageStreams(
 	var failed bool
 	owner := imageBuild.Annotations[labels.RequestedBy]
 	for _, name := range streams {
-		err := imagestream.RemoveTags(ctx, r.Client, imageBuild.Namespace, name, owner, tagsByStream[name])
+		err := imagestream.RemoveTags(ctx, r.Client, imageBuild.Namespace, name, owner, imageBuild.Name, tagsByStream[name])
 		switch {
 		case err == nil:
 			log.Info("Removed build's tags from ImageStream", "name", name, "tags", tagsByStream[name])
