@@ -6,20 +6,21 @@ import (
 	"fmt"
 
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/registryauth"
-	"github.com/containers/image/v5/docker"
+	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/registryutil"
 	"github.com/containers/image/v5/manifest"
 	"github.com/containers/image/v5/types"
 )
 
 // ReadManifestAnnotations fetches the OCI manifest for the given image reference
-// and returns its annotations map along with the manifest digest.
-func ReadManifestAnnotations(ociRef string, sysCtx *types.SystemContext) (map[string]string, string, error) {
-	ref, err := docker.ParseReference("//" + ociRef)
+// and returns its annotations map along with the manifest digest. The registry
+// client sets no overall timeout, so a caller that must not wait on a stalled
+// registry passes a context with a deadline.
+func ReadManifestAnnotations(ctx context.Context, ociRef string, sysCtx *types.SystemContext) (map[string]string, string, error) {
+	ref, err := registryutil.ParseImageReference(ociRef)
 	if err != nil {
 		return nil, "", fmt.Errorf("parse reference: %w", err)
 	}
 
-	ctx := context.Background()
 	src, err := ref.NewImageSource(ctx, sysCtx)
 	if err != nil {
 		return nil, "", fmt.Errorf("open image source: %w", err)

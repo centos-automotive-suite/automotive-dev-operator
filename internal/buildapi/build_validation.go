@@ -73,7 +73,7 @@ func validateBuildRequest(req *buildcontract.BuildRequest) error {
 		return err
 	}
 
-	if err := validateResolveOnlyRequest(req); err != nil {
+	if err := validateRequestOptions(req); err != nil {
 		return err
 	}
 
@@ -149,6 +149,18 @@ func validateGitSourceRequest(req *buildcontract.BuildRequest) error {
 		return fmt.Errorf("git source cannot be combined with workspace repository overlays")
 	}
 	return nil
+}
+
+// validateRequestOptions checks the resolve-only and flash options, and
+// normalizes the exporter name.
+func validateRequestOptions(req *buildcontract.BuildRequest) error {
+	if err := validateResolveOnlyRequest(req); err != nil {
+		return err
+	}
+	if err := normalizeFlashExporterName(&req.FlashExporterName); err != nil {
+		return err
+	}
+	return validateLeaseTarget(req.FlashLeaseName, req.FlashExporterName)
 }
 
 func validateResolveOnlyRequest(req *buildcontract.BuildRequest) error {

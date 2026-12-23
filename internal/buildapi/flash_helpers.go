@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,12 +15,12 @@ import (
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/labels"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/oci"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/registryutil"
-	"github.com/containers/image/v5/docker"
 	"github.com/containers/image/v5/types"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -29,21 +30,70 @@ type httpError struct {
 	message string
 }
 
-// resolveFlashTargetConfig resolves exporter selector and flash command from request and OperatorConfig.
-func resolveFlashTargetConfig(req buildcontract.FlashRequest, operatorConfig *automotivev1alpha1.OperatorConfig) (string, string) {
-	exporterSelector := req.ExporterSelector
-	flashCmd := req.FlashCmd
-	if req.Target != "" && operatorConfig.Spec.Jumpstarter != nil {
-		if mapping, ok := operatorConfig.Spec.Jumpstarter.TargetMappings[req.Target]; ok {
-			if exporterSelector == "" {
-				exporterSelector = mapping.Selector
-			}
-			if flashCmd == "" {
-				flashCmd = mapping.FlashCmd
-			}
-		}
+// autoDetectFlashTarget fills req.Target from the image annotations when the
+// request has none. The target is wanted even when the exporter is named or
+// selected: its mapping supplies the flash command and, for a named exporter,
+// the selector Jumpstarter checks the exporter against. A manifest that cannot
+// be read is an error, unlike one that simply has no target annotation, so a
+// flash never runs with a mapping it could not resolve. The exception is an
+// explicit selector: it already picks the device and keeps the generic flash
+// command (see standaloneFlashCommand), so the target adds nothing and a
+// selector flash keeps working against a registry the server cannot read.
+func (a *APIServer) autoDetectFlashTarget(ctx context.Context, req *buildcontract.FlashRequest) error {
+	if req.Target != "" {
+		return nil
 	}
-	return exporterSelector, flashCmd
+	detected, err := resolveTargetFromImage(ctx, req.ImageRef, req.RegistryCredentials)
+	if err != nil {
+		if req.ExporterSelector != "" {
+			a.log.Info("could not read image manifest to detect the target; using the exporter selector",
+				"image", req.ImageRef, "error", err.Error())
+			return nil
+		}
+		return err
+	}
+	if detected != "" {
+		req.Target = detected
+		a.log.Info("auto-detected target from image annotations", "target", detected, "image", req.ImageRef)
+	}
+	return nil
+}
+
+// normalizeFlashExporterName trims an exporter name and checks that it can
+// name a Jumpstarter exporter. Exporters are Kubernetes objects, so a name is
+// a DNS-1123 subdomain. A bad name is rejected here rather than after the
+// build, when the flash task fails to lease it.
+func normalizeFlashExporterName(name *string) error {
+	*name = strings.TrimSpace(*name)
+	if *name == "" {
+		return nil
+	}
+	if problems := k8svalidation.IsDNS1123Subdomain(*name); len(problems) > 0 {
+		return fmt.Errorf("invalid exporter name %q: %s", *name, strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// validateLeaseTarget rejects an exporter name next to an existing lease.
+// The lease is used as it is, so the name would be ignored and the flash could
+// run on a different device than the one the user named.
+func validateLeaseTarget(leaseName, exporterName string) error {
+	if leaseName != "" && exporterName != "" {
+		return errors.New("an exporter name cannot be used with an existing lease")
+	}
+	return nil
+}
+
+// standaloneFlashCommand keeps an explicitly selected exporter on the flash
+// command it had before target detection. A caller that set a selector and no
+// target chose the generic command by omission; a mapping for the detected
+// target may be for a different set of devices. An explicit --target or
+// --flash-cmd still wins, and a named exporter uses its mapping.
+func standaloneFlashCommand(req buildcontract.FlashRequest, targetDetected bool, mappedCmd string) string {
+	if targetDetected && req.ExporterSelector != "" {
+		return req.FlashCmd
+	}
+	return mappedCmd
 }
 
 func catalogFlashDigest(img *automotivev1alpha1.CatalogImage) string {
@@ -81,7 +131,7 @@ func resolveFlashImageFromCatalog(ctx context.Context, k8sClient client.Client, 
 var readImageAnnotationsFn = readImageAnnotations
 
 func readImageAnnotations(ctx context.Context, imageRef string, sysCtx *types.SystemContext) (map[string]string, error) {
-	ref, err := docker.ParseReference("//" + imageRef)
+	ref, err := registryutil.ParseImageReference(imageRef)
 	if err != nil {
 		return nil, fmt.Errorf("parse reference: %w", err)
 	}
@@ -128,17 +178,19 @@ func systemContextFromCredentials(creds *buildcontract.RegistryCredentials) *typ
 	}
 }
 
-// resolveTargetFromImage inspects OCI image annotations and returns the target name if present.
-func resolveTargetFromImage(ctx context.Context, imageRef string, creds *buildcontract.RegistryCredentials) string {
+// resolveTargetFromImage inspects OCI image annotations and returns the target
+// name if present. A read failure is returned separately from an image that
+// simply has no target annotation.
+func resolveTargetFromImage(ctx context.Context, imageRef string, creds *buildcontract.RegistryCredentials) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	sysCtx := systemContextFromCredentials(creds)
 	annotations, err := readImageAnnotationsFn(ctx, imageRef, sysCtx)
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return annotations[oci.Get().AnnotationKey("target")]
+	return annotations[oci.Get().AnnotationKey("target")], nil
 }
 
 // createFlashClientConfigSecret creates the Jumpstarter client config secret for a standalone flash job.

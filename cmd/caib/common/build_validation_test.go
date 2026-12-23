@@ -92,6 +92,29 @@ func TestValidateLeaseTags(t *testing.T) {
 	}
 }
 
+func TestValidateFlashLeaseTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, leaseName, exporterName string
+		valid                         bool
+	}{
+		{"neither", "", "", true},
+		{"lease only", "lease-1", "", true},
+		{"name only", "", "rpi-5", true},
+		{"blank name", "lease-1", "   ", true},
+		{"both", "lease-1", "rpi-5", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateFlashLeaseTarget(tc.leaseName, tc.exporterName)
+			if (err == nil) != tc.valid {
+				t.Fatalf("error = %v, want valid=%t", err, tc.valid)
+			}
+			if err != nil && !strings.Contains(err.Error(), "cannot be used together") {
+				t.Errorf("error %q does not explain the conflict", err)
+			}
+		})
+	}
+}
+
 func TestValidateAndJoinLeaseTags(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -1516,6 +1516,15 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 					},
 				},
 				{
+					Name:        "flash-exporter-name",
+					Type:        tektonv1.ParamTypeString,
+					Description: "Specific Jumpstarter exporter/device name (jmp create lease -n)",
+					Default: &tektonv1.ParamValue{
+						Type:      tektonv1.ParamTypeString,
+						StringVal: "",
+					},
+				},
+				{
 					Name:        "flash-cmd",
 					Type:        tektonv1.ParamTypeString,
 					Description: "Custom flash command (default: j storage flash oci://{image_uri})",
@@ -1961,6 +1970,13 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 							},
 						},
 						{
+							Name: "exporter-name",
+							Value: tektonv1.ParamValue{
+								Type:      tektonv1.ParamTypeString,
+								StringVal: "$(params.flash-exporter-name)",
+							},
+						},
+						{
 							Name: "flash-cmd",
 							Value: tektonv1.ParamValue{
 								Type:      tektonv1.ParamTypeString,
@@ -2008,18 +2024,16 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 						{Name: "jumpstarter-client", Workspace: "jumpstarter-client"},
 						{Name: "flash-oci-auth", Workspace: "flash-oci-auth"},
 					},
-					// Flash runs after push-disk-artifact (if it ran) or build-image
+					// Flash runs after push-disk-artifact (if it ran) or build-image.
+					// flash-enabled is set only for a resolved flash target, which
+					// is an exporter selector, a named exporter, or both; a named
+					// exporter alone leaves the selector empty.
 					RunAfter: []string{"push-disk-artifact"},
 					When: []tektonv1.WhenExpression{
 						{
 							Input:    "$(params.flash-enabled)",
 							Operator: "in",
 							Values:   []string{"true"},
-						},
-						{
-							Input:    "$(params.flash-exporter-selector)",
-							Operator: "notin",
-							Values:   []string{"", "null"},
 						},
 					},
 					Timeout: &metav1.Duration{Duration: time.Duration(buildConfig.getFlashTimeoutMinutes()) * time.Minute},
@@ -2346,6 +2360,11 @@ func GenerateFlashTask(namespace string, buildConfig *BuildConfig) *tektonv1.Tas
 					Description: "Jumpstarter exporter selector label (e.g., 'board=j784s4evm')",
 				},
 				{
+					Name:        "exporter-name",
+					Type:        tektonv1.ParamTypeString,
+					Description: "Specific Jumpstarter exporter/device name (jmp create lease -n)",
+				},
+				{
 					Name:        "flash-cmd",
 					Type:        tektonv1.ParamTypeString,
 					Description: "Command to run for flashing (default: j storage flash oci://{image_uri})",
@@ -2434,6 +2453,10 @@ func GenerateFlashTask(namespace string, buildConfig *BuildConfig) *tektonv1.Tas
 						{
 							Name:  "EXPORTER_SELECTOR",
 							Value: "$(params.exporter-selector)",
+						},
+						{
+							Name:  "EXPORTER_NAME",
+							Value: "$(params.exporter-name)",
 						},
 						{
 							Name:  "FLASH_CMD",

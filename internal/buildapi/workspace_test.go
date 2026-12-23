@@ -32,6 +32,28 @@ func TestWorkspaceCustomImageRejectedWithoutOperatorConfig(t *testing.T) {
 	}
 }
 
+func TestLeaseUpdateAllowed(t *testing.T) {
+	empty, old := "", "lease-old"
+	for _, tc := range []struct {
+		name, current, newLease string
+		expected                *string
+		want                    bool
+	}{
+		{name: "already on the new lease", current: "lease-new", newLease: "lease-new", expected: &old, want: true},
+		{name: "no expectation keeps the old behaviour", current: "lease-user", newLease: "lease-new", want: true},
+		{name: "expected lease still current", current: "lease-old", newLease: "lease-new", expected: &old, want: true},
+		{name: "expected no lease and workspace is empty", current: "", newLease: "lease-new", expected: &empty, want: true},
+		{name: "intervening choice", current: "lease-user", newLease: "lease-new", expected: &old},
+		{name: "expected no lease but one was set", current: "lease-user", newLease: "lease-new", expected: &empty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := leaseUpdateAllowed(tc.current, tc.newLease, tc.expected); got != tc.want {
+				t.Fatalf("leaseUpdateAllowed(%q, %q, %v) = %t, want %t", tc.current, tc.newLease, tc.expected, got, tc.want)
+			}
+		})
+	}
+}
+
 var _ = Describe("Workspace API", func() {
 	var (
 		server    *APIServer

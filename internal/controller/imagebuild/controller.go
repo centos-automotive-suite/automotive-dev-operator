@@ -1369,6 +1369,18 @@ func (r *ImageBuildReconciler) updateWorkspaceLease(ctx context.Context, imageBu
 	if ws.Spec.LeaseID == imageBuild.Status.LeaseID {
 		return
 	}
+	// The build's flash replaced the lease the workspace held when the build
+	// started. If the workspace moved on since then, that is someone's choice;
+	// a late write from this build must not overwrite it.
+	replacedLease := ""
+	if imageBuild.Status.Flash != nil {
+		replacedLease = imageBuild.Status.Flash.ReplacedWorkspaceLease
+	}
+	if ws.Spec.LeaseID != replacedLease {
+		log.Info("Workspace lease changed since the build started; leaving it",
+			"workspace", ws.Name, "current", ws.Spec.LeaseID, "expected", replacedLease)
+		return
+	}
 	patch := client.MergeFrom(ws.DeepCopy())
 	ws.Spec.LeaseID = imageBuild.Status.LeaseID
 	if err := r.Patch(ctx, ws, patch); err != nil {

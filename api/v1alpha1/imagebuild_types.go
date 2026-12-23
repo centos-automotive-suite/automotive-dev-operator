@@ -142,6 +142,7 @@ type ImageBuildSpec struct {
 // FlashSpec defines configuration for flashing images to hardware via Jumpstarter
 // The exporter selector and flash command are derived from OperatorConfig's JumpstarterTargetMappings
 // based on the AIB target field
+// +kubebuilder:validation:XValidation:rule="!(has(self.leaseName) && size(self.leaseName) > 0 && has(self.exporterName) && size(self.exporterName) > 0)",message="exporterName cannot be used with an existing lease"
 type FlashSpec struct {
 	// ClientConfigSecretRef is the name of the secret containing the Jumpstarter client config
 	// The secret should have a key "client.yaml" with the config contents
@@ -165,6 +166,16 @@ type FlashSpec struct {
 	// When set, the target-based lookup is skipped entirely
 	// +optional
 	ExporterSelector string `json:"exporterSelector,omitempty"`
+
+	// ExporterName targets a specific Jumpstarter exporter/device by name.
+	// The flash leases that device with `jmp create lease -n`, so a named
+	// exporter needs no target mapping. When a selector is also set, or comes
+	// from the target mapping, Jumpstarter checks the named exporter against it
+	// and rejects the lease if they do not match.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	ExporterName string `json:"exporterName,omitempty"`
 
 	// LeaseTags are additional key=value tags for the Jumpstarter lease (comma-separated)
 	// +optional
@@ -778,6 +789,14 @@ func (s *ImageBuildSpec) GetRebuildBuilder() bool {
 func (s *ImageBuildSpec) GetFlashExporterSelector() string {
 	if s.Flash != nil {
 		return s.Flash.ExporterSelector
+	}
+	return ""
+}
+
+// GetFlashExporterName returns the named Jumpstarter exporter/device, or empty string
+func (s *ImageBuildSpec) GetFlashExporterName() string {
+	if s.Flash != nil {
+		return s.Flash.ExporterName
 	}
 	return ""
 }

@@ -280,6 +280,111 @@ func TestNewPipelineRunBundleAndFlash(t *testing.T) {
 	}
 }
 
+// A flash build can name the exporter; the mapping still supplies the flash
+// command and its selector stays next to the name, so Jumpstarter checks the
+// exporter against the target's board type.
+func TestResolveFlashTargetExporterName(t *testing.T) {
+	build := planTestBuild()
+	build.Spec.AIB.Target = "board"
+	build.Spec.Flash = &automotivev1alpha1.FlashSpec{ClientConfigSecretRef: "jumpstarter-client", ExporterName: "rpi-5"}
+	build.Spec.Export = &automotivev1alpha1.ExportSpec{Disk: &automotivev1alpha1.DiskExport{OCI: "registry.example/disk:latest"}}
+	config := &automotivev1alpha1.OperatorConfig{Spec: automotivev1alpha1.OperatorConfigSpec{
+		Jumpstarter: &automotivev1alpha1.JumpstarterConfig{TargetMappings: map[string]automotivev1alpha1.JumpstarterTargetMapping{
+			"board": {Selector: "model=board", FlashCmd: "j storage flash"},
+		}},
+	}}
+	flash, err := resolveFlashTarget(build, config, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flash.name != "rpi-5" || flash.selector != "model=board" || flash.command != "j storage flash" {
+		t.Fatalf("flash target = %+v, want the named exporter with the mapping's selector and command", flash)
+	}
+
+	run, err := newPipelineRun(pipelineRunInputs{
+		build: build, operatorConfig: config, buildConfig: &tasks.BuildConfig{},
+		flash: flash, manifestConfigMap: "manifest",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := planParamValues(run)
+	for key, want := range map[string]string{
+		"flash-enabled": "true", "flash-exporter-name": "rpi-5",
+		"flash-exporter-selector": "model=board", "flash-cmd": "j storage flash",
+	} {
+		if params[key] != want {
+			t.Errorf("flash param %q = %q, want %q", key, params[key], want)
+		}
+	}
+}
+
+// A named exporter needs no target mapping at all.
+func TestResolveFlashTargetExporterNameWithoutMapping(t *testing.T) {
+	build := planTestBuild()
+	build.Spec.AIB.Target = "board"
+	build.Spec.Flash = &automotivev1alpha1.FlashSpec{ClientConfigSecretRef: "jumpstarter-client", ExporterName: "rpi-5"}
+	build.Spec.Export = &automotivev1alpha1.ExportSpec{Disk: &automotivev1alpha1.DiskExport{OCI: "registry.example/disk:latest"}}
+
+	flash, err := resolveFlashTarget(build, &automotivev1alpha1.OperatorConfig{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flash.name != "rpi-5" || flash.selector != "" || flash.command != "" {
+		t.Fatalf("flash target = %+v, want only the named exporter", flash)
+	}
+}
+
+// An explicit selector replaces the mapping's and is passed next to the name.
+func TestResolveFlashTargetExporterNameWithSelector(t *testing.T) {
+	build := planTestBuild()
+	build.Spec.AIB.Target = "board"
+	build.Spec.Flash = &automotivev1alpha1.FlashSpec{ClientConfigSecretRef: "jumpstarter-client", ExporterName: "rpi-5", ExporterSelector: "board=rpi"}
+	build.Spec.Export = &automotivev1alpha1.ExportSpec{Disk: &automotivev1alpha1.DiskExport{OCI: "registry.example/disk:latest"}}
+	config := &automotivev1alpha1.OperatorConfig{Spec: automotivev1alpha1.OperatorConfigSpec{
+		Jumpstarter: &automotivev1alpha1.JumpstarterConfig{TargetMappings: map[string]automotivev1alpha1.JumpstarterTargetMapping{
+			"board": {Selector: "model=board"},
+		}},
+	}}
+
+	flash, err := resolveFlashTarget(build, config, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flash.name != "rpi-5" || flash.selector != "board=rpi" {
+		t.Fatalf("flash target = %+v, want the name and the explicit selector", flash)
+	}
+}
+
+// An existing lease is used as it is, so a named exporter next to it would
+// flash a device other than the one the user named.
+func TestResolveFlashTargetRejectsExporterNameWithLease(t *testing.T) {
+	build := planTestBuild()
+	build.Spec.AIB.Target = "board"
+	build.Spec.Flash = &automotivev1alpha1.FlashSpec{
+		ClientConfigSecretRef: "jumpstarter-client", ExporterName: "rpi-5", LeaseName: "lease-1",
+	}
+	build.Spec.Export = &automotivev1alpha1.ExportSpec{Disk: &automotivev1alpha1.DiskExport{OCI: "registry.example/disk:latest"}}
+
+	_, err := resolveFlashTarget(build, &automotivev1alpha1.OperatorConfig{}, "")
+	if err == nil || !errors.Is(err, errTerminalConfig) || !strings.Contains(err.Error(), "cannot be used") {
+		t.Fatalf("error = %v, want a terminal lease-with-name error", err)
+	}
+}
+
+// Without a selector, a name, or a mapping there is no target.
+func TestResolveFlashTargetRequiresSelectorOrName(t *testing.T) {
+	build := planTestBuild()
+	build.Spec.AIB.Target = "board"
+	build.Spec.Flash = &automotivev1alpha1.FlashSpec{ClientConfigSecretRef: "jumpstarter-client"}
+	build.Spec.Export = &automotivev1alpha1.ExportSpec{Disk: &automotivev1alpha1.DiskExport{OCI: "registry.example/disk:latest"}}
+
+	if _, err := resolveFlashTarget(build, &automotivev1alpha1.OperatorConfig{}, ""); err == nil ||
+		!strings.Contains(err.Error(), "flash.exporterName") {
+		t.Fatalf("error = %v, want the missing selector or exporter name", err)
+	}
+}
+
 // A flash build in a workspace passes the workspace's lease for the flash task
 // to reuse while it fits; a missing workspace passes none.
 func TestFlashWorkspaceLeaseParam(t *testing.T) {

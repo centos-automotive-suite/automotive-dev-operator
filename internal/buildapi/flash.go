@@ -59,23 +59,27 @@ func (a *APIServer) createFlash(c *gin.Context) {
 	operatorConfig := &automotivev1alpha1.OperatorConfig{}
 	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "config", Namespace: namespace}, operatorConfig); err != nil {
 		if !k8serrors.IsNotFound(err) {
-			a.log.Error(err, "failed to load OperatorConfig for flash, using defaults")
+			a.log.Error(err, "failed to load OperatorConfig for flash")
+			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to load OperatorConfig: %v", err)})
+			return
 		}
 		operatorConfig = &automotivev1alpha1.OperatorConfig{}
 	}
 
 	// Auto-detect target from OCI image annotations when not specified
-	if req.Target == "" && req.ExporterSelector == "" {
-		if detected := resolveTargetFromImage(ctx, req.ImageRef, req.RegistryCredentials); detected != "" {
-			req.Target = detected
-			a.log.Info("auto-detected target from image annotations", "target", detected, "image", req.ImageRef)
-		}
+	targetDetected := req.Target == ""
+	if err := a.autoDetectFlashTarget(ctx, &req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": fmt.Sprintf("could not read image manifest to detect the target (set target explicitly): %v", err),
+		})
+		return
 	}
 
 	// Resolve exporter selector and flash command from OperatorConfig
-	exporterSelector, flashCmd := resolveFlashTargetConfig(req, operatorConfig)
-	if exporterSelector == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "exporterSelector or valid target is required"})
+	exporterSelector, flashCmd := operatorConfig.Spec.Jumpstarter.ResolveFlashTarget(req.Target, req.ExporterSelector, req.FlashCmd)
+	flashCmd = standaloneFlashCommand(req, targetDetected, flashCmd)
+	if exporterSelector == "" && req.ExporterName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "exporterSelector, exporterName or valid target is required"})
 		return
 	}
 
@@ -183,6 +187,7 @@ func (a *APIServer) createFlash(c *gin.Context) {
 			Params: []tektonv1.Param{
 				{Name: "image-ref", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: req.ImageRef}},
 				{Name: "exporter-selector", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: exporterSelector}},
+				{Name: "exporter-name", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: req.ExporterName}},
 				{Name: "flash-cmd", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: flashCmd}},
 				{Name: "lease-duration", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: leaseDuration}},
 				{Name: "lease-name", Value: tektonv1.ParamValue{Type: tektonv1.ParamTypeString, StringVal: req.LeaseName}},
@@ -267,6 +272,16 @@ func validateAndNormalizeFlashRequest(c *gin.Context, req *buildcontract.FlashRe
 		return false
 	}
 	req.Name = sanitizeBuildNameForValidation(req.Name)
+
+	if err := normalizeFlashExporterName(&req.ExporterName); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return false
+	}
+
+	if err := validateLeaseTarget(req.LeaseName, req.ExporterName); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return false
+	}
 
 	// Validate mutual exclusivity of lease-name and lease-duration
 	if req.LeaseName != "" && req.LeaseDuration != "" {

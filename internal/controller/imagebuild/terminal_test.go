@@ -12,6 +12,7 @@ import (
 	api "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/tasks"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/terminal"
+	"github.com/go-logr/logr"
 	tekton "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -159,6 +160,41 @@ func TestTerminalCollectionUsesAuthoritativeChildState(t *testing.T) {
 
 // A completed flash build moves its workspace to the flash's lease, so the
 // build reports the workspace's lease when the flash held another one.
+func TestUpdateWorkspaceLeaseKeepsAnInterveningChoice(t *testing.T) {
+	for _, tc := range []struct {
+		name, current, replaced, want string
+	}{
+		{name: "workspace still holds the replaced lease", current: "lease-old", replaced: "lease-old", want: "lease-new"},
+		{name: "workspace chose another lease", current: "lease-user", replaced: "lease-old", want: "lease-user"},
+		{name: "workspace took a lease the build did not replace", current: "lease-user", want: "lease-user"},
+		{name: "workspace is still empty", want: "lease-new"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := &api.Workspace{
+				ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: "test-ns"},
+				Spec:       api.WorkspaceSpec{LeaseID: tc.current},
+			}
+			ib := terminalBuild()
+			ib.Spec.Workspace = ws.Name
+			ib.Status.LeaseID = "lease-new"
+			ib.Status.Flash = &api.FlashOutcomeStatus{
+				Enabled: true, State: "Succeeded", LeaseID: "lease-new", ReplacedWorkspaceLease: tc.replaced,
+			}
+			r := newTestReconciler(ib, ws)
+
+			r.updateWorkspaceLease(context.Background(), ib, logr.Discard())
+
+			stored := &api.Workspace{}
+			if err := r.Get(context.Background(), client.ObjectKeyFromObject(ws), stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored.Spec.LeaseID != tc.want {
+				t.Fatalf("workspace lease = %q, want %q", stored.Spec.LeaseID, tc.want)
+			}
+		})
+	}
+}
+
 func TestFlashReportsReplacedWorkspaceLease(t *testing.T) {
 	for _, tc := range []struct {
 		name, flash, workspaceLease, leaseID, want string
