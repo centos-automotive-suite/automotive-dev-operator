@@ -553,24 +553,17 @@ func (a *APIServer) cancelBuild(c *gin.Context, name string) {
 	}
 
 	if build.Status.PipelineRunName != "" {
-		pipelineRun := &tektonv1.PipelineRun{}
 		prKey := types.NamespacedName{Name: build.Status.PipelineRunName, Namespace: namespace}
-		if err := k8sClient.Get(ctx, prKey, pipelineRun); err != nil {
-			if !k8serrors.IsNotFound(err) {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("error fetching PipelineRun: %v", err)})
-				return
-			}
-		} else if pipelineRun.Status.CompletionTime != nil {
+		completed, err := cancelPipelineRun(ctx, k8sClient, prKey)
+		if err != nil && !k8serrors.IsNotFound(err) {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to cancel PipelineRun: %v", err)})
+			return
+		}
+		if completed {
 			c.JSON(http.StatusConflict, gin.H{
 				"error": "build has already completed; refresh and retry",
 			})
 			return
-		} else if pipelineRun.Status.CompletionTime == nil {
-			pipelineRun.Spec.Status = tektonv1.PipelineRunSpecStatusCancelled
-			if err := k8sClient.Update(ctx, pipelineRun); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to cancel PipelineRun: %v", err)})
-				return
-			}
 		}
 	}
 
@@ -612,6 +605,26 @@ func (a *APIServer) cancelBuild(c *gin.Context, name string) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("build %q cancelled", name)})
+}
+
+// cancelPipelineRun sets the PipelineRun's spec.status to Cancelled, or
+// reports that it has already completed. Tekton keeps writing the status of a
+// running PipelineRun, which moves its resourceVersion, so an update can
+// conflict; it then reads the PipelineRun again and retries.
+func cancelPipelineRun(ctx context.Context, k8sClient client.Client, key types.NamespacedName) (completed bool, err error) {
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		pipelineRun := &tektonv1.PipelineRun{}
+		if err := k8sClient.Get(ctx, key, pipelineRun); err != nil {
+			return err
+		}
+		completed = pipelineRun.Status.CompletionTime != nil
+		if completed {
+			return nil
+		}
+		pipelineRun.Spec.Status = tektonv1.PipelineRunSpecStatusCancelled
+		return k8sClient.Update(ctx, pipelineRun)
+	})
+	return completed, err
 }
 
 // resolveRegistryForBuild handles registry setup for both internal and external registry builds.

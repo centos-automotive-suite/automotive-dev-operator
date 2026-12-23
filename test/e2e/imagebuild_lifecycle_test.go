@@ -52,13 +52,11 @@ var _ = Describe("ImageBuild Lifecycle", Label("operator"), Ordered, func() {
 			By("waiting for build to reach Building phase")
 			waitForImageBuildPhase(buildName, "Building", 1*time.Minute)
 
-			By("cancelling the build via caib (retry on transient failure)")
-			EventuallyWithOffset(1, func() error {
-				ctx, cancel := context.WithTimeout(context.Background(), caibImageCancelTimeout)
-				defer cancel()
-				_, err := runCaibCommand(ctx, "image", "cancel", buildName)
-				return err
-			}, 30*time.Second, 1*time.Second).Should(Succeed())
+			By("cancelling the build via caib")
+			ctx, cancel := context.WithTimeout(context.Background(), caibImageCancelTimeout)
+			defer cancel()
+			output, err := runCaibCommand(ctx, "image", "cancel", buildName)
+			Expect(err).NotTo(HaveOccurred(), "caib image cancel failed:\n%s", output)
 
 			By("verifying ImageBuild transitions to Cancelled")
 			waitForImageBuildPhase(buildName, "Cancelled", 2*time.Minute)
@@ -66,7 +64,7 @@ var _ = Describe("ImageBuild Lifecycle", Label("operator"), Ordered, func() {
 			By("verifying ImageBuild CR is preserved after cancel")
 			cmd := exec.Command("kubectl", "get", "imagebuild", buildName,
 				"-n", testNamespace, "-o", "jsonpath={.metadata.name}")
-			output, err := utils.Run(cmd)
+			output, err = utils.Run(cmd)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.TrimSpace(string(output))).To(Equal(buildName))
 		})
