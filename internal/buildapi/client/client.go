@@ -364,15 +364,11 @@ func (c *Client) ListBuilds(ctx context.Context, allUsers bool) ([]buildapi.Buil
 	return out, nil
 }
 
+// resolve joins p, an already-escaped path such as one built with
+// url.PathEscape, onto the base URL. JoinPath treats p as escaped; assigning it
+// to URL.Path instead would escape it a second time ("%20" becoming "%2520").
 func (c *Client) resolve(p string) string {
-	u := *c.baseURL
-	basePath := u.Path
-	if !strings.HasSuffix(basePath, "/") && basePath != "" {
-		basePath += "/"
-	}
-	p = strings.TrimPrefix(p, "/")
-	u.Path = path.Join(basePath, p)
-	return u.String()
+	return c.baseURL.JoinPath(strings.TrimPrefix(p, "/")).String()
 }
 
 // CreateFlash submits a new flash request to the API server.
