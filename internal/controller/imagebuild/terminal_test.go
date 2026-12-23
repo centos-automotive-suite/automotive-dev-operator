@@ -23,7 +23,7 @@ import (
 
 func resultTask(name, reason string, values map[string]string) *tekton.TaskRun {
 	now := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
-	tr := &tekton.TaskRun{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test-ns"}}
+	tr := &tekton.TaskRun{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test-ns", Labels: map[string]string{api.LabelImageBuildName: "result-build"}}}
 	tr.Status.StartTime = &now
 	if reason != "Running" {
 		tr.Status.CompletionTime = &now
@@ -50,7 +50,7 @@ func terminalBuild() *api.ImageBuild {
 
 func resultPipeline(ib *api.ImageBuild, reason string, children ...*tekton.TaskRun) *tekton.PipelineRun {
 	now := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
-	pr := &tekton.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: ib.Status.PipelineRunName, Namespace: ib.Namespace}}
+	pr := &tekton.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: ib.Status.PipelineRunName, Namespace: ib.Namespace, Labels: map[string]string{api.LabelImageBuildName: ib.Name}}}
 	pr.Status.CompletionTime = &now
 	state := corev1.ConditionFalse
 	if reason == "Succeeded" {
@@ -234,18 +234,10 @@ func TestActivePipelineDoesNotPatchStatus(t *testing.T) {
 
 func TestTerminalMissingChildrenAndResults(t *testing.T) {
 	ib := terminalBuild()
-	ib.Status.Phase = "Pending"
-	build := resultTask("build-image", "Succeeded", map[string]string{"IMAGE_URL": "registry/container"})
-	pr := resultPipeline(ib, "Failed", build, resultTask("flash-image", "Failed", nil))
-	r := newTestReconciler(ib, pr, build)
-	ctx := context.Background()
-	if err := r.updateStatus(ctx, ib, phaseBuilding, "Building"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Delete(ctx, build); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.checkBuildProgress(ctx, ib); err != nil {
+	pr := resultPipeline(ib, "Failed", resultTask("build-image", "Succeeded", nil), resultTask("flash-image", "Failed", nil))
+	pr.Status.Results = []tekton.PipelineRunResult{{Name: "container-image-url", Value: *tekton.NewStructuredValues("registry/container")}}
+	r := newTestReconciler(ib, pr)
+	if _, err := r.checkBuildProgress(context.Background(), ib); err != nil {
 		t.Fatal(err)
 	}
 	result := ib.Status.TerminalResult
@@ -412,6 +404,122 @@ func TestPipelineCancellationSettlement(t *testing.T) {
 	}
 }
 
+// A finished build's results come from the run its outcome was decided on, so
+// they survive the run being deleted before they are recorded.
+func TestResultsSurviveRunDeletion(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		cancel       bool
+		want         string
+	}{
+		{"succeeded", "Succeeded", false, phaseCompleted},
+		{"failed", "Failed", false, phaseFailed},
+		{"cancelled", string(tekton.PipelineRunReasonCancelled), false, phaseCancelled},
+		{"succeeded before a cancel", "Succeeded", true, phaseCompleted},
+		{"failed before a cancel", "Failed", true, phaseCancelled},
+		{"stopped by a cancel", string(tekton.PipelineRunReasonCancelled), true, phaseCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			digest := "sha256:" + strings.Repeat("a", 64)
+			ib := terminalBuild()
+			ib.Annotations = map[string]string{api.AnnotationTraceID: "trace"}
+			if tc.cancel {
+				ib.Annotations[terminal.CancellationAnnotation] = "true"
+			}
+			pr := resultPipeline(ib, tc.reason, resultTask("build-image", "Succeeded", nil))
+			finished := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+			pr.Status.CompletionTime = &finished
+			pr.Status.Results = []tekton.PipelineRunResult{
+				{Name: "container-image-url", Value: *tekton.NewStructuredValues("registry/container")},
+				{Name: "container-image-digest", Value: *tekton.NewStructuredValues(digest)},
+				{Name: "builder-image", Value: *tekton.NewStructuredValues("registry/builder")},
+				{Name: "lease-id", Value: *tekton.NewStructuredValues("lease-42")},
+			}
+			// The run is deleted right after the read that decides the outcome: a
+			// cancel lists it, a finishing build gets it from the cache.
+			listRun := func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if runs, ok := list.(*tekton.PipelineRunList); ok {
+					runs.Items = []tekton.PipelineRun{*pr.DeepCopy()}
+					return nil
+				}
+				return c.List(ctx, list, opts...)
+			}
+			cached := []client.Object{ib}
+			if !tc.cancel {
+				cached = append(cached, pr)
+			}
+			created := 0
+			r := newTestReconciler(cached...)
+			r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+				List: listRun,
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					created++
+					return c.Create(ctx, obj, opts...)
+				},
+			})
+			r.APIReader = interceptor.NewClient(newTestReconciler(ib.DeepCopy()).Client.(client.WithWatch), interceptor.Funcs{List: listRun})
+
+			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ib)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Get(t.Context(), client.ObjectKeyFromObject(ib), ib); err != nil {
+				t.Fatal(err)
+			}
+			result := ib.Status.TerminalResult
+			if result == nil || result.Phase != tc.want {
+				t.Fatalf("result = %+v, want phase %s", result, tc.want)
+			}
+			if want := []api.ArtifactStatus{{Kind: "container", URL: "registry/container", Digest: digest}}; !reflect.DeepEqual(result.Artifacts, want) {
+				t.Errorf("artifacts = %+v, want %+v", result.Artifacts, want)
+			}
+			if !result.CompletedAt.Equal(&finished) {
+				t.Errorf("completed at %s, want the run's %s", result.CompletedAt, finished)
+			}
+			if ib.Status.BuilderImageUsed != "registry/builder" || ib.Status.LeaseID != "lease-42" {
+				t.Errorf("builder = %q, lease = %q", ib.Status.BuilderImageUsed, ib.Status.LeaseID)
+			}
+			if created != 0 {
+				t.Errorf("a finished build created %d objects", created)
+			}
+		})
+	}
+}
+
+// A cancel must see a run the cache does not hold yet: once the build is
+// Cancelled, nothing stops that run.
+func TestCancellationSeesUncachedRun(t *testing.T) {
+	for _, recorded := range []bool{true, false} {
+		t.Run(map[bool]string{true: "recorded", false: "not recorded"}[recorded], func(t *testing.T) {
+			ib := terminalBuild()
+			pr := resultPipeline(ib, "Running")
+			pr.Status.CompletionTime = nil
+			if !recorded {
+				ib.Status.PipelineRunName = ""
+			}
+			r := newTestReconciler(ib)
+			stopped := ""
+			r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if run, ok := obj.(*tekton.PipelineRun); ok && run.IsCancelled() {
+						stopped = run.Name
+						return nil
+					}
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			})
+			r.APIReader = newTestReconciler(ib.DeepCopy(), pr).Client
+
+			result, err := r.handleCancellation(t.Context(), ib)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stopped != pr.Name || result.RequeueAfter == 0 || ib.Status.TerminalResult != nil {
+				t.Fatalf("stopped %q, result %+v, terminal %+v", stopped, result, ib.Status.TerminalResult)
+			}
+		})
+	}
+}
+
 func TestCancellationSelectsLatestPipelineRun(t *testing.T) {
 	ib := terminalBuild()
 	ib.Status.PipelineRunName = ""
@@ -471,7 +579,8 @@ func TestOCIRepoProvenanceFromBuildPod(t *testing.T) {
 			} else {
 				pod.Status.ContainerStatuses = []corev1.ContainerStatus{status}
 			}
-			objects := []client.Object{ib, tr, resultPipeline(ib, "Succeeded", tr)}
+			pr := resultPipeline(ib, "Succeeded", tr)
+			objects := []client.Object{ib, tr, pr}
 			if !tc.missingPod {
 				objects = append(objects, pod)
 			}
@@ -486,7 +595,7 @@ func TestOCIRepoProvenanceFromBuildPod(t *testing.T) {
 					},
 				})
 			}
-			if err := r.collectResults(t.Context(), ib, true); err != nil {
+			if err := r.collectResults(t.Context(), ib, pr); err != nil {
 				t.Fatal(err)
 			}
 			want := tc.spec
