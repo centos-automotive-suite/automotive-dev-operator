@@ -285,7 +285,8 @@ var _ = Describe("Workspace Start/Stop", func() {
 
 		It("should properly escape build names in the URL path", func() {
 			mockServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				Expect(r.URL.Path).To(Equal("/v1/builds/my%20build"))
+				Expect(r.URL.EscapedPath()).To(Equal("/v1/builds/my%20build"))
+				Expect(r.URL.Path).To(Equal("/v1/builds/my build"))
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"message": "deleted"}`))
 			}))
@@ -303,7 +304,8 @@ var _ = Describe("Workspace Start/Stop", func() {
 		It("should properly escape workspace names in the URL path", func() {
 			mockServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				// The name "my app" should be escaped to "my%20app"
-				Expect(r.URL.Path).To(Equal("/v1/workspaces/my%20app/start"))
+				Expect(r.URL.EscapedPath()).To(Equal("/v1/workspaces/my%20app/start"))
+				Expect(r.URL.Path).To(Equal("/v1/workspaces/my app/start"))
 
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(buildapi.WorkspaceResponse{Name: "my app"})
