@@ -151,6 +151,63 @@ func (c *Client) doRequest(req *http.Request, action string, isOK func(statusCod
 	return nil, response
 }
 
+// DoJSON performs an authenticated API request and decodes its JSON response
+// into out. requestPath is relative to the client's base URL; query is added
+// when non-empty. body, when non-nil, is sent as JSON. okStatuses lists the
+// response codes that count as success. Passing a *json.RawMessage as out
+// keeps the response body verbatim, and nil discards it.
+func (c *Client) DoJSON(
+	ctx context.Context,
+	method, requestPath string,
+	query url.Values,
+	body, out any,
+	okStatuses ...int,
+) error {
+	endpoint := c.resolve(requestPath)
+	if len(query) > 0 {
+		endpoint += "?" + query.Encode()
+	}
+
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(encoded)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.authToken)
+	}
+
+	resp, err := c.doRequest(req, method+" "+requestPath, statusIn(okStatuses...))
+	if err != nil {
+		return err
+	}
+	defer closeBody(resp)
+
+	if out == nil {
+		return nil
+	}
+	if raw, ok := out.(*json.RawMessage); ok {
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return err
+		}
+		*raw = data
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
 // versionNote names both versions when a Build API of another version than
 // this client answered a failed request, since the mismatch may be why it
 // failed: an option the server doesn't know, or a route it doesn't have.
@@ -307,15 +364,11 @@ func (c *Client) ListBuilds(ctx context.Context, allUsers bool) ([]buildapi.Buil
 	return out, nil
 }
 
+// resolve joins p, an already-escaped path such as one built with
+// url.PathEscape, onto the base URL. JoinPath treats p as escaped; assigning it
+// to URL.Path instead would escape it a second time ("%20" becoming "%2520").
 func (c *Client) resolve(p string) string {
-	u := *c.baseURL
-	basePath := u.Path
-	if !strings.HasSuffix(basePath, "/") && basePath != "" {
-		basePath += "/"
-	}
-	p = strings.TrimPrefix(p, "/")
-	u.Path = path.Join(basePath, p)
-	return u.String()
+	return c.baseURL.JoinPath(strings.TrimPrefix(p, "/")).String()
 }
 
 // CreateFlash submits a new flash request to the API server.

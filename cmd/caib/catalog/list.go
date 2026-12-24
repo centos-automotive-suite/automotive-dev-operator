@@ -17,9 +17,7 @@ limitations under the License.
 package catalog
 
 import (
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -124,54 +122,15 @@ func runList(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("server URL required (use --server, CAIB_SERVER, run 'caib login <server-url>' or 'jmp login <endpoint>')")
 	}
 
-	// Get auth token
-	token, err := resolveAuthToken(cmd, server)
-	if err != nil {
-		return err
-	}
-
 	params, err := listQueryParams(cmd)
 	if err != nil {
 		return err
 	}
 
-	// Make request
-	reqURL := fmt.Sprintf("%s/v1/catalog/images", server)
-	if len(params) > 0 {
-		reqURL += "?" + params.Encode()
-	}
-
-	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := newHTTPClient(getInsecureSkipTLS(cmd))
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to make request: %w", err)
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to close response body: %v\n", err)
-		}
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("request failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read response: %w", err)
-	}
-
+	token := authToken
 	var result CatalogImageListResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return fmt.Errorf("failed to parse response: %w", err)
+	if err := executeRequest(cmd, server, &token, http.MethodGet, "/v1/catalog/images", params, nil, &result, http.StatusOK); err != nil {
+		return err
 	}
 
 	rawFormat := getOutputFormat(cmd)
