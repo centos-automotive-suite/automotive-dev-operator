@@ -3,6 +3,7 @@ package caibcommon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -94,7 +95,8 @@ func CreateBuildAPIClient(serverURL string, authToken *string, insecureSkipTLS b
 // ExecuteWithReauth executes an API call and, on a 401, retries with a token
 // from re-authentication and then with the kubeconfig token. A token the server
 // has already rejected is skipped: a cached OIDC token can be unexpired and still
-// refused, and re-authentication hands that same token back.
+// refused, and re-authentication hands that same token back. When no token is
+// accepted, the error carries the last 401 and, if re-authentication failed, why.
 func ExecuteWithReauth(
 	serverURL string,
 	authToken *string,
@@ -136,11 +138,13 @@ func ExecuteWithReauth(
 	clilog.Statusln("Authentication failed (401), re-authenticating...")
 	// Offer no external token: the current one was just rejected, so handing it
 	// back would only cache it and return it unchanged.
+	// A failed re-authentication (issuer unreachable, login timed out) still
+	// leaves the kubeconfig to try; its error is kept to report alongside the 401.
 	newToken, _, reauthErr := auth.GetTokenWithReauth(ctx, serverURL, "", insecureSkipTLS)
 	if reauthErr != nil {
-		return fmt.Errorf("re-authentication failed: %w", reauthErr)
-	}
-	if newToken = strings.TrimSpace(newToken); newToken != "" && !rejected[newToken] {
+		reauthErr = fmt.Errorf("re-authentication failed: %w", reauthErr)
+		clilog.Statusf("%v\n", reauthErr)
+	} else if newToken = strings.TrimSpace(newToken); newToken != "" && !rejected[newToken] {
 		setToken(newToken)
 		clilog.Statusln("Retrying request...")
 		err = runWithFreshClient()
@@ -154,11 +158,14 @@ func ExecuteWithReauth(
 		if tok = strings.TrimSpace(tok); tok != "" && !rejected[tok] {
 			setToken(tok)
 			clilog.Statusln("Attempting kubeconfig fallback...")
-			return runWithFreshClient()
+			err = runWithFreshClient()
+			if err == nil || !auth.IsAuthError(err) {
+				return err
+			}
 		}
 	}
 
-	return err
+	return errors.Join(err, reauthErr)
 }
 
 // LoadTokenFromKubeconfig loads a bearer token from kubeconfig.

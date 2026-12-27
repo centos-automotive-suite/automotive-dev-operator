@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,9 +24,10 @@ func TestExecuteWithReauthSendsEachTokenOnce(t *testing.T) {
 	tests := []struct {
 		name     string
 		initial  string // token held before the call; "" resolves the cached session
+		oidcDown bool   // the server cannot serve its OIDC config, so re-authentication fails
 		accepted []string
 		want     []string // tokens sent, in order; "cached" stands for the cached session token
-		wantErr  bool
+		wantErr  []string // substrings the returned error must contain; nil for success
 	}{
 		{
 			name:     "rejected cached token, kubeconfig token accepted",
@@ -35,13 +37,27 @@ func TestExecuteWithReauthSendsEachTokenOnce(t *testing.T) {
 		{
 			name:    "rejected cached token, kubeconfig token rejected",
 			want:    []string{"cached", "kube-token"},
-			wantErr: true,
+			wantErr: []string{"401"},
 		},
 		{
 			name:     "session token is tried before the kubeconfig",
 			initial:  "stale-token",
 			accepted: []string{"cached", "kube-token"},
 			want:     []string{"stale-token", "cached"},
+		},
+		{
+			name:     "re-authentication fails, kubeconfig token accepted",
+			initial:  "stale-token",
+			oidcDown: true,
+			accepted: []string{"kube-token"},
+			want:     []string{"stale-token", "kube-token"},
+		},
+		{
+			name:     "re-authentication fails, kubeconfig token rejected",
+			initial:  "stale-token",
+			oidcDown: true,
+			want:     []string{"stale-token", "kube-token"},
+			wantErr:  []string{"401", "re-authentication failed"},
 		},
 	}
 
@@ -89,6 +105,10 @@ users:
 			)
 			apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v1/auth/config" {
+					if tt.oidcDown {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"clientId": "test-client",
 						"jwt":      []map[string]any{{"issuer": map[string]any{"url": issuerSrv.URL}}},
@@ -112,8 +132,13 @@ users:
 				_, listErr := client.ListBuilds(context.Background(), false)
 				return listErr
 			})
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			if (err != nil) != (tt.wantErr != nil) {
+				t.Fatalf("err = %v, want error containing %q", err, tt.wantErr)
+			}
+			for _, want := range tt.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err, want)
+				}
 			}
 
 			want := make([]string, len(tt.want))
