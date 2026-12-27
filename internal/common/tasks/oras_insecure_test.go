@@ -76,9 +76,10 @@ func runOrasScenario(t *testing.T, insecure bool, body string) []string {
 func assertInsecureFlags(t *testing.T, calls []string, want bool) {
 	t.Helper()
 	for _, call := range calls {
-		has := strings.Contains(call, "<--insecure> <--plain-http>")
-		if has != want {
-			t.Errorf("insecure flags present=%v, want %v: %s", has, want, call)
+		for _, flag := range []string{"<--insecure>", "<--plain-http>"} {
+			if has := strings.Contains(call, flag); has != want {
+				t.Errorf("%s present=%v, want %v: %s", flag, has, want, call)
+			}
 		}
 	}
 }
