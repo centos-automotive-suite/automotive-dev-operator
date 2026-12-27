@@ -640,6 +640,20 @@ Build pods created by the operator carry these labels for Loki stream selection:
 
 Workspace pods carry `workspace-name`, `owner`, and `architecture`.
 
+### Test runs
+
+TestRun pods, including the one that releases the board, carry the label
+`automotive.sdv.cloud.redhat.com/testrun` with the run's name. They have no trace ID.
+
+The operator emits an event on the TestRun for each phase and for the end of a lease
+release, and exports these metrics:
+
+| Metric | Labels | Meaning |
+|--------|--------|---------|
+| `ado_testrun_total` | `target`, `result` | Finished runs. `result` is `passed`, `failed`, `error` or `cancelled` |
+| `ado_testrun_boot_seconds` | `target` | Time from power-on to the target's ready pattern |
+| `ado_testrun_board_wait_seconds` | `target` | Time runs waited for a board, for those that got one |
+
 ### Trace ID correlation
 
 Each ImageBuild gets a trace ID on first reconciliation, stored as an

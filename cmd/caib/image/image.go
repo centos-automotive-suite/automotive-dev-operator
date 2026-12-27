@@ -20,6 +20,7 @@ type Options struct {
 	Registry   *commandopts.Registry
 	S3         *commandopts.S3
 	Flash      *commandopts.Flash
+	Test       *commandopts.Test
 	Sealed     *commandopts.Sealed
 	Build      *commandopts.Build
 
@@ -32,6 +33,7 @@ type Options struct {
 	RunDownload          func(*cobra.Command, []string)
 	RunLogs              func(*cobra.Command, []string)
 	RunFlash             func(*cobra.Command, []string)
+	RunTest              func(*cobra.Command, []string) error
 	RunPrepareReseal     func(*cobra.Command, []string)
 	RunReseal            func(*cobra.Command, []string)
 	RunExtractForSigning func(*cobra.Command, []string)
@@ -361,6 +363,7 @@ func NewImageCmd(opts Options) *cobra.Command {
 		deleteCmd,
 		cancelCmd,
 		flashCmd,
+		newTestCmd(opts),
 		inspectCmd,
 		prepareResealCmd,
 		resealCmd,

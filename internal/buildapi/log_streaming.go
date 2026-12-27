@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
+	"github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
 )
 
 var isTerminalPhase = automotivev1alpha1.IsTerminalBuildPhase
@@ -370,7 +371,7 @@ func writeLogStreamFooter(c *gin.Context, hadStream bool) {
 	if !hadStream {
 		_, _ = c.Writer.Write([]byte("\n[No logs available]\n"))
 	} else {
-		_, _ = c.Writer.Write([]byte("\n[Log streaming completed]\n"))
+		_, _ = c.Writer.Write([]byte("\n" + buildcontract.LogStreamCompleted + "\n"))
 	}
 	if f, ok := c.Writer.(http.Flusher); ok {
 		f.Flush()

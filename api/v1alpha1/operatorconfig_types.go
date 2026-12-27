@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -55,6 +56,9 @@ const (
 
 	// DefaultFlashLeaseDuration is the default Jumpstarter lease duration in HH:MM:SS format
 	DefaultFlashLeaseDuration = "03:00:00"
+
+	// DefaultBoardWaitMinutes is the default time a TestRun waits for a board
+	DefaultBoardWaitMinutes int32 = 30
 
 	// DefaultFlashLeaseTags is the fallback lease tags when none configured in OperatorConfig
 	DefaultFlashLeaseTags = "platform=caib"
@@ -221,6 +225,83 @@ type JumpstarterTargetMapping struct {
 	// Example: "j storage flash ${IMAGE}"
 	// +optional
 	FlashCmd string `json:"flashCmd,omitempty"`
+
+	// Test overrides how a TestRun checks that the target boots
+	// +optional
+	Test *BootCheckConfig `json:"test,omitempty"`
+}
+
+// BootCheckConfig says how a TestRun power-cycles a board and recognizes a
+// finished boot. A driver is named as in the j command, with dots between
+// nested names ("dutlink.power").
+type BootCheckConfig struct {
+	// ReadyPattern is a Python regular expression. The board has booted once its
+	// console prints a match.
+	// Default: "login:"
+	// +optional
+	ReadyPattern string `json:"readyPattern,omitempty"`
+
+	// BootTimeoutSeconds is how long the board may take to print ReadyPattern
+	// Default: 300
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	BootTimeoutSeconds int32 `json:"bootTimeoutSeconds,omitempty"`
+
+	// PowerDriver is the board's power driver
+	// Default: "power"
+	// +optional
+	PowerDriver string `json:"powerDriver,omitempty"`
+
+	// ConsoleDriver is the board's serial console driver
+	// Default: "serial"
+	// +optional
+	ConsoleDriver string `json:"consoleDriver,omitempty"`
+}
+
+// WithDefaults returns the settings with the defaults filled in. A target
+// without settings has a nil config.
+func (c *BootCheckConfig) WithDefaults() BootCheckConfig {
+	defaults := BootCheckConfig{ReadyPattern: "login:", BootTimeoutSeconds: 300, PowerDriver: "power", ConsoleDriver: "serial"}
+	if c == nil {
+		return defaults
+	}
+	return BootCheckConfig{
+		ReadyPattern:       cmp.Or(c.ReadyPattern, defaults.ReadyPattern),
+		BootTimeoutSeconds: cmp.Or(c.BootTimeoutSeconds, defaults.BootTimeoutSeconds),
+		PowerDriver:        cmp.Or(c.PowerDriver, defaults.PowerDriver),
+		ConsoleDriver:      cmp.Or(c.ConsoleDriver, defaults.ConsoleDriver),
+	}
+}
+
+// TestsConfig defines configuration for TestRuns
+type TestsConfig struct {
+	// RunnerImage is the image TestRuns run in. It needs jmp, Jumpstarter's Python
+	// packages and whatever the suites use.
+	// Default: jumpstarter.image
+	// +optional
+	RunnerImage string `json:"runnerImage,omitempty"`
+
+	// BoardWaitMinutes is how long a TestRun waits for a board
+	// Default: 30
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	BoardWaitMinutes int32 `json:"boardWaitMinutes,omitempty"`
+}
+
+// GetTestRunnerImage returns the image TestRuns run in.
+func (s *OperatorConfigSpec) GetTestRunnerImage() string {
+	if s.Tests != nil && s.Tests.RunnerImage != "" {
+		return s.Tests.RunnerImage
+	}
+	return s.Jumpstarter.GetJumpstarterImage()
+}
+
+// GetBoardWaitMinutes returns how long a TestRun waits for a board.
+func (c *TestsConfig) GetBoardWaitMinutes() int32 {
+	if c != nil && c.BoardWaitMinutes > 0 {
+		return c.BoardWaitMinutes
+	}
+	return DefaultBoardWaitMinutes
 }
 
 // DefaultJumpstarterImage is the default container image for Jumpstarter CLI operations
@@ -259,6 +340,14 @@ func (c *JumpstarterConfig) GetJumpstarterImage() string {
 		return c.Image
 	}
 	return DefaultJumpstarterImage
+}
+
+// TargetMapping returns the target's mapping, empty for a target that has none.
+func (c *JumpstarterConfig) TargetMapping(target string) JumpstarterTargetMapping {
+	if c == nil {
+		return JumpstarterTargetMapping{}
+	}
+	return c.TargetMappings[target]
 }
 
 // GetDefaultLeaseDuration returns the default flash lease duration, falling back to the constant default
@@ -779,6 +868,10 @@ type OperatorConfigSpec struct {
 	// Jumpstarter defines configuration for Jumpstarter device flashing integration
 	// +optional
 	Jumpstarter *JumpstarterConfig `json:"jumpstarter,omitempty"`
+
+	// Tests defines configuration for TestRuns
+	// +optional
+	Tests *TestsConfig `json:"tests,omitempty"`
 
 	// Workspaces defines configuration for developer workspaces
 	// +optional

@@ -65,6 +65,110 @@ jmp() {
 	}
 }
 
+// A TestRun shows the error result as its message, so it has to say what
+// Jumpstarter said. A build's flash task declares no such result.
+func TestFlashErrorResult(t *testing.T) {
+	const uboot = "Flash operation failed after 4 attempts (Caused by: Failed to get U-Boot prompt within 15s)"
+	for _, tc := range []struct {
+		name, output string
+		flashExit    string
+		noConfig     bool
+		credentials  bool
+		noResult     bool
+		want         string
+	}{
+		{name: "flash succeeded", output: "Error: retrying", flashExit: "0"},
+		{
+			name: "Jumpstarter's last error", flashExit: "1",
+			output: "Error: Attempt 1 failed\n                    ERROR    Flash operation failed\nError: " + uboot + "\n[12/24/26] INFO  Lease kept",
+			want:   "could not flash the board: " + uboot,
+		},
+		{
+			name: "with registry credentials", flashExit: "1", credentials: true,
+			output: "Error: " + uboot, want: "could not flash the board: " + uboot,
+		},
+		{
+			name: "a flash command that gives no reason", flashExit: "1",
+			output: "custom flasher gave up", want: "could not flash the board: see the log",
+		},
+		{
+			name: "a reason too long for a result", flashExit: "1",
+			output: "Error: " + strings.Repeat("x", 5000), want: "could not flash the board: " + strings.Repeat("x", 973),
+		},
+		{name: "no client config", flashExit: "0", noConfig: true, want: "Jumpstarter client config not found at "},
+		{name: "a build's flash", output: "Error: " + uboot, flashExit: "1", noResult: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			config := filepath.Join(dir, "client.yaml")
+			if tc.noConfig {
+				tc.want += config
+			} else if err := os.WriteFile(config, []byte("token\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			wantShell := "-- sh -c flash oci://registry/image:tag"
+			if tc.credentials {
+				for name, value := range map[string]string{"username": "robot", "password": "two words"} {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				wantShell = "-- env OCI_USERNAME=robot OCI_PASSWORD=two words sh -c flash oci://registry/image:tag"
+			}
+			result, shell := filepath.Join(dir, "error"), filepath.Join(dir, "shell")
+			body := `
+emit_progress() { :; }
+timeout() { shift; "$@"; }
+jmp() {
+    case "$1" in
+        login) echo "Error: Failed to refresh access token" >&2; return 1 ;;
+        shell) echo "$*" > "$SHELL_CALL"; printf '%b\n' "$FLASH_OUTPUT" >&2; return "$FLASH_EXIT" ;;
+        *) return 1 ;;
+    esac
+}
+` + strings.ReplaceAll(flashImageScript, "JMP_CLIENT_CONFIG_HOME=/tmp", "JMP_CLIENT_CONFIG_HOME="+dir)
+			cmd := exec.Command("bash", "-c", body)
+			cmd.Env = append(os.Environ(),
+				"JMP_CLIENT_CONFIG="+config,
+				"IMAGE_REF=registry/image:tag",
+				"EXPORTER_SELECTOR=board=rpi",
+				"EXISTING_LEASE=lease-run",
+				"FLASH_CMD=flash oci://{image_uri}",
+				"FLASH_OCI_AUTH_PATH="+dir,
+				"FLASH_OUTPUT="+tc.output,
+				"FLASH_EXIT="+tc.flashExit,
+				"SHELL_CALL="+shell,
+			)
+			if !tc.noResult {
+				cmd.Env = append(cmd.Env, "RESULTS_ERROR_PATH="+result)
+			}
+			out, err := cmd.CombinedOutput()
+			if wantFailure := tc.want != "" || tc.noResult; (err != nil) != wantFailure {
+				t.Fatalf("flash exit = %v, want failure: %t\n%s", err, wantFailure, out)
+			}
+			got, err := os.ReadFile(result)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if string(got) != tc.want {
+				t.Errorf("error result = %q, want %q\n%s", got, tc.want, out)
+			}
+			if last := "ERROR: could not flash the board: " + uboot; tc.noResult && !strings.HasSuffix(strings.TrimSpace(string(out)), last) {
+				t.Errorf("the log does not end with %q:\n%s", last, out)
+			}
+			if tc.noConfig {
+				return
+			}
+			if !strings.Contains(string(out), strings.SplitN(tc.output, "\n", 2)[0]) {
+				t.Errorf("the log lacks the flash command's output:\n%s", out)
+			}
+			if call, _ := os.ReadFile(shell); !strings.HasSuffix(strings.TrimSpace(string(call)), wantShell) {
+				t.Errorf("jmp %s, want it to end with %q", call, wantShell)
+			}
+		})
+	}
+}
+
 // The flash task reuses the workspace's lease only while it holds, or waits
 // for, a board for the target, and releases only a lease it created.
 func TestFlashLeaseSelection(t *testing.T) {

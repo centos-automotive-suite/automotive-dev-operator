@@ -98,8 +98,8 @@ Many flags are automatically inferred from context:
 | `--client` | Auto-detected from `~/.config/jumpstarter/` |
 | `--extra-args` | Prepended from OperatorConfig target defaults (user args appended) |
 | `--aib-image` | OperatorConfig `images.automotiveImageBuilder` (resolved by the Build API) |
-| `--follow` | Defaults to `false` for `image build`, `image build-dev`, `image disk`, and `image flash`; use `--follow` for full logs instead of progress |
-| `--wait` | Defaults to `true` for `image build`, `image build-dev`, `image flash`, and workspace create/start; `false` for `image disk` |
+| `--follow` | Defaults to `false` for `image build`, `image build-dev`, `image disk`, `image flash`, and `image test`; use `--follow` for full logs instead of progress |
+| `--wait` | Defaults to `true` for `image build`, `image build-dev`, `image flash`, `image test`, and workspace create/start; `false` for `image disk` |
 
 For example, `--target ride4_sa8775p_sx_r3` automatically sets `--arch arm64`, `--format simg`, and adds `--separate-partitions` to extra-args. Explicitly setting a flag always overrides the inferred value.
 
@@ -535,6 +535,80 @@ caib image flash quay.io/org/disk:v1 --client ~/.jumpstarter/client.yaml --targe
 caib image flash quay.io/org/disk:v1 --exporter "board-type=j784s4evm"
 ```
 
+### image test
+
+Flash a disk image to a board, boot it and record whether it works. Every run checks that the image boots. A command after `--` is the test suite, which runs once the board is up.
+
+```bash
+caib image test <oci-registry-reference|catalog-image-name> [flags] [-- <suite command...>]
+caib image test --build <build-name> [flags] [-- <suite command...>]
+```
+
+Test runs need the `TestRuns` feature gate in the OperatorConfig (`spec.featureGates`), which is off by default.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--server` | `$CAIB_SERVER` | Build API server URL |
+| `--token` | `$CAIB_TOKEN` | Bearer token |
+| `-n`, `--name` | (auto-generated) | Name for the test run |
+| `--build` | | Test the disk image of one of your ImageBuilds |
+| `-t`, `--target` | (the image's) | Target platform for exporter lookup |
+| `--exporter` | | Direct exporter selector (alternative to `--target`) |
+| `--flash-cmd` | | Override flash command (default: from OperatorConfig target mapping) |
+| `--no-flash` | `false` | Test what is already on the board of `--lease` |
+| `--suite-url` | | HTTPS Git repository with the suite's files |
+| `--suite-ref` | (remote HEAD) | Branch, tag or commit of the suite |
+| `--suite-path` | | Directory in the repository to run the suite command in |
+| `--suite-secret` | | Secret with credentials for a private suite repository |
+| `--timeout` | `60` | Timeout of the suite in minutes, not counting the wait for a board, flashing and booting |
+| `--client` | (auto-detected) | Path to Jumpstarter client config file |
+| `--lease-duration` | (operator's default plus the limits of the boot check and the suite) | Device lease duration (HH:MM:SS) |
+| `--lease` | | Existing Jumpstarter lease, which the run does not release (excludes the other lease flags) |
+| `--lease-tag` | | Tag for the Jumpstarter lease, `key=value` (repeatable) |
+| `--release-lease` | `on-success` | When to release the board: `always`, `on-success` (keep it if the image failed) or `never` |
+| `--registry-auth-file` | | Path to Docker/Podman auth file for OCI image pull |
+| `-f`, `--follow` | `false` | Follow the run's logs |
+| `-w`, `--wait` | `true` | Wait for the verdict |
+
+While it waits, `caib` prints each phase of the run, with or without `--follow`:
+
+| Phase | Meaning |
+|-------|---------|
+| `Pending` | The run's pod has not started, followed by the reason if there is one, or it is fetching the suite |
+| `WaitingForBoard` | The lease has no board yet |
+| `Flashing` | The image is being written to the board |
+| `Booting` | The boot check is in progress |
+| `Testing` | The suite is running |
+
+Once there is a verdict, it waits up to two minutes for the board to be released, and prints how long each step took. The release does not change the exit code.
+
+The exit code is the verdict, as `git bisect run` reads it:
+
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | The image passed, or `--wait=false` and the run was accepted |
+| `1` | The image failed: it did not boot, or the suite failed |
+| `125` | The image could not be tested: no board, a cancelled run, a usage or network error, or a suite that exited with 125 |
+| `130` | Interrupted. The run goes on; use [`caib test-run`](#test-run-commands) to resume or cancel it |
+
+**Examples:**
+
+```bash
+# Check that an image boots
+caib image test quay.io/org/disk:v1 --target ride4_sa8775p_sx_r3
+
+# Run a suite from Git against a build
+caib image test --build my-os-build \
+  --suite-url https://gitlab.com/org/os-tests --suite-ref v1.4 --suite-path smoke \
+  -- pytest -x
+
+# Test a board that is already flashed and leased
+caib image test --build my-os-build --lease lease-abc123 --no-flash
+
+# In CI: all logs in the job's log, the result in a file, and no board left behind
+caib image test --build my-os-build --follow --release-lease always --output-format json > result.json
+```
+
 ### image logs
 
 Follow the log output of an active or completed build. Useful when reconnecting after restarting your terminal.
@@ -859,6 +933,7 @@ Inline access keys (`access_key_id`/`secret_access_key`) are not supported in th
 
 - `0`: Success
 - Non-zero: Validation errors, upload failures, or build failure
+- `caib image test` has [exit codes of its own](#image-test)
 
 ## Troubleshooting
 
@@ -1162,6 +1237,18 @@ caib workspace deploy my-app --artifact /workspace/src/build/app:/usr/local/bin/
 caib workspace deploy my-app \
   --artifact /workspace/src/engine-service:/usr/local/bin/engine-service \
   --artifact /workspace/src/radio-service:/usr/local/bin/radio-service
+```
+
+## Test Run Commands
+
+Manage the runs that [`caib image test`](#image-test) starts. You can read everyone's runs, but only cancel or delete your own.
+
+```bash
+caib test-run list [--all] [--build <build-name>] [--target <target>] [--digest sha256:...]
+caib test-run show <name>      # with the time each step took
+caib test-run logs <name>      # follows the run until it has finished
+caib test-run cancel <name>    # also releases a board that the run leased
+caib test-run delete <name>    # once it has finished and released its board
 ```
 
 ## Container Commands

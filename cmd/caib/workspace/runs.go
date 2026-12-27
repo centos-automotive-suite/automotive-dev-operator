@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -209,15 +207,6 @@ func createRun(ctx context.Context, api runClientCall, retryDelay time.Duration,
 	})
 }
 
-func transientRunError(err error) bool {
-	if response, ok := errors.AsType[buildapiclient.HTTPError](err); ok {
-		code := response.HTTPStatusCode()
-		return code == 500 || code == 502 || code == 503 || code == 504 || code == http.StatusRequestTimeout || code == http.StatusTooManyRequests
-	}
-	var network net.Error
-	return errors.As(err, &network) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
-}
-
 func waitRunRetry(ctx context.Context, delay time.Duration) error {
 	select {
 	case <-ctx.Done():
@@ -235,7 +224,7 @@ func retryRunRequest(ctx context.Context, delay time.Duration, call func() error
 			return err
 		}
 		err := call()
-		if err == nil || !transientRunError(err) {
+		if err == nil || !caibcommon.IsTransientError(err) {
 			return err
 		}
 		if attempt == maxRunAttempts {
@@ -306,7 +295,7 @@ func followWorkspaceRun(ctx context.Context, api runClientCall, name, id string,
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if streamErr != nil && !rotated && !transientRunError(streamErr) {
+			if streamErr != nil && !rotated && !caibcommon.IsTransientError(streamErr) {
 				return streamErr
 			}
 			requestCtx, cancelRequest := context.WithTimeout(ctx, 40*time.Second)

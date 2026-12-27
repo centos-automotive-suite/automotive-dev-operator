@@ -12,7 +12,7 @@ func TestImageCommandOutputDefaults(t *testing.T) {
 	output := &commandopts.Output{}
 	cmd := NewImageCmd(Options{
 		Connection: &commandopts.Connection{}, Output: output, List: &commandopts.List{}, Callback: &commandopts.Callback{},
-		Registry: &commandopts.Registry{}, S3: &commandopts.S3{}, Flash: &commandopts.Flash{},
+		Registry: &commandopts.Registry{}, S3: &commandopts.S3{}, Flash: &commandopts.Flash{}, Test: &commandopts.Test{},
 		Sealed: &commandopts.Sealed{}, Build: &commandopts.Build{},
 		GetDefaultArch: func() string { return "amd64" },
 	})
@@ -37,6 +37,7 @@ func TestImageCommandOutputDefaults(t *testing.T) {
 		{name: "disk", timeout: 60},
 		{name: "build-dev", timeout: 60, wait: true},
 		{name: "flash", timeout: -1, wait: true},
+		{name: "test", timeout: -1, wait: true},
 		{name: "prepare-reseal", timeout: 120, follow: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,7 +130,7 @@ func TestListCommandAllFlag(t *testing.T) {
 			ran := false
 			cmd := NewImageCmd(Options{
 				Connection: &commandopts.Connection{}, Output: &commandopts.Output{}, List: list, Callback: &commandopts.Callback{},
-				Registry: &commandopts.Registry{}, S3: &commandopts.S3{}, Flash: &commandopts.Flash{},
+				Registry: &commandopts.Registry{}, S3: &commandopts.S3{}, Flash: &commandopts.Flash{}, Test: &commandopts.Test{},
 				Sealed: &commandopts.Sealed{}, Build: &commandopts.Build{},
 				GetDefaultArch: func() string { return "amd64" },
 				RunList:        func(*cobra.Command, []string) { ran = true },

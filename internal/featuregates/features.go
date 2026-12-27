@@ -29,6 +29,8 @@ const (
 	// 1.33+ beta, OpenShift 4.20 GA).
 	OCIVolumes           FeatureName = "OCIVolumes"
 	WebhookNotifications FeatureName = "WebhookNotifications"
+	// TestRuns enables testing images on Jumpstarter boards with TestRun.
+	TestRuns FeatureName = "TestRuns"
 )
 
 // defaultFeatures is the compile-time registry of known features and their
@@ -36,6 +38,7 @@ const (
 var defaultFeatures = map[FeatureName]FeatureSpec{
 	OCIVolumes:           {Stage: Alpha},
 	WebhookNotifications: {Stage: Alpha},
+	TestRuns:             {Stage: Alpha},
 }
 
 // Register adds a feature to the default registry. Intended for use in init()

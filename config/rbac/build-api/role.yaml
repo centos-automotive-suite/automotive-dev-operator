@@ -129,12 +129,7 @@ rules:
 - apiGroups:
   - automotive.sdv.cloud.redhat.com
   resources:
-  - webhookdeliveries
-  verbs:
-  - get
-- apiGroups:
-  - automotive.sdv.cloud.redhat.com
-  resources:
+  - testruns
   - workspaces
   verbs:
   - create
@@ -142,6 +137,12 @@ rules:
   - get
   - list
   - patch
+- apiGroups:
+  - automotive.sdv.cloud.redhat.com
+  resources:
+  - webhookdeliveries
+  verbs:
+  - get
 - apiGroups:
   - automotive.sdv.cloud.redhat.com
   resources:

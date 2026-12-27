@@ -8,6 +8,7 @@ import (
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/workspaceagent"
+	"github.com/containers/image/v5/types"
 	"github.com/gin-gonic/gin"
 	"github.com/go-logr/logr"
 	"k8s.io/client-go/rest"
@@ -46,6 +47,9 @@ func newTestServer(t testReporter, configure func(*apiDependencies)) *APIServer 
 		},
 		uploadAgent: func(context.Context, client.Client, *automotivev1alpha1.ImageBuild) (*workspaceagent.Client, error) {
 			return nil, unexpected("uploadAgent")
+		},
+		imageDigest: func(context.Context, string, *types.SystemContext) (string, error) {
+			return "", unexpected("imageDigest")
 		},
 	}
 	if configure != nil {

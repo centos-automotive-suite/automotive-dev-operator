@@ -347,6 +347,8 @@ func (a *APIServer) createRouter() *gin.Engine {
 			containerBuildsGroup.GET("/:name/logs", a.wrapNamedHandler("container build logs", a.streamContainerBuildLogs))
 		}
 
+		a.registerTestRunRoutes(v1.Group("/tests", a.authMiddleware()))
+
 		a.registerSealedRoutes(v1)
 
 		a.registerWorkspaceRoutes(v1)
@@ -1558,13 +1560,8 @@ func (a *APIServer) createBuild(c *gin.Context) {
 func (a *APIServer) listBuilds(c *gin.Context) {
 	namespace := resolveNamespace()
 	limit, offset := parsePagination(c)
-	var allUsers bool
-	switch c.DefaultQuery("all", "false") {
-	case "true":
-		allUsers = true
-	case "false":
-	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "all must be true or false"})
+	allUsers, ok := allUsersOrFail(c)
+	if !ok {
 		return
 	}
 

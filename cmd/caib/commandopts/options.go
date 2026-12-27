@@ -63,6 +63,26 @@ type Flash struct {
 	LeaseTags         []string
 }
 
+// Test holds the settings of an image test.
+type Test struct {
+	Name              string
+	Build             string
+	Target            string
+	ExporterSelector  string
+	FlashCmd          string
+	NoFlash           bool
+	SuiteURL          string
+	SuiteRef          string
+	SuitePath         string
+	SuiteSecret       string
+	TimeoutMinutes    int32
+	JumpstarterClient string
+	LeaseDuration     string
+	LeaseName         string
+	LeaseTags         []string
+	ReleaseLease      string
+}
+
 // Sealed holds sealed settings shared by commands.
 type Sealed struct {
 	BuilderImage      string

@@ -140,6 +140,13 @@ spec:
       kind: ScheduledImageBuild
       name: scheduledimagebuilds.automotive.sdv.cloud.redhat.com
       version: v1alpha1
+    - description: |-
+        TestRun boots an image on a board, runs a suite against it and records
+        whether the image works.
+      displayName: Test Run
+      kind: TestRun
+      name: testruns.automotive.sdv.cloud.redhat.com
+      version: v1alpha1
   description: |
     The CentOS Automotive Suite Operator enables building automotive OS images on OpenShift clusters.
 

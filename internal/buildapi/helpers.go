@@ -112,6 +112,34 @@ func applyPagination[T any](items []T, limit, offset int) []T {
 	return items[offset:end]
 }
 
+// allUsersOrFail reads ?all, which lists everyone's objects instead of the
+// requester's own.
+func allUsersOrFail(c *gin.Context) (allUsers, ok bool) {
+	switch c.DefaultQuery("all", "false") {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "all must be true or false"})
+		return false, false
+	}
+}
+
+// followOrFail reads ?follow, which a bare ?follow turns on.
+func followOrFail(c *gin.Context) (follow, ok bool) {
+	value, follow := c.GetQuery("follow")
+	if value == "" {
+		return follow, true
+	}
+	follow, err := strconv.ParseBool(value)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "follow must be a boolean"})
+		return false, false
+	}
+	return follow, true
+}
+
 func parseSinceTime(sinceParam string) *metav1.Time {
 	if sinceParam == "" {
 		return nil

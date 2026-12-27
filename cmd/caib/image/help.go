@@ -26,7 +26,7 @@ func configureHelp(cmd *cobra.Command) {
 		commands  []string
 	}{
 		{"build", "Build images:", []string{"build", "build-dev", "disk", "resolve"}},
-		{"use", "Use build results:", []string{"download", "flash", "token"}},
+		{"use", "Use build results:", []string{"download", "flash", "test", "token"}},
 		{"monitor", "Check builds:", []string{"list", "show", "logs", "inspect"}},
 		{"manage", "Manage builds:", []string{"cancel", "delete"}},
 		{"sign", "Sign and seal images:", []string{"prepare-reseal", "reseal", "extract-for-signing", "inject-signed"}},

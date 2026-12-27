@@ -2,6 +2,16 @@
 # NOTE: common.sh is prepended to this script at embed time.
 set -uo pipefail
 
+# fail ends the flash and says why, in the log and in the step's error result if
+# the task has one. Tekton drops all results of a step beyond 4 KiB.
+fail() {
+    echo "ERROR: $1"
+    if [[ -n "${RESULTS_ERROR_PATH:-}" ]]; then
+        printf '%s' "${1:0:1000}" > "${RESULTS_ERROR_PATH}"
+    fi
+    exit 1
+}
+
 emit_progress "Flashing device" 0 1
 
 echo "=== Jumpstarter Flash Operation ==="
@@ -11,8 +21,7 @@ echo "Exporter Selector: ${EXPORTER_SELECTOR}"
 export JMP_CLIENT_CONFIG="${JMP_CLIENT_CONFIG:-/workspace/jumpstarter-client/client.yaml}"
 
 if [[ ! -f "${JMP_CLIENT_CONFIG}" ]]; then
-    echo "ERROR: Jumpstarter client config not found at ${JMP_CLIENT_CONFIG}"
-    exit 1
+    fail "Jumpstarter client config not found at ${JMP_CLIENT_CONFIG}"
 fi
 
 # Jumpstarter saves refreshed credentials under <config home>/clients/<alias>.yaml.
@@ -71,8 +80,7 @@ elif lease["exporter"] or lease["exporter_name"]:
     print("board", lease["exporter"] or lease["exporter_name"])
 else:
     print("waiting")' "${WORKSPACE_LEASE}"); then
-        echo "ERROR: Failed to look up workspace lease ${WORKSPACE_LEASE}"
-        exit 1
+        fail "Failed to look up workspace lease ${WORKSPACE_LEASE}"
     fi
     case "${WORKSPACE_LEASE_STATE}" in
         ended)
@@ -86,8 +94,7 @@ else:
             if ! TARGET_EXPORTERS=$(jmp get exporters --client-config "${JMP_CLIENT_CONFIG}" -l "${EXPORTER_SELECTOR}" -o json | python3 -c 'import json, sys
 for exporter in json.load(sys.stdin)["exporters"]:
     print(exporter["name"])'); then
-                echo "ERROR: Failed to list the exporters matching ${EXPORTER_SELECTOR}"
-                exit 1
+                fail "Failed to list the exporters matching ${EXPORTER_SELECTOR}"
             fi
             if grep -qxF "${LEASED_EXPORTER}" <<< "${TARGET_EXPORTERS}"; then
                 echo "Reusing workspace lease: ${WORKSPACE_LEASE}"
@@ -102,8 +109,7 @@ for exporter in json.load(sys.stdin)["exporters"]:
             # the target's labels, which is what jmp get leases -l lists.
             if ! WAITS_FOR_TARGET=$(jmp get leases --client-config "${JMP_CLIENT_CONFIG}" -l "${EXPORTER_SELECTOR}" -o json | python3 -c 'import json, sys
 print(any(lease["name"] == sys.argv[1] for lease in json.load(sys.stdin)["leases"]))' "${WORKSPACE_LEASE}"); then
-                echo "ERROR: Failed to list the leases for ${EXPORTER_SELECTOR}"
-                exit 1
+                fail "Failed to list the leases for ${EXPORTER_SELECTOR}"
             fi
             if [[ "${WAITS_FOR_TARGET}" == True ]]; then
                 echo "Reusing workspace lease: ${WORKSPACE_LEASE}, which is still waiting for a board"
@@ -127,8 +133,7 @@ if [[ -z "${LEASE_NAME}" ]]; then
     LEASE_NAME=$(jmp create lease --client-config "${JMP_CLIENT_CONFIG}" -l "${EXPORTER_SELECTOR}" --duration "${LEASE_DURATION}" "${TAG_ARGS[@]}" -o name)
 
     if [[ -z "${LEASE_NAME}" ]]; then
-        echo "ERROR: Failed to create lease"
-        exit 1
+        fail "Failed to create lease"
     fi
     CREATED_LEASE=true
 
@@ -174,33 +179,20 @@ if [ -f "${FLASH_OCI_AUTH_PATH}/username" ] && [ -f "${FLASH_OCI_AUTH_PATH}/pass
     OCI_PASSWORD=$(cat "${FLASH_OCI_AUTH_PATH}/password")
 fi
 
-# Build jmp shell command with optional OCI credentials written to file on exporter
-JMP_SHELL_ARGS="--client-config ${JMP_CLIENT_CONFIG} --lease ${LEASE_NAME}"
-
+FLASH_ENV=()
 if [ -n "${OCI_USERNAME}" ] && [ -n "${OCI_PASSWORD}" ]; then
     echo "OCI credentials provided, forwarding to exporter via environment variables"
-    # Pass OCI credentials via environment variables that j storage expects
-    # shellcheck disable=SC2086
-    set +e  # Temporarily disable errexit to capture exit code
-    jmp shell ${JMP_SHELL_ARGS} -- env \
-        OCI_USERNAME="${OCI_USERNAME}" \
-        OCI_PASSWORD="${OCI_PASSWORD}" \
-        sh -c "${FLASH_CMD}"
-    FLASH_EXIT=$?
-    set -e  # Restore errexit
-else
-    # No credentials, run flash command directly
-    # shellcheck disable=SC2086
-    set +e  # Temporarily disable errexit to capture exit code
-    jmp shell ${JMP_SHELL_ARGS} -- sh -c "${FLASH_CMD}"
-    FLASH_EXIT=$?
-    set -e  # Restore errexit
+    # j storage reads them from these variables.
+    FLASH_ENV=(env OCI_USERNAME="${OCI_USERNAME}" OCI_PASSWORD="${OCI_PASSWORD}")
 fi
 
-if [ ${FLASH_EXIT} -ne 0 ]; then
+FLASH_LOG=$(mktemp)
+if ! jmp shell --client-config "${JMP_CLIENT_CONFIG}" --lease "${LEASE_NAME}" -- \
+    "${FLASH_ENV[@]}" sh -c "${FLASH_CMD}" 2>&1 | tee "${FLASH_LOG}"; then
     echo ""
-    echo "ERROR: Flash command failed"
-    exit 1
+    # Jumpstarter's commands end with "Error: <reason>". A custom flash command may not.
+    FLASH_ERROR=$(sed -n 's/^Error: //p' "${FLASH_LOG}" | tail -n 1)
+    fail "could not flash the board: ${FLASH_ERROR:-see the log}"
 fi
 
 FLASH_SUCCESS=true

@@ -8,6 +8,7 @@ import (
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/workspaceagent"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/workspaceagent/agentconn"
+	imagetypes "github.com/containers/image/v5/types"
 	"github.com/gin-gonic/gin"
 	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
@@ -25,6 +26,7 @@ type apiDependencies struct {
 	workspaceAgent               func(context.Context, client.Client, *automotivev1alpha1.Workspace) (*workspaceagent.Client, error)
 	getCatalogClient             func() (client.Client, error)
 	uploadAgent                  func(context.Context, client.Client, *automotivev1alpha1.ImageBuild) (*workspaceagent.Client, error)
+	imageDigest                  func(context.Context, string, *imagetypes.SystemContext) (string, error)
 }
 
 func defaultAPIDependencies() apiDependencies {
@@ -41,6 +43,7 @@ func defaultAPIDependencies() apiDependencies {
 		uploadAgent: func(ctx context.Context, kube client.Client, build *automotivev1alpha1.ImageBuild) (*workspaceagent.Client, error) {
 			return agentconn.ConnectUpload(ctx, kube, build)
 		},
+		imageDigest: imageDigest,
 	}
 }
 

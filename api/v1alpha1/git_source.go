@@ -62,19 +62,8 @@ func ValidateGitSource(source *GitSource) error {
 	if source == nil {
 		return nil
 	}
-	u, err := url.Parse(source.URL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || len(source.URL) > 2048 {
-		return fmt.Errorf("git source URL must be HTTPS without embedded credentials, query, or fragment")
-	}
-	if strings.ContainsAny(source.URL, "\r\n\x00") {
-		return fmt.Errorf("invalid git source URL")
-	}
-	ref := source.Revision
-	if len(ref) > 256 || strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, "~^:?*[\\") || strings.Contains(ref, "..") || strings.Contains(ref, "@{") || strings.IndexFunc(ref, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-		return fmt.Errorf("git revision must be a branch, tag, or full commit ID")
-	}
-	if len(ref) >= 7 && len(ref) < 40 && strings.IndexFunc(ref, func(r rune) bool { return !strings.ContainsRune("0123456789abcdefABCDEF", r) }) == -1 {
-		return fmt.Errorf("git revision must use a full commit ID; qualify a hex-only branch or tag as refs/heads/<name> or refs/tags/<name>")
+	if err := validateGitRepository(source.URL, source.Revision, source.CredentialsSecretRef); err != nil {
+		return err
 	}
 	p := source.ManifestPath
 	if !cleanGitRepositoryPath(p) || (!strings.HasSuffix(p, ".aib.yml") && !strings.HasSuffix(p, ".mpp.yml")) {
@@ -83,7 +72,38 @@ func ValidateGitSource(source *GitSource) error {
 	if p := source.LockfilePath; p != "" && !cleanGitRepositoryPath(p) {
 		return fmt.Errorf("git lockfile path must be clean and repository-relative")
 	}
-	if name := source.CredentialsSecretRef; name != "" && len(validation.IsDNS1123Subdomain(name)) != 0 {
+	return nil
+}
+
+// ValidateTestSuite applies GitSource's repository rules to a TestRun's suite.
+func ValidateTestSuite(suite *TestSuite) error {
+	if suite == nil || suite.Git == nil {
+		return nil
+	}
+	if err := validateGitRepository(suite.Git.URL, suite.Git.Revision, suite.Git.CredentialsSecretRef); err != nil {
+		return err
+	}
+	if p := suite.Git.Path; p != "" && !cleanGitRepositoryPath(p) {
+		return fmt.Errorf("git suite path must be clean and repository-relative")
+	}
+	return nil
+}
+
+func validateGitRepository(repository, ref, credentialsSecretRef string) error {
+	u, err := url.Parse(repository)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || len(repository) > 2048 {
+		return fmt.Errorf("git source URL must be HTTPS without embedded credentials, query, or fragment")
+	}
+	if strings.ContainsAny(repository, "\r\n\x00") {
+		return fmt.Errorf("invalid git source URL")
+	}
+	if len(ref) > 256 || strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, "~^:?*[\\") || strings.Contains(ref, "..") || strings.Contains(ref, "@{") || strings.IndexFunc(ref, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return fmt.Errorf("git revision must be a branch, tag, or full commit ID")
+	}
+	if len(ref) >= 7 && len(ref) < 40 && strings.IndexFunc(ref, func(r rune) bool { return !strings.ContainsRune("0123456789abcdefABCDEF", r) }) == -1 {
+		return fmt.Errorf("git revision must use a full commit ID; qualify a hex-only branch or tag as refs/heads/<name> or refs/tags/<name>")
+	}
+	if credentialsSecretRef != "" && len(validation.IsDNS1123Subdomain(credentialsSecretRef)) != 0 {
 		return fmt.Errorf("invalid git credentials Secret name")
 	}
 	return nil

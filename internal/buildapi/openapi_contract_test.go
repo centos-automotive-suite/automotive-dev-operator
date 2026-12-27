@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	api "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/notifications"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -30,6 +31,9 @@ func TestOpenAPIContract(t *testing.T) {
 		"WorkspaceRunRequest": reflect.TypeFor[buildcontract.WorkspaceRunRequest](), "WorkspaceRun": reflect.TypeFor[buildcontract.WorkspaceRun](),
 		"BuildRequest": reflect.TypeFor[buildcontract.BuildRequest](), "BuildResponse": reflect.TypeFor[buildcontract.BuildResponse](), "BuildListItem": reflect.TypeFor[buildcontract.BuildListItem](),
 		"FlashRequest": reflect.TypeFor[buildcontract.FlashRequest](), "FlashResponse": reflect.TypeFor[buildcontract.FlashResponse](), "FlashListItem": reflect.TypeFor[buildcontract.FlashListItem](),
+		"TestRunRequest": reflect.TypeFor[buildcontract.TestRunRequest](), "TestRun": reflect.TypeFor[buildcontract.TestRun](),
+		"TestSuite": reflect.TypeFor[api.TestSuite](), "TestSuiteGit": reflect.TypeFor[api.TestSuiteGit](),
+		"TestRunLease": reflect.TypeFor[api.TestRunLease](), "TestRunStep": reflect.TypeFor[api.TestRunStep](), "TestRunMeasurements": reflect.TypeFor[api.TestRunMeasurements](),
 		"BuildCallback": reflect.TypeFor[buildcontract.BuildCallback](), "ArtifactStatus": reflect.TypeFor[buildcontract.ArtifactStatus](),
 		"FlashOutcomeStatus": reflect.TypeFor[buildcontract.FlashOutcomeStatus](), "NotificationStatus": reflect.TypeFor[buildcontract.NotificationStatus](),
 		"TerminalEvent": reflect.TypeFor[notifications.TerminalEvent](), "BuildTerminalEvent": reflect.TypeFor[notifications.BuildEvent](), "FlashTerminalEvent": reflect.TypeFor[notifications.FlashEvent](),

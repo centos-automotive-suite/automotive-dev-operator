@@ -82,6 +82,7 @@ func newRootCmd() *cobra.Command {
 
 	rootCmd.AddCommand(
 		image.NewImageCmd(state.imageOptions(handlers)),
+		handlers.test.NewTestRunCmd(),
 		newLoginCmd(&state.Connection.InsecureSkipTLS),
 		newStatusCmd(&state.Connection.InsecureSkipTLS),
 		container.NewContainerCmd(),

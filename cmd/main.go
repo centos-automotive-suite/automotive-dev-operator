@@ -56,6 +56,7 @@ import (
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/imagereseal"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/operatorconfig"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/scheduledimagebuild"
+	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/testrun"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/webhookdelivery"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/workspace"
 	// +kubebuilder:scaffold:imports
@@ -323,6 +324,17 @@ func main() {
 		}
 		if err = imageResealReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "ImageReseal")
+			os.Exit(1)
+		}
+
+		testRunReconciler := &testrun.Reconciler{
+			Client:    mgr.GetClient(),
+			APIReader: mgr.GetAPIReader(),
+			Scheme:    mgr.GetScheme(),
+			Recorder:  mgr.GetEventRecorder("testrun-controller"),
+		}
+		if err = testRunReconciler.SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "TestRun")
 			os.Exit(1)
 		}
 

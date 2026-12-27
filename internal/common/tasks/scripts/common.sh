@@ -4,17 +4,21 @@ set -e
 # Common constants and functions shared between build scripts.
 # This file is prepended to task scripts at embed time.
 
+SERVICE_ACCOUNT_DIR="/var/run/secrets/kubernetes.io/serviceaccount"
+
 emit_progress() {
+  # A TestRun's pod has no API token: its controller follows the steps instead.
+  [[ -f "$SERVICE_ACCOUNT_DIR/token" ]] || return 0
   local stage="$1" done="$2" total="$3"
   # Serialize checkpoints so a delayed update cannot overwrite a newer stage,
   # and finish the final update before the task exits. Failure must not fail a build.
   if ! curl --fail --silent --show-error --connect-timeout 2 --max-time 3 \
     --retry 2 --retry-delay 1 --retry-max-time 10 --retry-connrefused \
-    --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt \
+    --cacert "$SERVICE_ACCOUNT_DIR/ca.crt" \
     -X PATCH \
-    -H "Authorization: Bearer $(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" \
+    -H "Authorization: Bearer $(cat "$SERVICE_ACCOUNT_DIR/token")" \
     -H "Content-Type: application/merge-patch+json" \
-    "https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT}/api/v1/namespaces/$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)/pods/${HOSTNAME}" \
+    "https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT}/api/v1/namespaces/$(cat "$SERVICE_ACCOUNT_DIR/namespace")/pods/${HOSTNAME}" \
     -d "{\"metadata\":{\"annotations\":{\"automotive.sdv.cloud.redhat.com/progress\":\"${stage}|${done}|${total}\"}}}" \
     > /dev/null; then
     echo "Warning: could not report build progress: $stage" >&2

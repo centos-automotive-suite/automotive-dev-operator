@@ -1,0 +1,19 @@
+# Needs the TestRuns feature gate and a jumpstarter.targetMappings entry for the
+# target in the OperatorConfig.
+apiVersion: automotive.sdv.cloud.redhat.com/v1alpha1
+kind: TestRun
+metadata:
+  name: autosd-smoke
+spec:
+  image:
+    ref: quay.io/example/autosd-disk@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  target: ride4_sa8775p_sx
+  jumpstarter:
+    clientConfigSecretRef: jumpstarter-client
+  # Leave out the suite for a boot check alone.
+  suite:
+    git:
+      url: https://github.com/example/autosd-tests.git
+      revision: main
+      path: smoke
+    command: ["pytest", "-v"]

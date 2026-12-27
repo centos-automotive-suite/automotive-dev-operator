@@ -110,6 +110,19 @@ func readImageAnnotations(ctx context.Context, imageRef string, sysCtx *types.Sy
 	return parsed.Annotations, nil
 }
 
+// imageDigest asks the registry which digest a reference has now.
+func imageDigest(ctx context.Context, imageRef string, sysCtx *types.SystemContext) (string, error) {
+	ref, err := docker.ParseReference("//" + imageRef)
+	if err != nil {
+		return "", err
+	}
+	if sysCtx == nil {
+		sysCtx = &types.SystemContext{}
+	}
+	digest, err := docker.GetDigest(ctx, sysCtx, ref)
+	return digest.String(), err
+}
+
 // systemContextFromCredentials builds a types.SystemContext with Docker auth
 // from FlashRequest registry credentials. Returns nil if no credentials.
 func systemContextFromCredentials(creds *buildcontract.RegistryCredentials) *types.SystemContext {
@@ -182,15 +195,9 @@ func createFlashClientConfigSecret(
 func createFlashOCIAuthSecret(
 	ctx context.Context, clientset kubernetes.Interface, namespace, flashName string, creds *buildcontract.RegistryCredentials,
 ) (string, *corev1.Secret, *httpError) {
-	if creds == nil || !creds.Enabled {
-		return "", nil, nil
-	}
-	ociUsername, ociPassword, err := extractOCICredentials(creds)
-	if err != nil {
-		return "", nil, &httpError{code: http.StatusBadRequest, message: fmt.Sprintf("invalid registry credentials: %v", err)}
-	}
-	if ociUsername == "" || ociPassword == "" {
-		return "", nil, &httpError{code: http.StatusBadRequest, message: "registry credentials enabled but missing username or password"}
+	data, httpErr := pullSecretData(creds)
+	if data == nil || httpErr != nil {
+		return "", nil, httpErr
 	}
 	secretName := fmt.Sprintf("%s-flash-oci-auth", flashName)
 	ociSecret := &corev1.Secret{
@@ -206,10 +213,7 @@ func createFlashOCIAuthSecret(
 			},
 		},
 		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			"username": []byte(ociUsername),
-			"password": []byte(ociPassword),
-		},
+		Data: data,
 	}
 	created, createErr := clientset.CoreV1().Secrets(namespace).Create(ctx, ociSecret, metav1.CreateOptions{})
 	if createErr != nil {
@@ -222,6 +226,22 @@ func createFlashOCIAuthSecret(
 		}
 	}
 	return secretName, created, nil
+}
+
+// pullSecretData returns the content of the Secret that an exporter's pull
+// credentials are mounted from, nil without credentials.
+func pullSecretData(creds *buildcontract.RegistryCredentials) (map[string][]byte, *httpError) {
+	if creds == nil || !creds.Enabled {
+		return nil, nil
+	}
+	username, password, err := extractOCICredentials(creds)
+	if err != nil {
+		return nil, &httpError{code: http.StatusBadRequest, message: fmt.Sprintf("invalid registry credentials: %v", err)}
+	}
+	if username == "" || password == "" {
+		return nil, &httpError{code: http.StatusBadRequest, message: "registry credentials enabled but missing username or password"}
+	}
+	return map[string][]byte{"username": []byte(username), "password": []byte(password)}, nil
 }
 
 // extractOCICredentials extracts username/password from RegistryCredentials.

@@ -46,13 +46,30 @@ printf 'build continues\n'
 	}
 }
 
+// A TestRun's pod has no API token, and its controller follows the steps instead.
+func TestProgressIsNotReportedWithoutAPIToken(t *testing.T) {
+	out := runProgressScript(t, `
+SERVICE_ACCOUNT_DIR=/nonexistent
+curl() { echo "curl was called"; }
+emit_progress "Flashing device" 0 1
+printf 'flash continues\n'
+`)
+	if out != "flash continues\n" {
+		t.Fatalf("output = %q", out)
+	}
+}
+
 func runProgressScript(t *testing.T, body string, env ...string) string {
 	t.Helper()
 	preamble, _, ok := strings.Cut(commonScript, "\nwrite_result()")
 	if !ok {
 		t.Fatal("progress helper missing from common script")
 	}
-	cmd := exec.Command("bash", "-c", preamble+"\n"+body)
+	serviceAccount := t.TempDir()
+	if err := os.WriteFile(filepath.Join(serviceAccount, "token"), []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "-c", preamble+"\nSERVICE_ACCOUNT_DIR="+serviceAccount+"\n"+body)
 	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

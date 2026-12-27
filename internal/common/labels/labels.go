@@ -11,6 +11,7 @@ const (
 	BuildName                = "automotive.sdv.cloud.redhat.com/build-name"
 	ImageBuildName           = "automotive.sdv.cloud.redhat.com/imagebuild-name"
 	ImageReseal              = "automotive.sdv.cloud.redhat.com/imagereseal"
+	TestRun                  = "automotive.sdv.cloud.redhat.com/testrun"
 	Workspace                = "automotive.sdv.cloud.redhat.com/workspace"
 	UploadsComplete          = "automotive.sdv.cloud.redhat.com/uploads-complete"
 	WorkspaceHydrate         = "automotive.sdv.cloud.redhat.com/workspace-hydrate"

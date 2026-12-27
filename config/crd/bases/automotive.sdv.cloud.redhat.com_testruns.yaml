@@ -1,0 +1,304 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: testruns.automotive.sdv.cloud.redhat.com
+spec:
+  group: automotive.sdv.cloud.redhat.com
+  names:
+    kind: TestRun
+    listKind: TestRunList
+    plural: testruns
+    singular: testrun
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .spec.target
+      name: Target
+      type: string
+    - jsonPath: .status.exporter
+      name: Exporter
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          TestRun boots an image on a board, runs a suite against it and records
+          whether the image works.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: TestRunSpec describes one test of one image on one board.
+            properties:
+              image:
+                description: Image is the disk image under test.
+                properties:
+                  pullSecretRef:
+                    description: |-
+                      PullSecretRef names a Secret with the username and password that the
+                      exporter pulls the image with.
+                    maxLength: 253
+                    type: string
+                  ref:
+                    description: |-
+                      Ref is the image's OCI reference, pinned to a digest so that a verdict
+                      belongs to one image.
+                    maxLength: 2048
+                    pattern: ^[^\s@]+@sha256:[a-f0-9]{64}$
+                    type: string
+                required:
+                - ref
+                type: object
+              jumpstarter:
+                description: Jumpstarter says how to get a board and flash it.
+                properties:
+                  clientConfigSecretRef:
+                    description: |-
+                      ClientConfigSecretRef is the name of the secret containing the Jumpstarter client config
+                      The secret should have a key "client.yaml" with the config contents
+                      If set, flash is enabled automatically
+                    type: string
+                  exporterSelector:
+                    description: |-
+                      ExporterSelector overrides the exporter selector from OperatorConfig target mappings
+                      When set, the target-based lookup is skipped entirely
+                    type: string
+                  flashCmd:
+                    description: FlashCmd overrides the flash command from OperatorConfig
+                      target mappings
+                    type: string
+                  leaseDuration:
+                    default: "03:00:00"
+                    description: LeaseDuration is the duration for the device lease
+                      in HH:MM:SS format
+                    type: string
+                  leaseName:
+                    description: |-
+                      LeaseName is an existing Jumpstarter lease name to use instead of creating a new one
+                      Mutually exclusive with LeaseDuration
+                    type: string
+                  leaseTags:
+                    description: LeaseTags are additional key=value tags for the Jumpstarter
+                      lease (comma-separated)
+                    type: string
+                type: object
+              releaseLease:
+                default: OnSuccess
+                description: |-
+                  ReleaseLease says when to release the lease the run created. A lease named
+                  in jumpstarter.leaseName is never released.
+                enum:
+                - Always
+                - OnSuccess
+                - Never
+                type: string
+              skipFlash:
+                description: |-
+                  SkipFlash tests what is already on the board of jumpstarter.leaseName. The
+                  run cannot tell which image that is, so its verdict proves nothing about
+                  image.
+                type: boolean
+              suite:
+                description: Suite runs after the boot check. Without one the run
+                  is the boot check alone.
+                properties:
+                  command:
+                    description: Command is run as it is, without a shell.
+                    items:
+                      type: string
+                    maxItems: 256
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  git:
+                    description: |-
+                      Git holds the suite's files. Without it the command starts in an empty
+                      directory.
+                    properties:
+                      credentialsSecretRef:
+                        description: CredentialsSecretRef references a kubernetes.io/basic-auth
+                          Secret.
+                        maxLength: 253
+                        type: string
+                      path:
+                        description: Path is the suite's directory, relative to the
+                          repository root.
+                        maxLength: 1024
+                        type: string
+                      revision:
+                        description: Revision is a branch, tag or commit. Empty selects
+                          the remote HEAD.
+                        maxLength: 256
+                        type: string
+                      url:
+                        maxLength: 2048
+                        pattern: ^https://[^\s@?#]+$
+                        type: string
+                    required:
+                    - url
+                    type: object
+                required:
+                - command
+                type: object
+              target:
+                description: |-
+                  Target is the build target the image is for. Its entry in the
+                  OperatorConfig's jumpstarter.targetMappings gives the exporter selector,
+                  the flash command and the boot check settings.
+                maxLength: 253
+                minLength: 1
+                type: string
+              timeoutMinutes:
+                default: 60
+                description: |-
+                  TimeoutMinutes bounds the suite. Waiting for a board, flashing and booting
+                  have their own limits.
+                format: int32
+                maximum: 1440
+                minimum: 1
+                type: integer
+            required:
+            - image
+            - jumpstarter
+            type: object
+            x-kubernetes-validations:
+            - message: a TestRun's spec is immutable
+              rule: self == oldSelf
+            - message: target or jumpstarter.exporterSelector is required
+              rule: has(self.target) || has(self.jumpstarter.exporterSelector)
+            - message: jumpstarter.clientConfigSecretRef is required
+              rule: has(self.jumpstarter.clientConfigSecretRef)
+            - message: skipFlash requires jumpstarter.leaseName
+              rule: '!has(self.skipFlash) || !self.skipFlash || has(self.jumpstarter.leaseName)'
+          status:
+            description: TestRunStatus is the observed state of a TestRun.
+            properties:
+              completionTime:
+                format: date-time
+                type: string
+              exporter:
+                description: Exporter is the board the run used. It is known once
+                  the run has finished.
+                type: string
+              lease:
+                description: |-
+                  Lease is the lease the run created. It is unset when the run uses
+                  jumpstarter.leaseName.
+                properties:
+                  id:
+                    description: ID is the lease's name in Jumpstarter.
+                    type: string
+                  message:
+                    description: Message says why a release failed.
+                    maxLength: 1024
+                    type: string
+                  state:
+                    description: TestRunLeaseState is what became of a lease a TestRun
+                      created.
+                    enum:
+                    - Held
+                    - Releasing
+                    - Released
+                    - ReleaseFailed
+                    type: string
+                required:
+                - id
+                - state
+                type: object
+              measurements:
+                description: TestRunMeasurements are what a run measured on the board.
+                properties:
+                  bootMillis:
+                    description: |-
+                      BootMillis is the time from power-on to the target's ready pattern. It
+                      compares only between runs on the same target.
+                    format: int64
+                    type: integer
+                type: object
+              message:
+                description: Message explains the phase.
+                maxLength: 1024
+                type: string
+              phase:
+                description: Phase is where the run stands. A final phase never changes.
+                enum:
+                - Pending
+                - WaitingForBoard
+                - Flashing
+                - Booting
+                - Testing
+                - Passed
+                - Failed
+                - Error
+                - Cancelled
+                type: string
+                x-kubernetes-validations:
+                - message: a finished TestRun keeps its verdict
+                  rule: self == oldSelf || !(oldSelf in ['Passed', 'Failed', 'Error',
+                    'Cancelled'])
+              startTime:
+                format: date-time
+                type: string
+              steps:
+                description: |-
+                  Steps are the steps that the run has reached, in order. A step that the run
+                  does not need, or did not get to, is left out.
+                items:
+                  description: TestRunStep is a step that a TestRun has reached.
+                  properties:
+                    completionTime:
+                      description: CompletionTime is unset while the step is running.
+                      format: date-time
+                      type: string
+                    name:
+                      description: |-
+                        Name is clone (fetching the suite), lease (waiting for a board), flash,
+                        boot or suite.
+                      type: string
+                    startTime:
+                      format: date-time
+                      type: string
+                  required:
+                  - name
+                  - startTime
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              suiteCommit:
+                description: SuiteCommit is the commit the suite's files came from.
+                type: string
+              taskRunName:
+                description: TaskRunName is the Tekton TaskRun that runs the test.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

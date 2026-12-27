@@ -245,6 +245,188 @@ paths:
                 type: string
           description: OK
       summary: Health check
+  /v1/tests:
+    get:
+      operationId: listTestRuns
+      summary: List test runs, newest first
+      parameters:
+        - in: query
+          name: all
+          description: List everyone's runs instead of the requester's own
+          schema:
+            type: boolean
+            default: false
+        - in: query
+          name: build
+          description: Only runs that were requested for this build
+          schema:
+            type: string
+        - in: query
+          name: digest
+          description: Only runs of the image with this digest
+          schema:
+            type: string
+        - in: query
+          name: target
+          description: Only runs for this target
+          schema:
+            type: string
+        - in: query
+          name: limit
+          description: Number of runs to return; all of them if omitted
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+        - in: query
+          name: offset
+          description: Number of runs to skip
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Test runs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TestRun'
+        "400":
+          description: Invalid value of all
+        "401":
+          description: Authentication required
+    post:
+      operationId: createTestRun
+      summary: Test an image on a board
+      description: |
+        Flashes the image to a board leased from Jumpstarter, checks that it
+        boots, and runs the suite if there is one. The image is pinned to the
+        digest it has when the run is created. Requires the operator's TestRuns
+        feature gate.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestRunRequest'
+      responses:
+        "202":
+          description: Test run created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestRun'
+        "400":
+          description: Invalid input, an image or target that cannot be resolved, or the feature gate is off
+        "401":
+          description: Authentication required
+        "403":
+          description: The build or the Git credentials belong to another user
+        "404":
+          description: Build or catalog image not found
+        "409":
+          description: A test run with this name exists
+        "413":
+          description: Operation JSON body exceeds 4 MiB
+  /v1/tests/{name}:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getTestRun
+      summary: Get a test run and its verdict
+      responses:
+        "200":
+          description: Test run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestRun'
+        "401":
+          description: Authentication required
+        "404":
+          description: Not found
+    delete:
+      operationId: deleteTestRun
+      summary: Delete one of the requester's finished test runs
+      responses:
+        "200":
+          description: Test run deleted
+        "401":
+          description: Authentication required
+        "403":
+          description: The test run belongs to another user
+        "404":
+          description: Not found
+        "409":
+          description: The test run has not finished, or is still releasing its board
+  /v1/tests/{name}/logs:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getTestRunLogs
+      summary: Stream the output of a test run's steps
+      parameters:
+        - in: query
+          name: follow
+          allowEmptyValue: true
+          description: Wait for the run to start and follow it to its end; an empty value means true
+          schema:
+            type: boolean
+            default: false
+        - in: query
+          name: since
+          description: Only output after this RFC 3339 time
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: Output of each step, in the order they run
+          content:
+            text/plain:
+              schema:
+                type: string
+        "400":
+          description: Invalid follow value
+        "401":
+          description: Authentication required
+        "404":
+          description: Test run not found, or it ended before it started
+        "503":
+          description: The test run has not started; retry
+  /v1/tests/{name}/cancel:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: cancelTestRun
+      summary: Cancel one of the requester's test runs
+      description: The run releases a lease it created, whatever its releaseLease.
+      responses:
+        "200":
+          description: Cancellation requested
+        "401":
+          description: Authentication required
+        "403":
+          description: The test run belongs to another user
+        "404":
+          description: Not found
+        "409":
+          description: The test run has already finished
   /v1/workspaces/{name}/runs:
     parameters:
       - in: path
@@ -521,6 +703,190 @@ paths:
           description: Unreadable run record
 components:
   schemas:
+    TestRunRequest:
+      type: object
+      description: Exactly one of imageRef, catalogImage and build is required.
+      required: [clientConfig]
+      properties:
+        name:
+          type: string
+          maxLength: 63
+          pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+          description: Generated if omitted
+        imageRef:
+          type: string
+          description: OCI reference to a disk image. A tag is resolved to the digest it has now.
+        catalogImage:
+          type: string
+          description: Name of an Available catalog image
+        build:
+          type: string
+          description: Name of one of the requester's builds that produced a disk image
+        target:
+          type: string
+          description: Target whose OperatorConfig mapping gives the board, flash command and boot check. Defaults to the target the image was built for.
+        exporterSelector:
+          type: string
+          description: Label selector for the board, instead of the target's
+        flashCmd:
+          type: string
+          description: Flash command, instead of the target's
+        skipFlash:
+          type: boolean
+          description: Test what is already on the board. Requires leaseName.
+        suite:
+          $ref: '#/components/schemas/TestSuite'
+        timeoutMinutes:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1440
+          default: 60
+          description: Limit for the suite
+        clientConfig:
+          type: string
+          format: byte
+          writeOnly: true
+          description: Base64-encoded Jumpstarter client config file
+        leaseDuration:
+          type: string
+          description: HH:MM:SS, at least as long as the boot check and the suite may take. Defaults to the operator's lease duration plus those limits. Mutually exclusive with leaseName.
+        leaseName:
+          type: string
+          description: Existing lease to use. The run never releases it.
+        leaseTags:
+          type: string
+          description: Comma-separated key=value tags for a created lease
+        releaseLease:
+          type: string
+          enum: [Always, OnSuccess, Never]
+          default: OnSuccess
+          description: When to release a created lease. OnSuccess keeps the board only when the image Failed.
+        registryCredentials:
+          allOf:
+            - $ref: '#/components/schemas/RegistryCredentials'
+          description: For a private image. Not needed for a build in the internal registry.
+          writeOnly: true
+    TestSuite:
+      type: object
+      description: A command that judges the image on the leased board. It runs in jmp shell. Exit code 0 is a pass, 125 means it could not test the image, and any other code is a failure.
+      required: [command]
+      properties:
+        git:
+          $ref: '#/components/schemas/TestSuiteGit'
+        command:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            type: string
+          description: Run as it is, without a shell
+    TestSuiteGit:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          description: HTTPS repository URL without credentials
+        revision:
+          type: string
+          maxLength: 256
+          description: Branch, tag or full commit ID. Defaults to the remote HEAD.
+        path:
+          type: string
+          maxLength: 1024
+          description: The suite's directory, relative to the repository root
+        credentialsSecretRef:
+          type: string
+          maxLength: 253
+          description: One of the requester's kubernetes.io/basic-auth Secrets
+    TestRun:
+      type: object
+      required: [name, phase, image, createdAt]
+      properties:
+        name:
+          type: string
+        phase:
+          type: string
+          enum: [Pending, WaitingForBoard, Flashing, Booting, Testing, Passed, Failed, Error, Cancelled]
+          description: The last four are final. Failed means that the image misbehaved, Error that the run could not judge it.
+        message:
+          type: string
+        requestedBy:
+          type: string
+        image:
+          type: string
+          description: The tested image, pinned to a digest
+        build:
+          type: string
+          description: The build the request named
+        target:
+          type: string
+        skipFlash:
+          type: boolean
+        suite:
+          $ref: '#/components/schemas/TestSuite'
+        steps:
+          type: array
+          description: The steps that the run has reached, in order
+          items:
+            $ref: '#/components/schemas/TestRunStep'
+        exporter:
+          type: string
+          description: The board the run used, known once it has finished
+        lease:
+          $ref: '#/components/schemas/TestRunLease'
+        suiteCommit:
+          type: string
+        measurements:
+          $ref: '#/components/schemas/TestRunMeasurements'
+        taskRunName:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        startTime:
+          type: string
+          format: date-time
+        completionTime:
+          type: string
+          format: date-time
+    TestRunLease:
+      type: object
+      description: The lease the run created
+      required: [id, state]
+      properties:
+        id:
+          type: string
+        state:
+          type: string
+          enum: [Held, Releasing, Released, ReleaseFailed]
+          description: Once the run has finished, a lease that is Held or ReleaseFailed keeps its board until it expires
+        message:
+          type: string
+          description: Why the release failed
+    TestRunStep:
+      type: object
+      required: [name, startTime]
+      properties:
+        name:
+          type: string
+          description: clone (fetching the suite), lease (waiting for a board), flash, boot or suite
+        startTime:
+          type: string
+          format: date-time
+        completionTime:
+          type: string
+          format: date-time
+          description: Unset while the step is running
+    TestRunMeasurements:
+      type: object
+      properties:
+        bootMillis:
+          type: integer
+          format: int64
+          description: Time from power-on to the target's ready pattern
     WorkspaceRunRequest:
       type: object
       required: [command]

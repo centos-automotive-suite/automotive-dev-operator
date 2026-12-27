@@ -104,6 +104,7 @@ rules:
   - imagereseals/finalizers
   - images/finalizers
   - scheduledimagebuilds/finalizers
+  - testruns/finalizers
   - workspaces/finalizers
   verbs:
   - update
@@ -116,6 +117,7 @@ rules:
   - imagereseals/status
   - images/status
   - scheduledimagebuilds/status
+  - testruns/status
   - webhookdeliveries/status
   - workspaces/status
   verbs:
@@ -126,6 +128,7 @@ rules:
   - automotive.sdv.cloud.redhat.com
   resources:
   - operatorconfigs
+  - testruns
   verbs:
   - get
   - list

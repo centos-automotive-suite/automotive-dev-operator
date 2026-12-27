@@ -232,13 +232,9 @@ func (a *APIServer) workspaceRunLogs(c *gin.Context, name string) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "offset must be a non-negative byte offset"})
 		return
 	}
-	// A bare ?follow is present with an empty value and enables following.
-	followValue, follow := c.GetQuery("follow")
-	if followValue != "" {
-		if follow, err = strconv.ParseBool(followValue); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "follow must be a boolean"})
-			return
-		}
+	follow, ok := followOrFail(c)
+	if !ok {
+		return
 	}
 	_, agent, ok := a.runningWorkspaceAgent(c, name)
 	if !ok {

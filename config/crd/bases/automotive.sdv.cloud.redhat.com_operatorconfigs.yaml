@@ -596,6 +596,34 @@ spec:
                             Selector is the label selector for matching Jumpstarter exporters
                             Example: "board-type=j784s4evm"
                           type: string
+                        test:
+                          description: Test overrides how a TestRun checks that the
+                            target boots
+                          properties:
+                            bootTimeoutSeconds:
+                              description: |-
+                                BootTimeoutSeconds is how long the board may take to print ReadyPattern
+                                Default: 300
+                              format: int32
+                              minimum: 1
+                              type: integer
+                            consoleDriver:
+                              description: |-
+                                ConsoleDriver is the board's serial console driver
+                                Default: "serial"
+                              type: string
+                            powerDriver:
+                              description: |-
+                                PowerDriver is the board's power driver
+                                Default: "power"
+                              type: string
+                            readyPattern:
+                              description: |-
+                                ReadyPattern is a Python regular expression. The board has booted once its
+                                console prints a match.
+                                Default: "login:"
+                              type: string
+                          type: object
                       required:
                       - selector
                       type: object
@@ -852,6 +880,23 @@ spec:
                     is true
                   rule: '!has(self.taskBundleVerify) || !self.taskBundleVerify ||
                     has(self.taskBundleCosignKeyRef)'
+              tests:
+                description: Tests defines configuration for TestRuns
+                properties:
+                  boardWaitMinutes:
+                    description: |-
+                      BoardWaitMinutes is how long a TestRun waits for a board
+                      Default: 30
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  runnerImage:
+                    description: |-
+                      RunnerImage is the image TestRuns run in. It needs jmp, Jumpstarter's Python
+                      packages and whatever the suites use.
+                      Default: jumpstarter.image
+                    type: string
+                type: object
               tracing:
                 description: Tracing defines configuration for OpenTelemetry distributed
                   tracing
