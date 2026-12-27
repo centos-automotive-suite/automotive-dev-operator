@@ -18,6 +18,9 @@ const (
 	InstallDir = "/ado"
 	Binary     = InstallDir + "/workspace-agent"
 
+	// StateDir holds the agent's lock, log, run records and tunnel socket.
+	StateDir = "/workspace/.ado"
+
 	TokenDir = "/var/run/secrets/ado-agent"
 	TokenKey = "token"
 	TLSDir   = "/var/run/secrets/ado-agent-tls"

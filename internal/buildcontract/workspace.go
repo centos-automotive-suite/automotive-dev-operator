@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 )
 
 // WorkspaceRequest is the payload to create a workspace.
@@ -36,6 +37,15 @@ type WorkspaceResponse struct {
 
 // MaxWorkspaceRunCommandBytes bounds the encoded shell command accepted by runs.
 const MaxWorkspaceRunCommandBytes = 64 << 10
+
+// ShellCommand quotes args into a shell command that runs them literally.
+func ShellCommand(args ...string) string {
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+	}
+	return strings.Join(quoted, " ")
+}
 
 // WorkspaceRunRequest creates a durable command. Reusing ID with the same
 // command and requested timeout is idempotent, including after an ambiguous

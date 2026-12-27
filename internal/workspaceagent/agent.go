@@ -30,7 +30,7 @@ type Options struct {
 	MaxRecords              int64 `json:"maxRecords"`
 	CompletedLogBudgetBytes int64 `json:"completedLogBudgetBytes"`
 	// Exclusive, when set, refuses the run while another run with the same
-	// key is live, such as a second deploy sharing the first's tunnel port.
+	// key is live, such as a second deploy that writes the first's files.
 	Exclusive string `json:"exclusive,omitempty"`
 }
 
@@ -323,19 +323,8 @@ func (a *Agent) Create(id, command string, options Options) (Run, bool, error) {
 }
 
 func (a *Agent) startLocked(rec *record, logs *logWriter, options Options) error {
-	stdin, err := os.Open(os.DevNull)
+	pid, output, exited, err := startCommand([]string{"/bin/sh", "-c", rec.Command}, a.workdir)
 	if err != nil {
-		return err
-	}
-	defer func() { _ = stdin.Close() }()
-	output, input, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	pid, exited, err := startCommand(rec.Command, a.workdir, stdin, input)
-	_ = input.Close()
-	if err != nil {
-		_ = output.Close()
 		return err
 	}
 	r := &run{pid: pid, options: options, logs: logs, cancel: make(chan struct{})}

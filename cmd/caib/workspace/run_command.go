@@ -27,7 +27,7 @@ func workspaceRunCommand(cmd *cobra.Command, args []string) (string, error) {
 		// Runs already provide EOF on stdin; Bash can execute the literal script.
 		args = []string{"/bin/bash", "-euo", "pipefail", "-c", string(script), "caib-workspace-script"}
 	}
-	command := shellCommand(args)
+	command := buildcontract.ShellCommand(args...)
 	if len(command) > buildcontract.MaxWorkspaceRunCommandBytes {
 		if cmd.Flags().Changed("script") {
 			return "", fmt.Errorf("script exceeds the %d-byte run command limit after quoting; sync the script to the workspace and run it from there", buildcontract.MaxWorkspaceRunCommandBytes)
@@ -35,13 +35,4 @@ func workspaceRunCommand(cmd *cobra.Command, args []string) (string, error) {
 		return "", fmt.Errorf("command exceeds the %d-byte run command limit after quoting", buildcontract.MaxWorkspaceRunCommandBytes)
 	}
 	return command, nil
-}
-
-// shellCommand quotes args into one shell command that runs them literally.
-func shellCommand(args []string) string {
-	quoted := make([]string, len(args))
-	for i, arg := range args {
-		quoted[i] = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
-	}
-	return strings.Join(quoted, " ")
 }

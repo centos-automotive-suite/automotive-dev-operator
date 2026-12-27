@@ -1026,7 +1026,7 @@ func runBoard(_ *cobra.Command, args []string) {
 	requireServer()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	req := buildcontract.WorkspaceBoardRequest{ID: uuid.NewString(), Command: shellCommand(args[1:])}
+	req := buildcontract.WorkspaceBoardRequest{ID: uuid.NewString(), Command: buildcontract.ShellCommand(args[1:]...)}
 	clilog.Statusf("Run: %s (reattach: caib workspace exec %s --run %s)\n", req.ID, name, req.ID)
 	err := createRun(ctx, withRunClient, time.Second, func(ctx context.Context, client *buildapiclient.Client) error {
 		_, err := client.BoardCommandWorkspace(ctx, name, req)

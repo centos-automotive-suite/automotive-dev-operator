@@ -20,15 +20,31 @@ var children = struct {
 	waiting map[int]chan syscall.WaitStatus
 }{waiting: map[int]chan syscall.WaitStatus{}}
 
-// startCommand runs /bin/sh -c command in its own session, so the command
-// leads a process group that cancellation can signal as a whole.
-func startCommand(command, dir string, stdin, output *os.File) (int, <-chan syscall.WaitStatus, error) {
-	return startProcess([]string{"/bin/sh", "-c", command}, &syscall.ProcAttr{
+// startCommand starts argv in its own session, so the command leads a process
+// group that can be signalled as a whole, and returns the pipe that carries
+// its output.
+func startCommand(argv []string, dir string) (int, *os.File, <-chan syscall.WaitStatus, error) {
+	stdin, err := os.Open(os.DevNull)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer func() { _ = stdin.Close() }()
+	output, input, err := os.Pipe()
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer func() { _ = input.Close() }()
+	pid, exited, err := startProcess(argv, &syscall.ProcAttr{
 		Dir:   dir,
 		Env:   os.Environ(),
-		Files: []uintptr{stdin.Fd(), output.Fd(), output.Fd()},
+		Files: []uintptr{stdin.Fd(), input.Fd(), input.Fd()},
 		Sys:   &syscall.SysProcAttr{Setsid: true},
 	})
+	if err != nil {
+		_ = output.Close()
+		return 0, nil, nil, err
+	}
+	return pid, output, exited, nil
 }
 
 // startProcess starts argv for the reaping loop to wait for.
