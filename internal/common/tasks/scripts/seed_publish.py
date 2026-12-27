@@ -115,7 +115,7 @@ def shown(url):
 
 
 def own_file(stages, sources):
-    """The first file in the build root that is neither AIB's nor a package from the distro, the target or a shared mirror, or None."""
+    """The first file that makes the build root private, and why it does, or None: any but AIB's own and packages the distro, the target or a shared mirror gives anyone."""
     repos = stock_repos() + [urlsplit(url) for url in shared.split()]
     downloads, aibs_own = (sources[kind]["items"] for kind in ("org.osbuild.curl", "org.osbuild.inline"))
     for name in (name for stage in stages for files in stage.get("inputs", {}).values() for name in files["references"]):
@@ -129,7 +129,7 @@ def own_file(stages, sources):
         if urlsplit(url).query or isinstance(item, dict) and "secrets" in item:
             return f"{shown(url)}, which needs credentials"
         if not any(under(urlsplit(url), repo) for repo in repos):
-            return shown(url)
+            return f"{shown(url)}, from outside the repositories of the distro and target and the mirrors the OperatorConfig shares"
     return None
 
 
@@ -195,8 +195,7 @@ def publish(root, stages, sources):
         return {"result": "AlreadyPublished"}
     own = own_file(stages, sources)
     if own:
-        message = f"the build root holds {own}, from outside the repositories of the distro and target and the mirrors the OperatorConfig shares"
-        return {"result": "Private", "message": message[:MAX_MESSAGE]}
+        return {"result": "Private", "message": f"the build root holds {own}"[:MAX_MESSAGE]}
     with tempfile.TemporaryDirectory(dir=build_dir) as layout:
         os.makedirs(os.path.join(layout, "blobs", "sha256"))
         layer = pack(layout, root)

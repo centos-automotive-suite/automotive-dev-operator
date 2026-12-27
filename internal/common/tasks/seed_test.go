@@ -962,6 +962,36 @@ func TestPrivateSourceHidesCredentials(t *testing.T) {
 	}
 }
 
+// The reason names what is wrong with the file: a package from the distro's own
+// repository that needs credentials is not said to come from elsewhere.
+func TestPrivateReasonSaysWhatIsWrong(t *testing.T) {
+	const pkg = "Packages/mine-1-1.x86_64.rpm"
+	digest := "sha256:" + strings.Repeat("d", 64)
+	for _, tc := range []struct {
+		name, kind string
+		item       any
+		reason     string
+	}{
+		{name: "own repository", kind: "org.osbuild.curl", item: "https://mine.example.com/" + pkg,
+			reason: "https://mine.example.com/" + pkg + ", from outside the repositories of the distro and target and the mirrors the OperatorConfig shares"},
+		{name: "entitled distro repository", kind: "org.osbuild.curl", item: map[string]any{"url": distroRepo + pkg, "secrets": map[string]any{"name": "org.osbuild.rhsm"}},
+			reason: distroRepo + pkg + ", which needs credentials"},
+		{name: "distro repository with a token", kind: "org.osbuild.curl", item: distroRepo + pkg + "?token=s3cr3t",
+			reason: distroRepo + pkg + ", which needs credentials"},
+		{name: "container image", kind: "org.osbuild.skopeo", item: map[string]any{"image": map[string]any{"name": "quay.io/me/app", "digest": digest}},
+			reason: ", which is neither a package nor a file of AIB's"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			build := builtStore(t, seedObject)
+			withFile(t, build, "build", tc.kind, tc.item)
+			message, _ := expectPublication(t, build, false)
+			if reason := strings.TrimPrefix(message, "the build root holds "); !strings.HasSuffix(reason, tc.reason) {
+				t.Errorf("reason = %q, want it to end in %q", reason, tc.reason)
+			}
+		})
+	}
+}
+
 // A cluster may get the distro's packages through a mirror, which AIB does
 // not name. A build cannot tell a mirror from a repository of its own, so
 // only the repositories the OperatorConfig shares count as the distro's: a URL

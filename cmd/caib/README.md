@@ -215,8 +215,9 @@ for the image alone are not in the build root, so they do not matter. A build's
 `status.seed` says whether its build root came from the cache and, if it did
 not, `status.seed.publication` whether the build published its own
 (`Published`) or why not: another build published the same one while it ran
-(`AlreadyPublished`), it holds a package from elsewhere (`Private`), or
-publishing failed (`Failed`, with the reason). Builds that push at the same
+(`AlreadyPublished`), it holds a package from elsewhere or one that needs
+credentials (`Private`), or publishing failed (`Failed`), with the reason in
+`status.seed.publication.message` for both. Builds that push at the same
 moment can all report `Published`, but the tag keeps only the last one's build
 root until a later build adds the others. When the controller cannot read or create
 the `aib-seed` ImageStream, the build runs without the cache and gets a

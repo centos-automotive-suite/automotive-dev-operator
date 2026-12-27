@@ -418,7 +418,8 @@ const (
 	SeedAlreadyPublished SeedPublicationResult = "AlreadyPublished"
 	// SeedPrivate means the build root holds a package from outside the
 	// distro's and target's repositories and the mirrors the OperatorConfig
-	// shares, so it is not shared. Packages of the image alone do not count.
+	// shares, or one that needs credentials, so it is not shared. Packages of
+	// the image alone do not count.
 	SeedPrivate SeedPublicationResult = "Private"
 	// SeedPublishFailed means the build could not publish its build root. The
 	// image was built all the same.
