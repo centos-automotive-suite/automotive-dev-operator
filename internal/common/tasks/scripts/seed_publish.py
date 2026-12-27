@@ -13,7 +13,9 @@ trees of osbuild's build pipeline, each as a layer of its own. No other tree
 is ever published. A build adds its build root to those the tag holds when it
 pushes; past MAX_BUILD_ROOTS the least recently published go. Those the seed
 keeps come first, in their order, and stay the layers they are, so the
-registry and the nodes that pulled them keep them.
+registry and the nodes that pulled them keep them. A build that was given no
+seed, and finds a tag last published to before it started, found an expired
+one: it keeps none of its build roots.
 
 A seed is shared by every build of its tag, so it holds only packages from
 the repositories the distro and target define, as a reference compose, which
@@ -76,8 +78,16 @@ def kept_layers(root):
             return []
         raise
     layers = {layer["annotations"][BUILD_ROOT]: layer for layer in seed["layers"] if BUILD_ROOT in layer.get("annotations", {})}
-    if root in layers and seed["annotations"][PUBLISHED] >= timestamp(int(started)):
-        return None
+    if not layers:
+        # An image that is no seed may lack the date, too.
+        return []
+    if seed["annotations"][PUBLISHED] >= timestamp(int(started)):
+        if root in layers:
+            return None
+    elif not mount:
+        # The build was given no seed although the tag had one, so the tag had
+        # expired. Its build roots would count as new in the image it gets now.
+        return []
     layers.pop(root, None)
     return list(layers.values())[1 - MAX_BUILD_ROOTS:]
 

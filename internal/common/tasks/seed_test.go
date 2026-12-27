@@ -690,9 +690,10 @@ func TestPublishSeedKeepsTheNewestBuildRoots(t *testing.T) {
 // holds when it pushes, not to the seed it started from, and drops no build
 // root that another build published meanwhile. It publishes nothing when the
 // tag got its own build root while it ran, and only packs it when the tag
-// lacks it. A build root published before the build started does not count:
-// the build would have been given that seed had it not expired, so it
-// publishes the tag's next one.
+// lacks it. A build that was given no seed and finds a tag last published to
+// before it started found an expired one: it starts the tag anew and keeps none
+// of its build roots, but still those another build publishes meanwhile. A build
+// that was given a seed keeps the others whatever the tag's age.
 func TestPublishSeedAddsToTheTagAsItIs(t *testing.T) {
 	const own = seedObject
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
@@ -707,15 +708,29 @@ func TestPublishSeedAddsToTheTagAsItIs(t *testing.T) {
 		}
 		return registry.read(t, "tag")
 	}
+	// old is the same image, published before the build started.
+	old := func(digest string) string {
+		var image map[string]any
+		if err := json.Unmarshal([]byte(registry.blob(t, digest)), &image); err != nil {
+			t.Fatal(err)
+		}
+		image["annotations"].(map[string]any)["org.opencontainers.image.created"] = time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
+		data, err := json.Marshal(image)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return registry.add(t, string(data))
+	}
 	onlyA, onlyB, both, ownToo, onlyOwn := seeded(a), seeded(b), seeded(a, b), seeded(a, own), seeded(own)
 	noSeed := registry.add(t, `{"schemaVersion":2,"layers":[{"digest":"sha256:cc","size":2}]}`)
-	later := "BUILD_START_TIME=" + strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	for _, tc := range []struct {
 		name string
+		// given is whether the build was given a seed, which lacked its build
+		// root.
+		given bool
 		// tag is the image the tag names when the build ends, and moves the
 		// one another build has it name while this build packs.
 		tag, moves string
-		env        []string
 		packed     bool
 		// want is the build roots the tag holds after the build published, or
 		// nil when it has nothing to publish.
@@ -727,13 +742,25 @@ func TestPublishSeedAddsToTheTagAsItIs(t *testing.T) {
 		{name: "another build published the first while this one packed", moves: onlyB, packed: true, want: []string{b, own}},
 		{name: "own build root", tag: ownToo},
 		{name: "another build published the own while this one packed", tag: onlyA, moves: ownToo, packed: true},
-		{name: "own build root, expired", tag: onlyOwn, env: []string{later}, packed: true, want: []string{own}},
-		{name: "own build root and another, expired", tag: ownToo, env: []string{later}, packed: true, want: []string{a, own}},
+		{name: "own build root, expired", tag: old(onlyOwn), packed: true, want: []string{own}},
+		{name: "own build root and another, expired", tag: old(ownToo), packed: true, want: []string{own}},
+		{name: "another build root, expired", tag: old(onlyA), packed: true, want: []string{own}},
+		{name: "another build published to the expired tag while this one packed", tag: old(onlyA), moves: onlyB, packed: true, want: []string{b, own}},
+		{name: "given a seed, another build root", given: true, tag: onlyA, packed: true, want: []string{a, own}},
+		{name: "given a seed, own build root", given: true, tag: ownToo},
+		{name: "given a seed, another build root from before the start", given: true, tag: old(onlyA), packed: true, want: []string{a, own}},
+		// Published after the controller chose the seed.
+		{name: "given a seed, own build root from before the start", given: true, tag: old(ownToo), packed: true, want: []string{a, own}},
 		{name: "an image that is no seed", tag: noSeed, packed: true, want: []string{own}},
+		{name: "given a seed, an image that is no seed", given: true, tag: noSeed, packed: true, want: []string{own}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registry.point(t, tc.tag)
-			report, log := registry.publish(t, builtStore(t, own), "", append(tc.env, "TEST_TAG_MOVES="+tc.moves)...)
+			mount := ""
+			if tc.given {
+				mount = t.TempDir()
+			}
+			report, log := registry.publish(t, builtStore(t, own), mount, "TEST_TAG_MOVES="+tc.moves)
 			if packed := exists(t, filepath.Join(registry.dir, "packed")); packed != tc.packed {
 				t.Errorf("packed the build root: %t, want %t", packed, tc.packed)
 			}

@@ -226,10 +226,10 @@ API, builds run without the cache and get no event. Set
 `OperatorConfig.spec.osBuilds.sharedBuildCache.enabled` to `false` to
 turn the cache off. A cache tag expires `sharedBuildCache.ttl` (default `720h`;
 `0` disables expiry) after the last build published to it. The next build then
-makes its build root anew and publishes it, and the controller removes a tag
-that no build publishes to again a day later. A build whose build root holds
-packages from a mirror publishes it only when the mirror is listed in
-`sharedBuildCache.repositories`, for example
+makes its build root anew and publishes it without the expired ones, and the
+controller removes a tag that no build publishes to again a day later. A build
+whose build root holds packages from a mirror publishes it only when the mirror
+is listed in `sharedBuildCache.repositories`, for example
 `["https://mirror.example.com/autosd/"]`: a build cannot tell a mirror from a
 repository of its own, so only the cluster's admin can vouch for one. Taking a
 mirror off the list does not remove its packages from the cache: to do that,
