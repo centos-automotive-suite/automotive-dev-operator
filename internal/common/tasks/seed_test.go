@@ -566,7 +566,10 @@ func (r seedRegistry) publish(t *testing.T, build, mount string, env ...string) 
 		t.Fatal(err)
 	}
 	log := runSeedScript(t, `log_elapsed() { :; }
-create_service_account_auth() { printf 'credentials for %s' "$1" > "$2"; }
+create_service_account_auth() {
+  [ -z "$TEST_AUTH_ERROR" ] || { echo "$TEST_AUTH_ERROR" >&2; return 1; }
+  printf 'credentials for %s' "$1" > "$2"
+}
 SEED_OUTCOME=null
 publish_seed
 printf '%s' "$SEED_OUTCOME" > "$TEST_REGISTRY/report"`, append([]string{
@@ -805,6 +808,42 @@ func TestPublishSeedFailureOnlyWarns(t *testing.T) {
 				t.Errorf("packed the build root: %t, want %t; pushed %q, want nothing", packed, tc.packed, registry.read(t, "tag"))
 			}
 		})
+	}
+}
+
+// The shell sets up the registry's credentials, and a command that fails there
+// would end the build. Without them, as when /tmp is full, a build still
+// reports a hit, which takes no registry, and otherwise that publishing failed.
+func TestPublishSeedWithoutCredentialsOnlyWarns(t *testing.T) {
+	for setup, env := range map[string]string{
+		"no file for them":       "BASH_FUNC_mktemp%%=() { echo 'No space left on device' >&2; return 1; }",
+		"they cannot be written": "TEST_AUTH_ERROR=No space left on device",
+	} {
+		for _, tc := range []struct {
+			name, mount         string
+			result, publication string
+		}{
+			{name: "hit", mount: makeSeed(t), result: "Hit"},
+			{name: "miss", mount: t.TempDir(), result: "Miss", publication: "Failed"},
+			{name: "no seed", publication: "Failed"},
+		} {
+			t.Run(setup+"/"+tc.name, func(t *testing.T) {
+				registry := newSeedRegistry(t)
+				report, log := registry.publish(t, builtStore(t, seedObject), tc.mount, env)
+				if report.Result != tc.result || report.Publication.Result != tc.publication {
+					t.Errorf("report = %+v, want result %q and publication %q\n%s", report, tc.result, tc.publication, log)
+				}
+				if tc.publication != "" && !strings.HasSuffix(report.Publication.Message, "unauthorized: no credentials") {
+					t.Errorf("message = %q, want the registry's refusal", report.Publication.Message)
+				}
+				if !strings.Contains(log, "No space left on device") || !strings.Contains(log, "WARNING: ") {
+					t.Errorf("the build does not warn what went wrong:\n%s", log)
+				}
+				if tag := registry.read(t, "tag"); tag != "" {
+					t.Errorf("pushed %q, want nothing", tag)
+				}
+			})
+		}
 	}
 }
 

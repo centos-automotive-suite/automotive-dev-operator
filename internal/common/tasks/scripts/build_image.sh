@@ -427,8 +427,10 @@ publish_seed() {
   [ -n "$SEED_PUBLISH_REF" ] || return 0
   local start auth_file
   start=$(date +%s)
-  auth_file=$(mktemp /tmp/seed-auth.XXXXXX)
-  create_service_account_auth "${SEED_PUBLISH_REF%%/*}" "$auth_file"
+  # A hit takes no credentials to report. Without them publishing fails, and the report says so.
+  if ! auth_file=$(mktemp /tmp/seed-auth.XXXXXX) || ! create_service_account_auth "${SEED_PUBLISH_REF%%/*}" "$auth_file"; then
+    echo "WARNING: could not set up the credentials to publish the build root with"
+  fi
   SEED_OUTCOME=$(REGISTRY_AUTH_FILE="$auth_file" python3 "$TASK_SCRIPTS_DIR/seed_publish.py" "$BUILD_DIR" "${SEED_REF:+$SEED_PATH}" \
     "$SEED_PUBLISH_REF" "$SEED_REPOSITORIES" "$DISTRO" "$TARGET" "$ARCH" "$BUILD_START_TIME") \
     || echo "WARNING: could not report what became of the seed"
