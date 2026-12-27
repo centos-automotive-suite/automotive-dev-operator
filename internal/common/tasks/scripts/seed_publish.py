@@ -2,20 +2,21 @@
 
 Arguments: the build directory, the mount of the seed the build was given
 ("" for none), the seed's tag, the mirrors the OperatorConfig shares,
-separated by spaces, the build's distro, target and architecture, and when it
-started, in seconds since the epoch. Prints a report in the shape of the
-ImageBuild's status.seed, as JSON: whether the seed held the build root, for a
-build that was given one, and, unless it did, what came of publishing it. The
-image is built by now, so a failure is a warning and part of the report.
+separated by spaces, the build's distro, target and architecture, and how long
+a tag lasts after the last build published to it, in seconds (0 for ever).
+Prints a report in the shape of the ImageBuild's status.seed, as JSON: whether
+the seed held the build root, for a build that was given one, and, unless it
+did, what came of publishing it. The image is built by now, so a failure is a
+warning and part of the report.
 
 A seed is an OCI image that lays out an osbuild store of build roots, the
 trees of osbuild's build pipeline, each as a layer of its own. No other tree
 is ever published. A build adds its build root to those the tag holds when it
 pushes; past MAX_BUILD_ROOTS the least recently published go. Those the seed
 keeps come first, in their order, and stay the layers they are, so the
-registry and the nodes that pulled them keep them. A build that was given no
-seed, and finds a tag last published to before it started, found an expired
-one: it keeps none of its build roots.
+registry and the nodes that pulled them keep them. An expired tag counts as
+empty: the controller gives its seed to no build, and publishing its build
+roots again would make them last another TTL.
 
 A seed is shared by every build of its tag, so it holds only packages from
 the repositories the distro and target define, as a reference compose, which
@@ -53,7 +54,7 @@ BUILD_ROOT = "automotive.sdv.cloud.redhat.com/build-root"
 DIFF_ID = "automotive.sdv.cloud.redhat.com/diff-id"
 PUBLISHED = "org.opencontainers.image.created"
 
-build_dir, mount, tag, shared, distro, target, arch, started = sys.argv[1:]
+build_dir, mount, tag, shared, distro, target, arch, ttl = sys.argv[1:]
 
 
 def timestamp(seconds=None):
@@ -69,7 +70,7 @@ def skopeo(*args):
 
 
 def kept_layers(root):
-    """The layers of the tag's other build roots, or None if another build published this one since this build started."""
+    """The layers of the tag's other build roots, or None if it has this one. An expired tag counts as empty."""
     try:
         seed = json.loads(skopeo("inspect", "--raw", "docker://" + tag))
     except RuntimeError as error:
@@ -81,14 +82,11 @@ def kept_layers(root):
     if not layers:
         # An image that is no seed may lack the date, too.
         return []
-    if seed["annotations"][PUBLISHED] >= timestamp(int(started)):
-        if root in layers:
-            return None
-    elif not mount:
-        # The build was given no seed although the tag had one, so the tag had
-        # expired. Its build roots would count as new in the image it gets now.
+    # The controller's rule, seed.Expired in internal/common/seed.
+    if float(ttl) and seed["annotations"][PUBLISHED] < timestamp(time.time() - float(ttl)):
         return []
-    layers.pop(root, None)
+    if root in layers:
+        return None
     return list(layers.values())[1 - MAX_BUILD_ROOTS:]
 
 

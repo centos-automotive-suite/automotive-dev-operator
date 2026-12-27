@@ -886,6 +886,15 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 					},
 				},
 				{
+					Name:        "seed-ttl",
+					Type:        tektonv1.ParamTypeString,
+					Description: "Seconds a seed's tag lasts after the last build published to it, or 0 for ever",
+					Default: &tektonv1.ParamValue{
+						Type:      tektonv1.ParamTypeString,
+						StringVal: "0",
+					},
+				},
+				{
 					Name:        "yq-helper-image",
 					Type:        tektonv1.ParamTypeString,
 					Description: "Container image for yq helper steps",
@@ -1047,6 +1056,7 @@ func GenerateBuildAutomotiveImageTask(namespace string, buildConfig *BuildConfig
 						taskParamEnvVar("SEED_REF", "seed-ref"),
 						taskParamEnvVar("SEED_PUBLISH_REF", "seed-publish-ref"),
 						taskParamEnvVar("SEED_REPOSITORIES", "seed-repositories"),
+						taskParamEnvVar("SEED_TTL", "seed-ttl"),
 						corev1.EnvVar{Name: "SEED_PATH", Value: SeedMountPath},
 						taskScriptsDirEnv(),
 						taskParamEnvVar("HERMETO_IMAGE", "hermeto-image"),
@@ -1688,6 +1698,15 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 					},
 				},
 				{
+					Name:        "seed-ttl",
+					Type:        tektonv1.ParamTypeString,
+					Description: "Seconds a seed's tag lasts after the last build published to it, or 0 for ever",
+					Default: &tektonv1.ParamValue{
+						Type:      tektonv1.ParamTypeString,
+						StringVal: "0",
+					},
+				},
+				{
 					Name:        "custom-defines",
 					Type:        tektonv1.ParamTypeString,
 					Description: "Newline-separated custom build definitions (key=value pairs)",
@@ -1785,7 +1804,7 @@ func GenerateTektonPipeline(name, namespace string, buildConfig *BuildConfig) *t
 								"export-oci", "builder-image", "cluster-registry-route",
 								"container-ref", "rebuild-builder", "builder-cache-policy", "use-persistent-cache",
 								"yq-helper-image", "hermeto-image", "oci-repo-image", "hermeto-prefetch", "resolve-only", "secure-build", "reproducible", "restore-sources-ref", "insecure-registry",
-								"seed-ref", "seed-publish-ref", "seed-repositories",
+								"seed-ref", "seed-publish-ref", "seed-repositories", "seed-ttl",
 							),
 							traceIDPipelineParam(),
 						)...,

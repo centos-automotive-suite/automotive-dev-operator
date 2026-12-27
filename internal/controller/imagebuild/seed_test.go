@@ -283,12 +283,14 @@ func TestAdoptedPipelineRunIsRecordedWhole(t *testing.T) {
 }
 
 // The shared build cache only makes builds faster: when its ImageStream cannot
-// be read or created, the build runs without it and an event says why.
+// be read or created, or its TTL is no duration, the build runs without it and
+// an event says why.
 func TestBuildRunsWithoutAnUnreachableCache(t *testing.T) {
 	streams := schema.GroupResource{Group: "image.openshift.io", Resource: "imagestreams"}
 	for _, tc := range []struct {
 		name  string
 		funcs interceptor.Funcs
+		ttl   string
 		cause string
 	}{
 		{name: "unreadable", cause: "etcd is down", funcs: interceptor.Funcs{
@@ -307,12 +309,22 @@ func TestBuildRunsWithoutAnUnreachableCache(t *testing.T) {
 				return c.Create(ctx, obj, opts...)
 			},
 		}},
+		// It matches the pattern of the CRD.
+		{name: "TTL too long for a duration", ttl: "9999999h", cause: "invalid sharedBuildCache.ttl"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			build := seedTestBuild()
 			build.Spec.AIB.Manifest = "name: test\n"
 			build.Status.Phase = phaseBuilding
 			r, recorder := seedRunReconciler(build, tc.funcs)
+			config := &automotivev1alpha1.OperatorConfig{}
+			if err := r.Get(t.Context(), types.NamespacedName{Namespace: controllerutils.OperatorNamespace(), Name: "config"}, config); err != nil {
+				t.Fatal(err)
+			}
+			config.Spec.OSBuilds.SharedBuildCache = &automotivev1alpha1.SharedBuildCacheConfig{Enabled: true, TTL: tc.ttl}
+			if err := r.Update(t.Context(), config); err != nil {
+				t.Fatal(err)
+			}
 			if err := r.createBuildPipelineRun(t.Context(), build); err != nil {
 				t.Fatalf("the build did not start: %v", err)
 			}
@@ -363,6 +375,46 @@ func TestPipelineRunPassesTheSharedRepositories(t *testing.T) {
 			}
 			if got := planParamValues(run)["seed-repositories"]; got != tc.want {
 				t.Fatalf("seed-repositories = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A build that may publish learns how long a tag lasts, in seconds, to tell by
+// itself whether the tag has expired by then. A TTL below a second is not 0,
+// which turns expiry off. A build without a seed needs no TTL, so an invalid
+// one does not stop it.
+func TestPipelineRunPassesTheCacheTTL(t *testing.T) {
+	publishing := &automotivev1alpha1.BuildSeedStatus{Tag: "t", Result: automotivev1alpha1.SeedUnavailable}
+	for _, tc := range []struct {
+		name, ttl string
+		seed      *automotivev1alpha1.BuildSeedStatus
+		want      string
+		wantErr   bool
+	}{
+		{name: "default", seed: publishing, want: "2592000"},
+		{name: "set", ttl: "168h", seed: publishing, want: "604800"},
+		{name: "below a second", ttl: "500ms", seed: publishing, want: "0.5"},
+		{name: "expiry off", ttl: "0", seed: publishing, want: "0"},
+		{name: "invalid", ttl: "30 days", seed: publishing, wantErr: true},
+		{name: "no seed"},
+		{name: "no seed, invalid", ttl: "30 days"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := &automotivev1alpha1.OperatorConfig{Spec: automotivev1alpha1.OperatorConfigSpec{OSBuilds: &automotivev1alpha1.OSBuildsConfig{
+				SharedBuildCache: &automotivev1alpha1.SharedBuildCacheConfig{Enabled: true, TTL: tc.ttl},
+			}}}
+			run, err := newPipelineRun(pipelineRunInputs{
+				build: seedTestBuild(), operatorConfig: config, buildConfig: buildConfigFromOperatorConfig(config), exportFormat: "qcow2", seed: tc.seed,
+			})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("plan: %v, want an error: %t", err, tc.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if got := planParamValues(run)["seed-ttl"]; got != tc.want {
+				t.Fatalf("seed-ttl = %q, want %q", got, tc.want)
 			}
 		})
 	}

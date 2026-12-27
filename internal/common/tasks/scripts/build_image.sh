@@ -20,7 +20,7 @@ BUILD_START_TIME=$(date +%s)
 : "${CONTAINER_PUSH:=}"
 : "${CONTAINER_REF:=}"
 : "${RESTORE_SOURCES_REF:=}"
-: "${SEED_REF:=}" "${SEED_PUBLISH_REF:=}" "${SEED_PATH:=}" "${SEED_REPOSITORIES:=}"
+: "${SEED_REF:=}" "${SEED_PUBLISH_REF:=}" "${SEED_PATH:=}" "${SEED_REPOSITORIES:=}" "${SEED_TTL:=}"
 : "${EXPORT_FORMAT:=}"
 : "${HERMETO_PREFETCH:=false}"
 : "${RESOLVE_ONLY:=false}"
@@ -432,7 +432,7 @@ publish_seed() {
     echo "WARNING: could not set up the credentials to publish the build root with"
   fi
   SEED_OUTCOME=$(REGISTRY_AUTH_FILE="$auth_file" python3 "$TASK_SCRIPTS_DIR/seed_publish.py" "$BUILD_DIR" "${SEED_REF:+$SEED_PATH}" \
-    "$SEED_PUBLISH_REF" "$SEED_REPOSITORIES" "$DISTRO" "$TARGET" "$ARCH" "$BUILD_START_TIME") \
+    "$SEED_PUBLISH_REF" "$SEED_REPOSITORIES" "$DISTRO" "$TARGET" "$ARCH" "$SEED_TTL") \
     || echo "WARNING: could not report what became of the seed"
   rm -f "$auth_file"
   log_elapsed "Seed publication" "$start"

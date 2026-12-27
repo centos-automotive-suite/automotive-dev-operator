@@ -50,6 +50,7 @@ func TestBuildStepMountsTheSeedReadOnly(t *testing.T) {
 			{"SEED_REF", taskParamEnvVar("SEED_REF", "seed-ref").Value},
 			{"SEED_PUBLISH_REF", taskParamEnvVar("SEED_PUBLISH_REF", "seed-publish-ref").Value},
 			{"SEED_REPOSITORIES", taskParamEnvVar("SEED_REPOSITORIES", "seed-repositories").Value},
+			{"SEED_TTL", taskParamEnvVar("SEED_TTL", "seed-ttl").Value},
 			{"TASK_SCRIPTS_DIR", "/ado-operator/task-scripts"},
 		} {
 			if !slices.ContainsFunc(step.Env, func(env corev1.EnvVar) bool { return env.Name == want.name && env.Value == want.value }) {
@@ -60,17 +61,16 @@ func TestBuildStepMountsTheSeedReadOnly(t *testing.T) {
 	if !slices.Equal(mountedBy, []string{PipelineTaskBuildImage}) {
 		t.Fatalf("seed mounted by steps %v, want only %s", mountedBy, PipelineTaskBuildImage)
 	}
-	for _, name := range []string{"seed-ref", "seed-publish-ref", "seed-repositories"} {
-		if !slices.ContainsFunc(task.Spec.Params, func(p tektonv1.ParamSpec) bool {
-			return p.Name == name && p.Default != nil && p.Default.StringVal == ""
-		}) {
-			t.Errorf("task does not declare %s with an empty default", name)
-		}
-	}
 	pipeline := GenerateTektonPipeline("automotive-build-pipeline", "test-ns", &BuildConfig{})
-	for _, name := range []string{"seed-ref", "seed-publish-ref", "seed-repositories"} {
-		if !slices.ContainsFunc(pipeline.Spec.Params, func(p tektonv1.ParamSpec) bool { return p.Name == name }) {
-			t.Errorf("pipeline does not declare %s", name)
+	for name, value := range map[string]string{"seed-ref": "", "seed-publish-ref": "", "seed-repositories": "", "seed-ttl": "0"} {
+		declared := func(p tektonv1.ParamSpec) bool {
+			return p.Name == name && p.Default != nil && p.Default.StringVal == value
+		}
+		if !slices.ContainsFunc(task.Spec.Params, declared) {
+			t.Errorf("task does not declare %s with default %q", name, value)
+		}
+		if !slices.ContainsFunc(pipeline.Spec.Params, declared) {
+			t.Errorf("pipeline does not declare %s with default %q", name, value)
 		}
 		passed := false
 		for _, pipelineTask := range pipeline.Spec.Tasks {
@@ -548,8 +548,7 @@ const seedRepo = "registry/builds/aib-seed"
 
 // publish runs a build's last seed step, once osbuild ran in build, with the
 // seed the build was given at mount, or "" for none. It returns what the build
-// reports and logs. The build started an hour ago, so what a test published
-// before, it published while the build ran.
+// reports and logs. A tag expires a day after the last build published to it.
 func (r seedRegistry) publish(t *testing.T, build, mount string, env ...string) (seedReport, string) {
 	t.Helper()
 	for _, name := range []string{"packed", "pushed", "auth"} {
@@ -573,9 +572,8 @@ create_service_account_auth() {
 SEED_OUTCOME=null
 publish_seed
 printf '%s' "$SEED_OUTCOME" > "$TEST_REGISTRY/report"`, append([]string{
-		"SEED_PUBLISH_REF=" + seedRepo + ":autosd-amd64-traditional-71077049", "SEED_REF=" + ref, "SEED_PATH=" + mount, "SEED_REPOSITORIES=",
-		"BUILD_DIR=" + build, "BUILD_START_TIME=" + strconv.FormatInt(time.Now().Add(-time.Hour).Unix(), 10),
-		"DISTRO=autosd", "TARGET=rpi4", "ARCH=x86_64", "TEST_REGISTRY=" + r.dir, "PATH=" + fakeTools(t) + ":" + os.Getenv("PATH")}, env...)...)
+		"SEED_PUBLISH_REF=" + seedRepo + ":autosd-amd64-traditional-71077049", "SEED_REF=" + ref, "SEED_PATH=" + mount, "SEED_REPOSITORIES=", "SEED_TTL=86400",
+		"BUILD_DIR=" + build, "DISTRO=autosd", "TARGET=rpi4", "ARCH=x86_64", "TEST_REGISTRY=" + r.dir, "PATH=" + fakeTools(t) + ":" + os.Getenv("PATH")}, env...)...)
 	var report seedReport
 	if raw := r.read(t, "report"); json.Unmarshal([]byte(raw), &report) != nil {
 		t.Fatalf("seed report %q\n%s", raw, log)
@@ -689,11 +687,10 @@ func TestPublishSeedKeepsTheNewestBuildRoots(t *testing.T) {
 // Builds of one tag run at the same time, so a build adds to what the tag
 // holds when it pushes, not to the seed it started from, and drops no build
 // root that another build published meanwhile. It publishes nothing when the
-// tag got its own build root while it ran, and only packs it when the tag
-// lacks it. A build that was given no seed and finds a tag last published to
-// before it started found an expired one: it starts the tag anew and keeps none
-// of its build roots, but still those another build publishes meanwhile. A build
-// that was given a seed keeps the others whatever the tag's age.
+// tag has its own build root by then, and only packs it when the tag lacks it.
+// An expired tag, which no build is given, counts as empty: its next seed
+// keeps none of its build roots. Only the tag's age when the build publishes
+// counts, not whether the build was given a seed.
 func TestPublishSeedAddsToTheTagAsItIs(t *testing.T) {
 	const own = seedObject
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
@@ -708,19 +705,20 @@ func TestPublishSeedAddsToTheTagAsItIs(t *testing.T) {
 		}
 		return registry.read(t, "tag")
 	}
-	// old is the same image, published before the build started.
-	old := func(digest string) string {
+	// aged is the same image, published that long ago.
+	aged := func(digest string, age time.Duration) string {
 		var image map[string]any
 		if err := json.Unmarshal([]byte(registry.blob(t, digest)), &image); err != nil {
 			t.Fatal(err)
 		}
-		image["annotations"].(map[string]any)["org.opencontainers.image.created"] = time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
+		image["annotations"].(map[string]any)["org.opencontainers.image.created"] = time.Now().Add(-age).UTC().Format(time.RFC3339)
 		data, err := json.Marshal(image)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return registry.add(t, string(data))
 	}
+	expired := func(digest string) string { return aged(digest, 25*time.Hour) }
 	onlyA, onlyB, both, ownToo, onlyOwn := seeded(a), seeded(b), seeded(a, b), seeded(a, own), seeded(own)
 	noSeed := registry.add(t, `{"schemaVersion":2,"layers":[{"digest":"sha256:cc","size":2}]}`)
 	for _, tc := range []struct {
@@ -731,6 +729,7 @@ func TestPublishSeedAddsToTheTagAsItIs(t *testing.T) {
 		// tag is the image the tag names when the build ends, and moves the
 		// one another build has it name while this build packs.
 		tag, moves string
+		env        []string
 		packed     bool
 		// want is the build roots the tag holds after the build published, or
 		// nil when it has nothing to publish.
@@ -740,19 +739,22 @@ func TestPublishSeedAddsToTheTagAsItIs(t *testing.T) {
 		{name: "another build root", tag: onlyA, packed: true, want: []string{a, own}},
 		{name: "another build published while this one packed", tag: onlyA, moves: both, packed: true, want: []string{a, b, own}},
 		{name: "another build published the first while this one packed", moves: onlyB, packed: true, want: []string{b, own}},
-		{name: "own build root", tag: ownToo},
+		{name: "own build root", tag: onlyOwn},
+		{name: "own build root and another", tag: ownToo},
+		// As when another build published after the controller found no seed to
+		// give this one, which then waited.
+		{name: "another build root from hours ago", tag: aged(onlyA, 23*time.Hour), packed: true, want: []string{a, own}},
+		{name: "own build root and another from hours ago", tag: aged(ownToo, 23*time.Hour)},
 		{name: "another build published the own while this one packed", tag: onlyA, moves: ownToo, packed: true},
-		{name: "own build root, expired", tag: old(onlyOwn), packed: true, want: []string{own}},
-		{name: "own build root and another, expired", tag: old(ownToo), packed: true, want: []string{own}},
-		{name: "another build root, expired", tag: old(onlyA), packed: true, want: []string{own}},
-		{name: "another build published to the expired tag while this one packed", tag: old(onlyA), moves: onlyB, packed: true, want: []string{b, own}},
-		{name: "given a seed, another build root", given: true, tag: onlyA, packed: true, want: []string{a, own}},
-		{name: "given a seed, own build root", given: true, tag: ownToo},
-		{name: "given a seed, another build root from before the start", given: true, tag: old(onlyA), packed: true, want: []string{a, own}},
-		// Published after the controller chose the seed.
-		{name: "given a seed, own build root from before the start", given: true, tag: old(ownToo), packed: true, want: []string{a, own}},
+		{name: "own build root, expired", tag: expired(onlyOwn), packed: true, want: []string{own}},
+		{name: "own build root and another, expired", tag: expired(ownToo), packed: true, want: []string{own}},
+		{name: "another build root, expired", tag: expired(onlyA), packed: true, want: []string{own}},
+		{name: "another build root, expired after the build was given the seed", given: true, tag: expired(onlyA), packed: true, want: []string{own}},
+		{name: "another build published to the expired tag while this one packed", tag: expired(onlyA), moves: onlyB, packed: true, want: []string{b, own}},
+		{name: "a TTL below a second", tag: aged(onlyA, time.Hour), env: []string{"SEED_TTL=0.5"}, packed: true, want: []string{own}},
+		{name: "another build root, expiry off", tag: expired(onlyA), env: []string{"SEED_TTL=0"}, packed: true, want: []string{a, own}},
+		{name: "own build root and another, expiry off", tag: expired(ownToo), env: []string{"SEED_TTL=0"}},
 		{name: "an image that is no seed", tag: noSeed, packed: true, want: []string{own}},
-		{name: "given a seed, an image that is no seed", given: true, tag: noSeed, packed: true, want: []string{own}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registry.point(t, tc.tag)
@@ -760,7 +762,7 @@ func TestPublishSeedAddsToTheTagAsItIs(t *testing.T) {
 			if tc.given {
 				mount = t.TempDir()
 			}
-			report, log := registry.publish(t, builtStore(t, own), mount, "TEST_TAG_MOVES="+tc.moves)
+			report, log := registry.publish(t, builtStore(t, own), mount, append(tc.env, "TEST_TAG_MOVES="+tc.moves)...)
 			if packed := exists(t, filepath.Join(registry.dir, "packed")); packed != tc.packed {
 				t.Errorf("packed the build root: %t, want %t", packed, tc.packed)
 			}

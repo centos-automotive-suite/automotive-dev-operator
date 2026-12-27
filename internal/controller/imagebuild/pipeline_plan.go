@@ -55,7 +55,11 @@ type pipelineRunInputs struct {
 func newPipelineRun(in pipelineRunInputs) (*tektonv1.PipelineRun, error) {
 	params := baseParams(in.build, in.operatorConfig, in.exportFormat, in.extraArgs, in.buildConfig)
 	params = append(params, registryParams(in.build, in.registryRoute)...)
-	params = append(params, seedParams(in.build.Namespace, in.seed, in.operatorConfig.Spec.OSBuilds.GetSharedBuildCacheRepositories())...)
+	fromSeed, err := seedParams(in.build.Namespace, in.seed, in.operatorConfig.Spec.OSBuilds)
+	if err != nil {
+		return nil, err
+	}
+	params = append(params, fromSeed...)
 	if in.flash != nil {
 		params = append(params, flashParams(in.build, in.operatorConfig, in.flash)...)
 	}

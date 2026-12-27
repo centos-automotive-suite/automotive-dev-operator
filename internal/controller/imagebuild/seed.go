@@ -3,6 +3,7 @@ package imagebuild
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -77,18 +78,26 @@ func seedMount(status *automotivev1alpha1.BuildSeedStatus) string {
 }
 
 // seedParams pass the build's seed to the build task: the image it mounts,
-// the tag it publishes to and the mirrors whose packages it may publish.
-func seedParams(namespace string, status *automotivev1alpha1.BuildSeedStatus, repositories []string) []tektonv1.Param {
-	publish, shared := "", ""
+// the tag it publishes to, the mirrors whose packages it may publish and how
+// many seconds the tag lasts.
+func seedParams(namespace string, status *automotivev1alpha1.BuildSeedStatus, config *automotivev1alpha1.OSBuildsConfig) ([]tektonv1.Param, error) {
+	publish, shared, seconds := "", "", ""
 	if status != nil {
+		ttl, err := config.GetSharedBuildCacheTTL()
+		if err != nil {
+			return nil, err
+		}
 		publish = seed.Repository(namespace) + ":" + status.Tag
-		shared = strings.Join(repositories, " ")
+		shared = strings.Join(config.GetSharedBuildCacheRepositories(), " ")
+		// Fractions kept: a TTL below a second is not 0, which turns expiry off.
+		seconds = strconv.FormatFloat(ttl.Seconds(), 'f', -1, 64)
 	}
 	return []tektonv1.Param{
 		stringParam("seed-ref", seedMount(status)),
 		stringParam("seed-publish-ref", publish),
 		stringParam("seed-repositories", shared),
-	}
+		stringParam("seed-ttl", seconds),
+	}, nil
 }
 
 // seedFromParams is the seed that seedParams passed to a run, or nil for none.
