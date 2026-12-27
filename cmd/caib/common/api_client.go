@@ -91,12 +91,10 @@ func CreateBuildAPIClient(serverURL string, authToken *string, insecureSkipTLS b
 	return buildapiclient.New(serverURL, opts...)
 }
 
-// ExecuteWithReauth executes an API call and, when the server rejects the
-// credential with 401, retries with a different credential. A token the server
-// has already rejected is never sent again: the local OIDC cache can hold a
-// token that is unexpired but no longer accepted, and retrying it would only
-// repeat the failure. Recovery tries the kubeconfig token first, then a token
-// from re-authentication, and gives up after those bounded attempts.
+// ExecuteWithReauth executes an API call and, on a 401, retries with a token
+// from re-authentication and then with the kubeconfig token. A token the server
+// has already rejected is skipped: a cached OIDC token can be unexpired and still
+// refused, and re-authentication hands that same token back.
 func ExecuteWithReauth(
 	serverURL string,
 	authToken *string,
@@ -108,71 +106,59 @@ func ExecuteWithReauth(
 	if authToken != nil {
 		currentToken = strings.TrimSpace(*authToken)
 	}
-	clientToken := ""
 	setToken := func(token string) {
 		currentToken = strings.TrimSpace(token)
-		clientToken = currentToken
 		if authToken != nil {
 			*authToken = currentToken
 		}
 	}
 
-	attempted := make(map[string]bool)
-	runWithToken := func(token string) error {
-		setToken(token)
-		attempted[currentToken] = true
-		client, err := CreateBuildAPIClient(serverURL, &clientToken, insecureSkipTLS)
+	runWithFreshClient := func() error {
+		client, err := CreateBuildAPIClient(serverURL, authToken, insecureSkipTLS)
 		if err != nil {
 			return err
+		}
+		if authToken != nil {
+			currentToken = strings.TrimSpace(*authToken)
 		}
 		return fn(client)
 	}
 
-	resolvedToken, err := ResolveAuthToken(serverURL, &currentToken, insecureSkipTLS)
-	if err != nil {
-		return err
-	}
-	err = runWithToken(resolvedToken)
+	err := runWithFreshClient()
 	if err == nil {
 		return nil
 	}
 	if !auth.IsAuthError(err) {
 		return err
 	}
-	lastErr := err
-
-	// A cached OIDC token can be unexpired and still be rejected by the server.
-	// Prefer a different credential from kubeconfig over asking the OIDC cache
-	// for the same token again.
-	if tok, loadErr := LoadTokenFromKubeconfig(); loadErr == nil {
-		tok = strings.TrimSpace(tok)
-		if tok != "" && !attempted[tok] {
-			clilog.Statusln("Authentication failed (401), attempting kubeconfig fallback...")
-			err = runWithToken(tok)
-			if err == nil {
-				return nil
-			}
-			if !auth.IsAuthError(err) {
-				return err
-			}
-			lastErr = err
-		}
-	}
+	rejected := map[string]bool{currentToken: true}
 
 	clilog.Statusln("Authentication failed (401), re-authenticating...")
 	// Offer no external token: the current one was just rejected, so handing it
 	// back would only cache it and return it unchanged.
-	newToken, _, err := auth.GetTokenWithReauth(ctx, serverURL, "", insecureSkipTLS)
-	if err != nil {
-		return fmt.Errorf("re-authentication failed: %w", err)
+	newToken, _, reauthErr := auth.GetTokenWithReauth(ctx, serverURL, "", insecureSkipTLS)
+	if reauthErr != nil {
+		return fmt.Errorf("re-authentication failed: %w", reauthErr)
 	}
-	newToken = strings.TrimSpace(newToken)
-	if newToken == "" || attempted[newToken] {
-		return lastErr
+	if newToken = strings.TrimSpace(newToken); newToken != "" && !rejected[newToken] {
+		setToken(newToken)
+		clilog.Statusln("Retrying request...")
+		err = runWithFreshClient()
+		if err == nil || !auth.IsAuthError(err) {
+			return err
+		}
+		rejected[currentToken] = true
 	}
 
-	clilog.Statusln("Retrying request...")
-	return runWithToken(newToken)
+	if tok, loadErr := LoadTokenFromKubeconfig(); loadErr == nil {
+		if tok = strings.TrimSpace(tok); tok != "" && !rejected[tok] {
+			setToken(tok)
+			clilog.Statusln("Attempting kubeconfig fallback...")
+			return runWithFreshClient()
+		}
+	}
+
+	return err
 }
 
 // LoadTokenFromKubeconfig loads a bearer token from kubeconfig.

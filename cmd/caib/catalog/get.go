@@ -54,10 +54,9 @@ func runGet(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("server URL required (use --server, CAIB_SERVER, run 'caib login <server-url>' or 'jmp login <endpoint>')")
 	}
 
-	token := authToken
 	var body json.RawMessage
 	requestPath := fmt.Sprintf("/v1/catalog/images/%s", url.PathEscape(name))
-	if err := executeRequest(cmd, server, &token, http.MethodGet, requestPath, nil, nil, &body, http.StatusOK); err != nil {
+	if err := executeRequest(cmd, server, http.MethodGet, requestPath, nil, nil, &body, http.StatusOK); err != nil {
 		if isHTTPStatus(err, http.StatusNotFound) {
 			return fmt.Errorf("catalog image %q not found", name)
 		}

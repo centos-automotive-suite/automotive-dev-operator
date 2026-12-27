@@ -119,9 +119,8 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		reqBody.Targets = append(reqBody.Targets, targetInfo{Name: t, Verified: false})
 	}
 
-	token := authToken
 	var result CatalogImageResponse
-	if err := executeRequest(cmd, server, &token, http.MethodPost, "/v1/catalog/images", nil, reqBody, &result, http.StatusCreated); err != nil {
+	if err := executeRequest(cmd, server, http.MethodPost, "/v1/catalog/images", nil, reqBody, &result, http.StatusCreated); err != nil {
 		if isHTTPStatus(err, http.StatusConflict) {
 			return fmt.Errorf("image with this registry URL already exists in catalog")
 		}

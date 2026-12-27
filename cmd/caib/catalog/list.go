@@ -127,9 +127,8 @@ func runList(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	token := authToken
 	var result CatalogImageListResponse
-	if err := executeRequest(cmd, server, &token, http.MethodGet, "/v1/catalog/images", params, nil, &result, http.StatusOK); err != nil {
+	if err := executeRequest(cmd, server, http.MethodGet, "/v1/catalog/images", params, nil, &result, http.StatusOK); err != nil {
 		return err
 	}
 

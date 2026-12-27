@@ -67,40 +67,21 @@ func addCommonFlags(cmd *cobra.Command) {
 }
 
 // executeRequest runs one catalog API request through the shared build API
-// client, which resolves the same credential sources as other caib commands.
-//
-// A token caib found on its own (the caib login session, the kubeconfig) is
-// retried with a different one when the server rejects it. A token the caller
-// named with --token or CAIB_TOKEN is not: that names the identity the
-// operation should run as, and falling back could delete or publish a catalog
-// image as someone else.
+// client, which finds a token the way other caib commands do and recovers from
+// a rejected one. The token it settles on is kept in authToken, so a command's
+// later requests reuse it.
 func executeRequest(
 	cmd *cobra.Command,
 	server string,
-	token *string,
 	method, requestPath string,
 	query url.Values,
 	body, out any,
 	okStatuses ...int,
 ) error {
-	insecureSkipTLS := getInsecureSkipTLS(cmd)
-	call := func(client *buildapiclient.Client) error {
-		return client.DoJSON(context.Background(), method, requestPath, query, body, out, okStatuses...)
-	}
-	if explicitTokenGiven() {
-		client, err := caibcommon.CreateBuildAPIClient(server, token, insecureSkipTLS)
-		if err != nil {
-			return err
-		}
-		return call(client)
-	}
-	return caibcommon.ExecuteWithReauth(server, token, insecureSkipTLS, call)
-}
-
-// explicitTokenGiven reports whether the caller named a token with --token or
-// CAIB_TOKEN rather than leaving caib to find one.
-func explicitTokenGiven() bool {
-	return strings.TrimSpace(authToken) != "" || strings.TrimSpace(os.Getenv("CAIB_TOKEN")) != ""
+	return caibcommon.ExecuteWithReauth(server, &authToken, getInsecureSkipTLS(cmd),
+		func(client *buildapiclient.Client) error {
+			return client.DoJSON(context.Background(), method, requestPath, query, body, out, okStatuses...)
+		})
 }
 
 // isHTTPStatus reports whether err is an API response with the given status.

@@ -83,9 +83,8 @@ func runRemove(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	token := authToken
 	requestPath := fmt.Sprintf("/v1/catalog/images/%s", url.PathEscape(name))
-	if err := executeRequest(cmd, server, &token, http.MethodDelete, requestPath, nil, nil, nil, http.StatusOK, http.StatusNoContent); err != nil {
+	if err := executeRequest(cmd, server, http.MethodDelete, requestPath, nil, nil, nil, http.StatusOK, http.StatusNoContent); err != nil {
 		if isHTTPStatus(err, http.StatusNotFound) {
 			return fmt.Errorf("catalog image %q not found", name)
 		}

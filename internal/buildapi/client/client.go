@@ -197,14 +197,6 @@ func (c *Client) DoJSON(
 	if out == nil {
 		return nil
 	}
-	if raw, ok := out.(*json.RawMessage); ok {
-		data, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return err
-		}
-		*raw = data
-		return nil
-	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
@@ -368,7 +360,7 @@ func (c *Client) ListBuilds(ctx context.Context, allUsers bool) ([]buildapi.Buil
 // url.PathEscape, onto the base URL. JoinPath treats p as escaped; assigning it
 // to URL.Path instead would escape it a second time ("%20" becoming "%2520").
 func (c *Client) resolve(p string) string {
-	return c.baseURL.JoinPath(strings.TrimPrefix(p, "/")).String()
+	return c.baseURL.JoinPath(p).String()
 }
 
 // CreateFlash submits a new flash request to the API server.

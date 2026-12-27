@@ -63,10 +63,9 @@ func runVerify(cmd *cobra.Command, args []string) error {
 
 	clilog.Infof("Verifying catalog image %q...\n", name)
 
-	token := authToken
 	var result verifyResponse
 	verifyPath := fmt.Sprintf("/v1/catalog/images/%s/verify", url.PathEscape(name))
-	if err := executeRequest(cmd, server, &token, http.MethodPost, verifyPath, nil, nil, &result, http.StatusOK); err != nil {
+	if err := executeRequest(cmd, server, http.MethodPost, verifyPath, nil, nil, &result, http.StatusOK); err != nil {
 		if isHTTPStatus(err, http.StatusNotFound) {
 			return fmt.Errorf("catalog image %q not found", name)
 		}
@@ -79,13 +78,13 @@ func runVerify(cmd *cobra.Command, args []string) error {
 		clilog.Infof("Note: %s\n", result.Message)
 	}
 
-	// Optionally get updated status. Reuse the token the verification call
-	// settled on so a recovered credential is not resolved from the rejected
-	// cache again.
+	// Optionally get updated status. The verification call left the token it
+	// settled on in authToken, so a recovered token is reused here rather than
+	// resolved from the rejected cache again.
 	if verifyWait {
 		var img CatalogImageResponse
 		getPath := fmt.Sprintf("/v1/catalog/images/%s", url.PathEscape(name))
-		if err := executeRequest(cmd, server, &token, http.MethodGet, getPath, nil, nil, &img, http.StatusOK); err == nil {
+		if err := executeRequest(cmd, server, http.MethodGet, getPath, nil, nil, &img, http.StatusOK); err == nil {
 			clilog.Infoln()
 			clilog.Infof("Registry URL:  %s\n", img.RegistryURL)
 			clilog.Infof("Status:        %s\n", img.Phase)

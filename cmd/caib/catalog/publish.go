@@ -73,9 +73,8 @@ func runPublish(cmd *cobra.Command, args []string) error {
 		Tags:             publishTags,
 	}
 
-	token := authToken
 	var result CatalogImageResponse
-	if err := executeRequest(cmd, server, &token, http.MethodPost, "/v1/catalog/publish", nil, reqBody, &result, http.StatusCreated); err != nil {
+	if err := executeRequest(cmd, server, http.MethodPost, "/v1/catalog/publish", nil, reqBody, &result, http.StatusCreated); err != nil {
 		if isHTTPStatus(err, http.StatusNotFound) {
 			return fmt.Errorf("ImageBuild %q not found", imageBuildName)
 		}
