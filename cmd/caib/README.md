@@ -203,8 +203,9 @@ blocking cleanup. The `BuilderCacheCleanupDeferred` condition on OperatorConfig
 reports safety deferrals and clears when they are resolved. Cache pull failures fall
 back to rebuilding, including with `--builder-cache-policy reuse`.
 
-**Shared build cache:** Package and bootc builds without a workspace cache,
-and that are neither secure nor reproducible, share osbuild's build root.
+**Shared build cache:** Package and bootc builds share osbuild's build root,
+unless they have a workspace cache, restore sources (`--restore-sources`), or
+are secure or reproducible.
 `caib image resolve` makes no image, so it does not use the cache. Each
 build mounts the cache image for its distro, architecture, kind of build and AIB
 image from the namespace's `aib-seed` repository, and publishes its build root
@@ -225,8 +226,8 @@ API, builds run without the cache and get no event. Set
 turn the cache off. A cache tag expires `sharedBuildCache.ttl` (default `720h`;
 `0` disables expiry) after the last build published to it. The next build then
 makes its build root anew and publishes it, and the controller removes a tag
-that no build publishes to again a day later. Builds that get the distro's
-packages from a mirror publish only when the mirror is listed in
+that no build publishes to again a day later. A build whose build root holds
+packages from a mirror publishes it only when the mirror is listed in
 `sharedBuildCache.repositories`, for example
 `["https://mirror.example.com/autosd/"]`: a build cannot tell a mirror from a
 repository of its own, so only the cluster's admin can vouch for one. Taking a
