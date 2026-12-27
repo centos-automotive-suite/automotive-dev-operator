@@ -334,6 +334,9 @@ restore_sources_if_requested() {
   if [ -n "$REGISTRY_AUTH_FILE" ] && [ -f "$REGISTRY_AUTH_FILE" ]; then
     auth_flags=(--registry-config "$REGISTRY_AUTH_FILE")
   fi
+  local -a tls_flags=()
+  read -ra tls_flags <<< "$(oras_tls_args "$RESTORE_SOURCES_REF")"
+  auth_flags+=("${tls_flags[@]}")
 
   local restore_subject="$RESTORE_SOURCES_REF"
   if [ "$SECURE_BUILD" = "true" ] || [ "$REPRODUCIBLE" = "true" ]; then
@@ -1150,6 +1153,9 @@ write_container_results() {
     if [ -n "$REGISTRY_AUTH_FILE" ] && [ -f "$REGISTRY_AUTH_FILE" ]; then
       attach_args+=(--registry-config "$REGISTRY_AUTH_FILE")
     fi
+    local -a tls_flags=()
+    read -ra tls_flags <<< "$(oras_tls_args "$CONTAINER_PUSH")"
+    attach_args+=("${tls_flags[@]}")
     [ -s "$AIB_LOCKFILE" ] || fail "missing build lockfile"
     oras attach --disable-path-validation "${attach_args[@]}" \
       --artifact-type "$OCI_REFERRER_TYPE_AIB_LOCKFILE" \
