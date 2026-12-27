@@ -277,6 +277,27 @@ func (c *JumpstarterConfig) GetDefaultLeaseTags() string {
 	return DefaultFlashLeaseTags
 }
 
+// ResolveFlashTarget returns the exporter selector and flash command for a
+// flash. An explicit selector or command wins; otherwise the target's mapping
+// supplies it. A named exporter does not change this: the mapping's selector
+// stays next to the name, so Jumpstarter checks the named exporter against the
+// target's board type and rejects the lease when they do not match.
+// It is safe to call on a nil config, which has no mappings.
+func (c *JumpstarterConfig) ResolveFlashTarget(target, selector, flashCmd string) (string, string) {
+	if c == nil || target == "" {
+		return selector, flashCmd
+	}
+	if mapping, ok := c.TargetMappings[target]; ok {
+		if selector == "" {
+			selector = mapping.Selector
+		}
+		if flashCmd == "" {
+			flashCmd = mapping.FlashCmd
+		}
+	}
+	return selector, flashCmd
+}
+
 // BuildAPIConfig defines configuration for the Build API server
 type BuildAPIConfig struct {
 	// MaxUploadFileSize is the maximum size for individual uploaded files in bytes
