@@ -805,6 +805,24 @@ The CLI automatically detects authentication in this order:
 4. Bearer token from kubeconfig (OpenShift `oc login`, exec plugins)
 5. `oc whoami -t` command (if `oc` is available)
 
+### Plaintext HTTP servers
+
+Tokens from sources 3–5 are found automatically and usually carry your full
+cluster identity. caib sends them only to an `https://` server or to a loopback
+server (`localhost`, `127.0.0.0/8`, `::1`). For any other `http://` server it
+stops with an error and does not start a login flow, including when it would fall
+back to one of these tokens after the server rejects an explicit token.
+
+To use one anyway, pass `--allow-insecure-http` or set `CAIB_ALLOW_INSECURE_HTTP=true`.
+**The token then travels unencrypted.** Anyone who can see the traffic between you
+and the server can copy it and use it against the server and the cluster until it
+expires. Use this only on a network you trust, such as a private lab, and prefer an
+HTTPS route.
+
+Tokens you pass explicitly with `--token` or `CAIB_TOKEN` are not checked: caib
+sends them to the server you named. This flag is separate from `--insecure`, which
+skips TLS certificate verification on HTTPS and does not allow plaintext HTTP.
+
 ### Reusing a `jmp login` session
 
 When the Build API has OIDC enabled, `caib login` first looks at the token stored in
@@ -891,6 +909,7 @@ Inline access keys (`access_key_id`/`secret_access_key`) are not supported in th
 |----------|-------------|
 | `CAIB_SERVER` | Build API base URL (equivalent to `--server`) |
 | `CAIB_TOKEN` | Bearer token (equivalent to `--token`) |
+| `CAIB_ALLOW_INSECURE_HTTP` | Allow automatically found tokens over plaintext HTTP (equivalent to `--allow-insecure-http`; see [Plaintext HTTP servers](#plaintext-http-servers)) |
 | `REGISTRY_USERNAME` | Registry username for push operations |
 | `REGISTRY_PASSWORD` | Registry password for push operations |
 | `REGISTRY_AUTH_FILE` | Path to Docker/Podman auth file (auto-discovery candidate) |

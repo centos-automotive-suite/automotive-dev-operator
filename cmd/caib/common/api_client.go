@@ -37,6 +37,10 @@ func ResolveAuthToken(serverURL string, authToken *string, insecureSkipTLS bool)
 	explicitToken := tokenValue != "" || envToken != ""
 
 	if !explicitToken {
+		// Check before the lookup so a refused server never starts a login flow.
+		if err := checkAutoTokenTransport(serverURL); err != nil {
+			return "", err
+		}
 		token, didAuth, err := auth.GetTokenWithReauth(ctx, serverURL, "", insecureSkipTLS)
 		if err != nil {
 			clilog.Statusf("Error: OIDC authentication failed: %v\n", err)
@@ -55,11 +59,7 @@ func ResolveAuthToken(serverURL string, authToken *string, insecureSkipTLS bool)
 			setToken(tok)
 		}
 	} else if tokenValue == "" {
-		if envToken != "" {
-			setToken(envToken)
-		} else if tok, loadErr := LoadTokenFromKubeconfig(); loadErr == nil && strings.TrimSpace(tok) != "" {
-			setToken(tok)
-		}
+		setToken(envToken)
 	}
 	if tokenValue == "" {
 		return "", fmt.Errorf("no credentials found: run 'caib login' or 'oc login', pass --token, or set CAIB_TOKEN")
@@ -127,6 +127,13 @@ func ExecuteWithReauth(
 	}
 	if !auth.IsAuthError(err) {
 		return err
+	}
+
+	// Every token tried from here on is found automatically, so it gets the
+	// same transport check as ResolveAuthToken, even when the rejected token
+	// was explicit.
+	if guardErr := checkAutoTokenTransport(serverURL); guardErr != nil {
+		return fmt.Errorf("%w; not retrying: %w", err, guardErr)
 	}
 
 	clilog.Statusln("Authentication failed (401), re-authenticating...")

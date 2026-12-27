@@ -8,6 +8,7 @@ import (
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/authcmd"
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/catalog"
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/clilog"
+	caibcommon "github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/common"
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/container"
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/image"
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/workspace"
@@ -60,6 +61,14 @@ func newRootCmd() *cobra.Command {
 		envBool("CAIB_INSECURE"),
 		"skip TLS certificate verification (insecure, for testing only; env: CAIB_INSECURE)",
 	)
+	var allowInsecureHTTP bool
+	rootCmd.PersistentFlags().BoolVar(
+		&allowInsecureHTTP,
+		"allow-insecure-http",
+		envBool(caibcommon.AllowInsecureHTTPEnv),
+		"allow sending OIDC session or kubeconfig tokens to a non-loopback http:// server "+
+			"(unencrypted; anyone on the network path can steal them; env: "+caibcommon.AllowInsecureHTTPEnv+")",
+	)
 	rootCmd.PersistentFlags().StringVar(
 		&state.Output.Format,
 		"output-format",
@@ -76,6 +85,8 @@ func newRootCmd() *cobra.Command {
 
 	cobra.OnInitialize(func() {
 		clilog.SetQuiet(state.Quiet)
+		// Set here rather than in PersistentPreRunE, which subcommands override.
+		caibcommon.SetAllowInsecureHTTP(allowInsecureHTTP)
 	})
 
 	handlers := state.newHandlers()
