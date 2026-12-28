@@ -301,13 +301,14 @@ Jumpstarter lease, so the board need not be reachable from here.
 
 A command runs as a workspace run, like deploy: Ctrl-C detaches without
 stopping it, and an interrupted command can be reattached with
-caib workspace exec --run. The CLI exits with the command's exit code, or 255
-when SSH fails. Arguments after -- are preserved literally; use sh -c for
-shell syntax on the board.
+caib workspace exec --run. The CLI exits with the command's exit code, with
+255 when SSH fails, or with 1 when the tunnel or SSH is not ready after about
+a minute, before the command runs. Arguments after -- are preserved literally;
+use sh -c for shell syntax on the board.
 
 Without a command, the session runs in a terminal that follows your
 terminal's size and ends when you log out or the connection drops. The CLI
-exits with the session's exit code.
+exits with the session's exit code, or with 255 or 1 as for a command.
 
 Examples:
   # Restart an app after deploying it

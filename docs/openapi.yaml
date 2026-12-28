@@ -259,12 +259,13 @@ paths:
         Requires workspace ownership, a running workspace and a Jumpstarter
         lease on the workspace. Upgrades to a WebSocket relaying a terminal in
         the workspace that runs SSH with a terminal on the board, through the
-        tunnel the workspace keeps to it through the lease. A board that does
-        not answer is powered on first. The client sends the terminal size as
-        a JSON text message, {"cols":80,"rows":24}, and keystrokes as binary
-        messages; the session's output arrives as binary messages, and its
-        exit code as the text of a normal close: 255 when SSH fails, or 1 when
-        the tunnel or SSH is not ready after about a minute.
+        tunnel the workspace keeps to it through the lease. The workspace
+        tries to power on a board that does not answer. The client sends the
+        terminal size as a JSON text message, {"cols":80,"rows":24}, and
+        keystrokes as binary messages; the session's output arrives as binary
+        messages, and its exit code as the text of a normal close: 255 when
+        SSH fails, or 1 when the tunnel or SSH is not ready after about a
+        minute.
       responses:
         "101":
           description: Switching to the WebSocket protocol
@@ -287,13 +288,13 @@ paths:
         Requires workspace ownership, a running workspace and a Jumpstarter
         lease on the workspace. Starts a durable workspace run, followed like
         any other, that runs the command on the board with SSH, through the
-        tunnel the workspace keeps to it through the lease. A board that does
-        not answer is powered on first. The run's exit code is the command's:
-        255 when SSH fails, or 1 when the tunnel or SSH is not ready after
-        about a minute. Board commands may run alongside each other and a
-        deploy. An optional client ID makes retries idempotent, as for
-        createWorkspaceRun. The command, quoted into the workspace's run, must
-        fit the 65536-byte run command limit.
+        tunnel the workspace keeps to it through the lease. The workspace
+        tries to power on a board that does not answer. The run's exit code is
+        the command's: 255 when SSH fails, or 1 when the tunnel or SSH is not
+        ready after about a minute. Board commands may run alongside each
+        other and a deploy. An optional client ID makes retries idempotent, as
+        for createWorkspaceRun. The command, quoted into the workspace's run,
+        must fit the 65536-byte run command limit.
       requestBody:
         required: true
         content:
