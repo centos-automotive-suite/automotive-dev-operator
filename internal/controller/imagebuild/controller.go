@@ -67,6 +67,10 @@ const (
 	conditionSucceeded = "Succeeded"
 
 	maxK8sNameLength = 63
+
+	// maxEventNote is in bytes: the API server rejects an event with a longer
+	// note, and nothing sends it again.
+	maxEventNote = 1024
 )
 
 // digestPinnedRef matches an OCI reference with a sha256 digest.
@@ -2210,7 +2214,12 @@ func (r *ImageBuildReconciler) emitEventf(
 	if r.Recorder == nil || imageBuild == nil {
 		return
 	}
-	r.Recorder.Eventf(imageBuild, nil, eventType, reason, reason, messageFmt, args...)
+	note := fmt.Sprintf(messageFmt, args...)
+	if len(note) > maxEventNote {
+		// Drops the character the cut may have split.
+		note = strings.ToValidUTF8(note[:maxEventNote], "")
+	}
+	r.Recorder.Eventf(imageBuild, nil, eventType, reason, reason, "%s", note)
 }
 
 func (r *ImageBuildReconciler) getOrCreateWorkspacePVC(

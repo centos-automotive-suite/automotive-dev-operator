@@ -22,7 +22,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
-const pullError = "Back-off pulling image: manifest unknown"
+// pullError is Tekton's message for a seed the registry no longer has, as seen
+// on OpenShift. The image's name is long and in it five times, which makes the
+// message longer than an event may be.
+var pullError = strings.NewReplacer(
+	"IMAGE", "image-registry.openshift-image-registry.svc:5000/automotive-dev-operator-system/aib-seed",
+	"DIGEST", "sha256:"+strings.Repeat("b", 64),
+).Replace(`the step "build-image" in TaskRun "seed-unusable-test-1-0a8e5-build-psp4r-build-image" failed to pull the image "". ` +
+	`The pod errored with the message: "Back-off pulling image "IMAGE@DIGEST": ErrImagePull: unable to pull image or OCI artifact: ` +
+	`pull image err: initializing source docker://IMAGE@DIGEST: reading manifest DIGEST in IMAGE: manifest unknown; ` +
+	`artifact err: image reference: get manifest from ref: create image source: reading manifest DIGEST in IMAGE: manifest unknown."`)
 
 // seededBuild is a build whose first PipelineRun was given a seed.
 type seededBuild struct {
@@ -159,8 +168,16 @@ func (b *seededBuild) restarted(first, publish string) {
 	if build.Status.Phase != phaseBuilding || build.Status.CompletionTime != nil || build.Status.TerminalResult != nil {
 		b.t.Errorf("status = %+v, want a build that never stopped", build.Status)
 	}
-	if events := b.seedEvents(); len(events) != 1 || !strings.HasPrefix(events[0], "Warning ") || !strings.Contains(events[0], pullError) {
-		b.t.Errorf("events = %q, want one warning with Tekton's message", events)
+	events := b.seedEvents()
+	if len(events) != 1 {
+		b.t.Fatalf("events = %q, want one about the seed", events)
+	}
+	note, warning := strings.CutPrefix(events[0], "Warning SharedBuildCacheSkipped ")
+	if !warning || !strings.HasPrefix(note, "Starting the build again without the shared build cache: ") || !strings.Contains(note, "manifest unknown") {
+		b.t.Errorf("event = %q, want a warning that the build starts again, and why", events[0])
+	}
+	if len(note) > 1024 {
+		b.t.Errorf("the event's note has %d bytes, and the API server takes 1024", len(note))
 	}
 }
 
