@@ -109,7 +109,7 @@ func SyncFileVersion(path string) (string, error) {
 type SyncPlanResponse struct {
 	Changed        []string `json:"changed"`                  // files to upload (new or modified)
 	Unchanged      int      `json:"unchanged"`                // count of files already up to date
-	Deleted        []string `json:"deleted,omitempty"`        // files on remote not in local manifest (only when IncludeDeleted)
+	Deleted        []string `json:"deleted,omitempty"`        // files on remote not in local manifest, outside nested git work trees (only when IncludeDeleted)
 	IncludeDeleted bool     `json:"includeDeleted,omitempty"` // echoed so clients can detect servers that ignore IncludeDeleted
 }
 

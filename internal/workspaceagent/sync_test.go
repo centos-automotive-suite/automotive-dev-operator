@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -164,6 +165,112 @@ func TestPlanSyncSkipsTheStagingPath(t *testing.T) {
 	}
 }
 
+// An upload refuses to delete in a git work tree, so listing what a nested one
+// holds, such as a dependency CMake's FetchContent cloned under build/, would
+// fail every sync --delete. A work tree at the top is listed, so that the
+// upload refuses and says why.
+func TestPlanSyncSkipsNestedGitWorkTrees(t *testing.T) {
+	const head = "ref: refs/heads/main\n"
+	for name, tc := range map[string]struct {
+		tree map[string]string
+		link string
+		want []string
+	}{
+		"a clone": {
+			tree: map[string]string{"dep/.git/HEAD": head, "dep/main.c": "c", "dep/src/lib.c": "c"},
+		},
+		"a clone several levels down": {
+			tree: map[string]string{"build/_deps/fmt-src/.git/HEAD": head, "build/_deps/fmt-src/src/format.cc": "c"},
+		},
+		"a worktree or submodule, whose .git is a file": {
+			tree: map[string]string{"sub/.git": "gitdir: ../.git/modules/sub\n", "sub/x.c": "c"},
+		},
+		"a .git that is a dangling symlink": {
+			tree: map[string]string{"dep/main.c": "c"},
+			link: "dep/.git",
+		},
+		"a clone inside a clone": {
+			tree: map[string]string{"dep/.git/HEAD": head, "dep/lib/.git/HEAD": head, "dep/lib/x.c": "c", "dep/y.c": "c"},
+		},
+		"stale files beside a clone": {
+			tree: map[string]string{"dep/.git/HEAD": head, "dep/main.c": "c", "dep-old/main.c": "c", "stale.c": "c"},
+			want: []string{"dep-old/main.c", "stale.c"},
+		},
+		"stale files in the directories above a clone": {
+			tree: map[string]string{
+				"build/_deps/fmt-src/.git/HEAD": head,
+				"build/_deps/fmt-src/format.cc": "c",
+				"build/_deps/fmt-build/fmt.o":   "o",
+				"build/_deps/stale.txt":         "x",
+				"build/out.bin":                 "x",
+			},
+			want: []string{"build/_deps/fmt-build/fmt.o", "build/_deps/stale.txt", "build/out.bin"},
+		},
+		"a clone at the top": {
+			tree: map[string]string{".git/HEAD": head, "main.c": "c", "src/lib.c": "c"},
+			want: []string{".git/HEAD", "main.c", "src/lib.c"},
+		},
+		"a clone inside a clone at the top": {
+			tree: map[string]string{".git/HEAD": head, "main.c": "c", "dep/.git/HEAD": head, "dep/x.c": "c"},
+			want: []string{".git/HEAD", "main.c"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestAgent(t)
+			writeTree(t, a.workdir, tc.tree)
+			writeTree(t, a.workdir, map[string]string{"kept.txt": "kept"})
+			if tc.link != "" {
+				if err := os.Symlink("missing", filepath.Join(a.workdir, tc.link)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			files := map[string]string{"kept.txt": version(t, filepath.Join(a.workdir, "kept.txt")), "new.txt": "file 1 1"}
+			for _, includeDeleted := range []bool{true, false} {
+				plan, err := a.PlanSync(t.Context(), SyncPlanRequest{Files: files, IncludeDeleted: includeDeleted})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := tc.want
+				if !includeDeleted {
+					want = nil
+				}
+				if !slices.Equal(plan.Deleted, want) {
+					t.Errorf("includeDeleted %v: deleted = %q, want %q", includeDeleted, plan.Deleted, want)
+				}
+				if !slices.Equal(plan.Changed, []string{"new.txt"}) || plan.Unchanged != 1 {
+					t.Errorf("includeDeleted %v: plan = %+v, want new.txt changed and 1 unchanged", includeDeleted, plan)
+				}
+			}
+		})
+	}
+}
+
+// Only the deletes leave out a nested git work tree. A file the client has
+// there is still compared, and the upload refuses to change it.
+func TestPlanSyncComparesFilesInANestedGitWorkTree(t *testing.T) {
+	a := newTestAgent(t)
+	writeTree(t, a.workdir, map[string]string{
+		"dep/.git/HEAD": "ref: refs/heads/main\n",
+		"dep/same.c":    "same",
+		"dep/edited.c":  "remote",
+		"dep/only.c":    "only in the workspace",
+	})
+	plan, err := a.PlanSync(t.Context(), SyncPlanRequest{Files: map[string]string{
+		"dep/same.c":   version(t, filepath.Join(a.workdir, "dep/same.c")),
+		"dep/edited.c": "file 5 1",
+		"dep/new.c":    "file 3 1",
+	}, IncludeDeleted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"dep/edited.c", "dep/new.c"}; !slices.Equal(plan.Changed, want) || plan.Unchanged != 1 {
+		t.Errorf("plan = %+v, want %q changed and 1 unchanged", plan, want)
+	}
+	if len(plan.Deleted) != 0 {
+		t.Errorf("deleted = %q, want nothing", plan.Deleted)
+	}
+}
+
 // With includeDeleted, an empty manifest would list every workspace file for
 // deletion.
 func TestPlanSyncRejectsAnEmptyManifest(t *testing.T) {
@@ -242,6 +349,26 @@ func TestPlanSyncFailsOnAnUnlistableDirectory(t *testing.T) {
 
 	if _, err := a.PlanSync(t.Context(), SyncPlanRequest{Files: map[string]string{"a": "file 1 1"}, IncludeDeleted: true}); err == nil {
 		t.Fatal("a partial listing was reported instead of failing the plan")
+	}
+}
+
+// A directory that can be listed but not searched hides whether it holds .git,
+// so the plan fails rather than list files that may be a clone's.
+func TestPlanSyncFailsWhenAGitWorkTreeCannotBeLookedUp(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches any directory")
+	}
+	a := newTestAgent(t)
+	writeTree(t, a.workdir, map[string]string{"locked/inside": "x"})
+	locked := filepath.Join(a.workdir, "locked")
+	if err := os.Chmod(locked, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+	plan, err := a.PlanSync(t.Context(), SyncPlanRequest{Files: map[string]string{"a": "file 1 1"}, IncludeDeleted: true})
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("plan = %+v, err = %v; want a permission error", plan, err)
 	}
 }
 
