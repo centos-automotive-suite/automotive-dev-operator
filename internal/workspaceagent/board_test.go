@@ -45,9 +45,9 @@ func brackets(args ...string) string { return "[" + strings.Join(args, "][") + "
 //     the script power. Otherwise it is a tunnel, with a port of its own: it
 //     starts a child, appends its PID and the child's to jmp.tunnels, prints
 //     its address and stays up.
-//   - ssh runs the script login for a login check. A session prints ssh's
-//     arguments, then runs its command the way sshd does, or the script session
-//     when it has none.
+//   - ssh runs the script login for a login check, with ssh's arguments as its
+//     one argument. A session prints ssh's arguments, then runs its command the
+//     way sshd does, or the script session when it has none.
 //   - sshpass runs the script password.
 //   - rsync prints its arguments.
 type fakeBoard struct {
@@ -66,7 +66,7 @@ echo "127.0.0.1:$((41000 + $(wc -l < jmp.tunnels)))"
 exec sleep 60`)
 	b.script("ssh", `for last; do :; done
 case " $* " in *' -O '*) exit 0 ;; esac
-[ "$last" = true ] && exec ./login
+[ "$last" = true ] && exec ./login "$*"
 echo $$ > ssh.pid
 printf '[%s]' "$@"; echo
 [ "$last" = root@127.0.0.1 ] && exec ./session
@@ -346,16 +346,23 @@ echo restarted`)
 	}
 }
 
-// testBoard is the board as a run of the daemon in stateDir reaches it, and
-// what the run prints.
-func testBoard(t *testing.T, stateDir string) (*board, *bytes.Buffer) {
+// testKey returns the path of a workspace's SSH key that has only its public
+// half, which is all that the fake tools read.
+func testKey(t *testing.T) string {
 	t.Helper()
 	key := filepath.Join(t.TempDir(), "id")
 	if err := os.WriteFile(key+".pub", []byte("ssh-ed25519 AAAA workspace\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return key
+}
+
+// testBoard is the board as a run of the daemon in stateDir reaches it, and
+// what the run prints.
+func testBoard(t *testing.T, stateDir string) (*board, *bytes.Buffer) {
+	t.Helper()
 	var log bytes.Buffer
-	return &board{agent: tunnelClient(stateDir), lease: "lease-1", key: key, wait: time.Minute, check: checkWait, log: &log}, &log
+	return &board{agent: tunnelClient(stateDir), lease: "lease-1", key: testKey(t), wait: time.Minute, check: checkWait, log: &log}, &log
 }
 
 func TestBoardThatRefusesTheKeyIsGivenIt(t *testing.T) {
@@ -375,6 +382,37 @@ func TestBoardThatRefusesTheKeyIsGivenIt(t *testing.T) {
 	if got := fake.read("sshpass.args"); got != want {
 		t.Errorf("sshpass %q, want %q", got, want)
 	}
+}
+
+// In a board shell, ssh has a terminal to ask for the password on. The check
+// must fail there too, not wait for an answer.
+func TestFirstBoardShellGivesTheBoardTheKey(t *testing.T) {
+	board := newFakeBoard(t)
+	board.script("login", `grep -q workspace authorized_keys && exit 0
+case "$1" in
+*BatchMode=yes*) ;;
+*) { printf "root@127.0.0.1's password: " > /dev/tty && read -r password < /dev/tty; } 2> /dev/null ;;
+esac
+echo 'root@127.0.0.1: Permission denied (publickey,password).' >&2; exit 255`)
+	board.script("password", "cat >> authorized_keys")
+	board.script("session", "echo board session; exit 6")
+	a, stateDir := newBoardAgent(t)
+	key := testKey(t)
+	command := strings.Replace(BoardShell("lease-1"), "'--lease'", buildcontract.ShellCommand("--key", key, "--lease"), 1)
+	output, closed := readShell(t, dialShellPath(t, a, "/shell?"+url.Values{"command": {forTest(t, command, stateDir)}}.Encode()))
+	if !strings.Contains(output, "SSH key injected\r\n[-p][41001][-i]["+key+"]") || !strings.HasSuffix(output, "board session\r\n") {
+		t.Errorf("output:\n%s\nwant the key injected, then the session", output)
+	}
+	if closed.Text != "6" {
+		t.Errorf("exit code %q, want the session's 6", closed.Text)
+	}
+	if got := board.read("authorized_keys"); got != "ssh-ed25519 AAAA workspace\n" {
+		t.Errorf("authorized_keys = %q", got)
+	}
+	if calls := board.jmpCalls(); len(calls) != 1 {
+		t.Errorf("jmp calls %q, want only the tunnel's", calls)
+	}
+	board.keptTunnel()
 }
 
 // The wait for a board that never answers ends with ssh's reason. The tunnel

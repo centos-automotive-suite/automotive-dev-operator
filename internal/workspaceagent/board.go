@@ -27,7 +27,7 @@ const (
 	checkWait = 5 * time.Second
 )
 
-var errBoardUsage = errors.New(`usage: workspace-agent board deploy|command|shell [--state-dir DIR] --lease LEASE -- [args]
+var errBoardUsage = errors.New(`usage: workspace-agent board deploy|command|shell [--state-dir DIR] [--key FILE] --lease LEASE -- [args]
 
   deploy SRC DEST ...  copy files from the workspace to the board
   command COMMAND      run a command in the board's shell
@@ -79,6 +79,7 @@ func runBoard(args []string) (int, error) {
 	action := args[0]
 	flags := flag.NewFlagSet(action, flag.ContinueOnError)
 	stateDir := flags.String("state-dir", StateDir, "state directory of the agent that keeps the tunnel")
+	key := flags.String("key", "/workspace/.ssh/id_ed25519", "the workspace's SSH key, with its public half next to it")
 	lease := flags.String("lease", "", "Jumpstarter lease for the board")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 0, err
@@ -87,7 +88,7 @@ func runBoard(args []string) (int, error) {
 		return 0, errBoardUsage
 	}
 	args = flags.Args()
-	b := &board{agent: tunnelClient(*stateDir), lease: *lease, key: "/workspace/.ssh/id_ed25519", wait: boardWait, check: checkWait, log: os.Stdout}
+	b := &board{agent: tunnelClient(*stateDir), lease: *lease, key: *key, wait: boardWait, check: checkWait, log: os.Stdout}
 	ctx := context.Background()
 	switch {
 	case action == "deploy" && len(args) > 0 && len(args)%2 == 0:
@@ -219,7 +220,9 @@ func (b *board) tunnel(ctx context.Context) (context.Context, tunnelMessage, err
 func (b *board) login(ctx context.Context, ssh []string) error {
 	check, cancel := context.WithTimeoutCause(ctx, b.check, fmt.Errorf("no answer within %s", b.check))
 	defer cancel()
-	err := try(check, nil, slices.Concat(ssh, []string{boardLogin, "true"}))
+	// In a board shell, ssh would ask for the password on the terminal and wait,
+	// instead of saying that the key is refused.
+	err := try(check, nil, slices.Concat(ssh, []string{"-o", "BatchMode=yes", boardLogin, "true"}))
 	switch {
 	case err == nil:
 		return nil
