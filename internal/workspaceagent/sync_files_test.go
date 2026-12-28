@@ -1070,8 +1070,8 @@ func wantClonesRefused(t *testing.T, a *Agent, err error, dirs ...string) {
 }
 
 // Sync never changes a git work tree in the workspace, such as a repository
-// cloned there from an IDE. Sync uploads only tracked files, so it never made
-// the .git, and the next sync --delete would remove the clone.
+// cloned there from an IDE. Sync never lists what is inside .git, so it never
+// made the one there, and it would overwrite or remove someone's work.
 func TestSyncUploadRefusesToChangeAGitWorkTree(t *testing.T) {
 	for name, tc := range map[string]struct {
 		tree    map[string]string
@@ -1096,6 +1096,11 @@ func TestSyncUploadRefusesToChangeAGitWorkTree(t *testing.T) {
 			tree:    map[string]string{"app/.git/HEAD": "ref: refs/heads/main\n", "app/main.c": "mine"},
 			delete:  []string{"app/.git/HEAD", "app/main.c"},
 			workDir: []string{"app"},
+		},
+		"deletes in a clone at the top": {
+			tree:    map[string]string{".git/HEAD": "ref: refs/heads/main\n", "main.c": "mine"},
+			delete:  []string{".git/HEAD", "main.c"},
+			workDir: []string{"."},
 		},
 		"a file into a worktree or submodule, whose .git is a file": {
 			tree:    map[string]string{"sub/.git": "gitdir: ../.git/modules/sub\n", "sub/x.c": "mine"},
@@ -1144,6 +1149,75 @@ func TestSyncUploadChangesFilesBesideAGitWorkTree(t *testing.T) {
 		t.Errorf("src/main.c = %q, want new", got)
 	}
 	notApplied(t, a.workdir, "stale.c")
+}
+
+// After a build that fetched a dependency, a sync --delete removes the stale
+// files, sends the changed ones and leaves the dependency's clone in place.
+func TestSyncDeleteLeavesANestedGitWorkTree(t *testing.T) {
+	a := newTestAgent(t)
+	clone := map[string]string{
+		"build/_deps/fmt-src/.git/HEAD":     "ref: refs/heads/main\n",
+		"build/_deps/fmt-src/src/format.cc": "fmt",
+	}
+	writeTree(t, a.workdir, clone)
+	writeTree(t, a.workdir, map[string]string{"src/main.c": "old", "src/stale.c": "gone on the laptop", "build/stale.o": "o"})
+
+	plan, err := a.PlanSync(t.Context(), SyncPlanRequest{Files: map[string]string{"src/main.c": "file 3 1"}, IncludeDeleted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(plan.Changed, []string{"src/main.c"}) {
+		t.Fatalf("changed = %q, want src/main.c", plan.Changed)
+	}
+	if _, err := a.SyncUpload(SyncUploadRequest{Delete: plan.Deleted}, bytes.NewReader(archive(t,
+		entry(tarFile("src/main.c", "new", 0o644)),
+	))); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(a.workdir, "src/main.c")); got != "new" {
+		t.Errorf("src/main.c = %q, want new", got)
+	}
+	for _, name := range []string{"src/stale.c", "build/stale.o"} {
+		if _, err := os.Lstat(filepath.Join(a.workdir, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is still there: %v", name, err)
+		}
+	}
+	for name, content := range clone {
+		if got := readFile(t, filepath.Join(a.workdir, name)); got != content {
+			t.Errorf("%s = %q, want %q kept", name, got, content)
+		}
+	}
+}
+
+// A clone the plan leaves out stands in the way of a file the client has at
+// its path, or at a directory above it, so the upload is refused.
+func TestSyncDeleteRefusesAFileInPlaceOfAGitWorkTree(t *testing.T) {
+	for _, file := range []string{"build/dep", "build"} {
+		t.Run(file, func(t *testing.T) {
+			a := newTestAgent(t)
+			tree := map[string]string{
+				"build/dep/.git/HEAD": "ref: refs/heads/main\n",
+				"build/dep/main.c":    "mine",
+				"build/stale.o":       "o",
+			}
+			writeTree(t, a.workdir, tree)
+			plan, err := a.PlanSync(t.Context(), SyncPlanRequest{Files: map[string]string{file: "file 4 1"}, IncludeDeleted: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(plan.Changed, []string{file}) || !slices.Equal(plan.Deleted, []string{"build/stale.o"}) {
+				t.Errorf("plan = %+v, want %s changed and build/stale.o deleted", plan, file)
+			}
+			_, err = a.SyncUpload(SyncUploadRequest{Delete: plan.Deleted}, bytes.NewReader(archive(t, entry(tarFile(file, "file", 0o644)))))
+			wantConflict(t, err, file)
+			for name, content := range tree {
+				if got := readFile(t, filepath.Join(a.workdir, name)); got != content {
+					t.Errorf("%s = %q, want %q kept", name, got, content)
+				}
+			}
+			noTempFiles(t, a.workdir)
+		})
+	}
 }
 
 // A build's upload pod holds no clone to protect, and one upload of a build

@@ -28,9 +28,9 @@ type SyncPlanRequest struct {
 }
 
 // SyncPlanResponse says which files a sync must upload, and with
-// IncludeDeleted, which files only the workspace has. The build API relays it
-// as it is, so its JSON matches buildcontract.SyncPlanResponse, including the
-// IncludeDeleted echo.
+// IncludeDeleted, which files only the workspace has, leaving out nested git
+// work trees. The build API relays it as it is, so its JSON matches
+// buildcontract.SyncPlanResponse, including the IncludeDeleted echo.
 type SyncPlanResponse struct {
 	Changed        []string `json:"changed"`
 	Unchanged      int      `json:"unchanged"`
@@ -82,7 +82,9 @@ func (a *Agent) PlanSync(ctx context.Context, req SyncPlanRequest) (SyncPlanResp
 // workspaceOnly lists the files in workdir that files lacks. Like find -type f
 // -o -type l, it lists regular files and symlinks without following
 // symlinked directories. It skips the staging path, which belongs to uploads
-// whatever is there.
+// whatever is there, and, as git clean -fd does, the git work trees below
+// workdir, since an upload refuses to delete in one. When workdir is itself a
+// work tree its files are listed, so that the upload refuses and says why.
 func workspaceOnly(ctx context.Context, workdir fs.FS, files map[string]string) ([]string, error) {
 	var names []string
 	err := fs.WalkDir(workdir, ".", func(name string, entry fs.DirEntry, err error) error {
@@ -100,6 +102,15 @@ func workspaceOnly(ctx context.Context, workdir fs.FS, files map[string]string) 
 				return fs.SkipDir
 			}
 			return nil
+		}
+		if entry.IsDir() && name != "." {
+			workTree, err := isWorkTree(workdir, name)
+			if err != nil {
+				return err
+			}
+			if workTree {
+				return fs.SkipDir
+			}
 		}
 		if kind := entry.Type(); kind.IsRegular() || kind == fs.ModeSymlink {
 			if _, ok := files[name]; !ok {

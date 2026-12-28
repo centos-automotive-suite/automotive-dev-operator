@@ -226,6 +226,7 @@ or staged with git add.
 
 Use --delete to remove files from the workspace that no longer exist locally
 (similar to rsync --delete). Without this flag, stale files are left in place.
+--delete leaves git repositories cloned in the workspace alone.
 
 Examples:
   caib workspace sync my-app ./src

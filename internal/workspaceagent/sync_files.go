@@ -251,28 +251,40 @@ func checkArchiveTree(entries []stagedEntry) error {
 	return nil
 }
 
+// isWorkTree reports whether dir in workdir is a git work tree: it holds .git,
+// a directory in a clone and a file in a worktree or a submodule.
+func isWorkTree(workdir fs.FS, dir string) (bool, error) {
+	_, err := fs.Lstat(workdir, path.Join(dir, ".git"))
+	if absent(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // checkWorkTrees refuses an upload that would write or delete a file in a git
-// work tree in the workspace: under a directory holding .git, as a clone, a
-// worktree or a submodule does. Sync uploads only tracked files, so it never
-// made that .git; someone cloned there, and the next sync --delete would
-// remove the clone. A work tree the upload doesn't touch, such as a
-// dependency a build fetched under build/, doesn't stop it.
+// work tree in the workspace. Sync never lists what is inside .git, so it
+// never made the one there: someone cloned a repository, and the upload would
+// overwrite or remove their work. A plan leaves out the deletes in nested work
+// trees, but this check is what protects them. A work tree the upload doesn't
+// touch, such as a dependency a build fetched under build/, doesn't stop it.
 func (a *Agent) checkWorkTrees(root *os.Root, entries []stagedEntry, deletes []string) error {
 	names := slices.Clone(deletes)
 	for _, entry := range entries {
 		names = append(names, entry.name)
 	}
+	workdir := root.FS()
 	trees := map[string]bool{}
 	// Names share parents, so each is looked at once.
 	checked := map[string]bool{}
 	for _, name := range names {
 		for dir := path.Dir(name); !checked[dir]; dir = path.Dir(dir) {
 			checked[dir] = true
-			_, err := root.Lstat(path.Join(dir, ".git"))
-			if err == nil {
-				trees[filepath.Join(a.workdir, filepath.FromSlash(dir))] = true
-			} else if !absent(err) {
+			workTree, err := isWorkTree(workdir, dir)
+			if err != nil {
 				return err
+			}
+			if workTree {
+				trees[filepath.Join(a.workdir, filepath.FromSlash(dir))] = true
 			}
 			if dir == "." {
 				break
