@@ -39,12 +39,11 @@ func (w *logWriter) write(data []byte) error {
 	for len(data) > 0 {
 		room := w.chunk - w.position%w.chunk
 		if w.file == nil || room == w.chunk {
-			if w.file != nil {
-				_ = w.file.Close()
+			if err := w.close(); err != nil {
+				return err
 			}
 			f, err := os.OpenFile(segmentPath(w.dir, w.position), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 			if err != nil {
-				w.file = nil
 				return err
 			}
 			w.file = f
@@ -65,15 +64,21 @@ func (w *logWriter) write(data []byte) error {
 	return nil
 }
 
-// close trims the readable prefix out of the leading segment, so a finished
-// log fits its limit exactly even when the limit equals the log budget.
+// close closes the segment being written. Its error means lost output: a
+// network file system may report a failed write only here.
 func (w *logWriter) close() error {
-	if w.file != nil {
-		if err := w.file.Close(); err != nil {
-			return err
-		}
-		w.file = nil
+	if w.file == nil {
+		return nil
 	}
+	err := w.file.Close()
+	w.file = nil
+	return err
+}
+
+// trim cuts the unreadable prefix out of the leading segment, so a finished
+// log fits its limit exactly even when the limit equals the log budget. A
+// failure leaves the readable output whole.
+func (w *logWriter) trim() error {
 	start := max(0, w.position-w.limit)
 	if w.oldest >= start {
 		return nil

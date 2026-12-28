@@ -19,7 +19,8 @@ import (
 
 const (
 	// shellDrain is how long output may still arrive after the shell exits,
-	// before background jobs that keep the terminal open are cut off.
+	// before background jobs that keep the terminal open are cut off, and how
+	// long a client that is behind then gets to take each write.
 	shellDrain = time.Second
 	// shellHangup is how long a shell gets to exit after its client goes away.
 	shellHangup = 5 * time.Second
@@ -102,10 +103,11 @@ func (a *Agent) handleShell(w http.ResponseWriter, r *http.Request) {
 			_, _ = terminal.Write(data)
 		}
 	}()
-	// stopOutput ends the output relay. A client that does not read is cut
-	// off, since nothing else would end a write to it.
+	// stopOutput ends the output relay, whose next read of the terminal fails.
+	// A client that does not read is cut off, since nothing else would end a
+	// write to it.
 	stopOutput := func() {
-		_ = terminal.Close()
+		_ = terminal.SetReadDeadline(time.Now())
 		select {
 		case <-output:
 		case <-time.After(shellDrain):
@@ -119,8 +121,13 @@ func (a *Agent) handleShell(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-output:
 		case <-time.After(shellDrain):
+			// Either a background job keeps the terminal open, or the client is
+			// slow and the terminal still holds what the shell wrote.
+			stopOutput()
+			_ = conn.SetWriteDeadline(time.Now().Add(shellDrain))
+			_ = conn.WriteMessage(websocket.BinaryMessage, heldOutput(terminal))
 		}
-		stopOutput()
+		_ = terminal.Close()
 		_ = conn.WriteControl(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseNormalClosure, strconv.Itoa(exitCode(status))), time.Now().Add(time.Second))
 		select {
@@ -170,6 +177,28 @@ func openTerminal() (*os.File, *os.File, error) {
 		return nil, nil, err
 	}
 	return terminal, tty, nil
+}
+
+// heldOutput returns the output a terminal holds, without waiting for more. A
+// terminal holds about 20 KiB, so what a background job keeps writing does not
+// push out anything written before it.
+func heldOutput(terminal *os.File) []byte {
+	held := make([]byte, buildcontract.MaxWorkspaceShellMessageBytes)
+	raw, err := terminal.SyscallConn()
+	if err != nil {
+		return nil
+	}
+	size := 0
+	_ = raw.Control(func(fd uintptr) {
+		for size < len(held) {
+			n, err := unix.Read(int(fd), held[size:])
+			if err != nil || n == 0 {
+				return
+			}
+			size += n
+		}
+	})
+	return held[:size]
 }
 
 func resizeTerminal(terminal *os.File, size buildcontract.WorkspaceShellSize) {
