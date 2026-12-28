@@ -60,6 +60,8 @@ func TestSeedReportFromBuildTask(t *testing.T) {
 			want: seed(automotivev1alpha1.SeedMiss, &automotivev1alpha1.SeedPublication{Result: automotivev1alpha1.SeedPrivate, Message: private})},
 		{name: "failed", given: offered, report: `{"publication":{"result":"Failed","message":"KeyError: 'build'"}}`,
 			want: seed(automotivev1alpha1.SeedOffered, &automotivev1alpha1.SeedPublication{Result: automotivev1alpha1.SeedPublishFailed, Message: "KeyError: 'build'"})},
+		{name: "seed unusable, published", given: seed(automotivev1alpha1.SeedUnusable, nil), report: `{"publication":{"result":"Published","image":"` + published + `"}}`,
+			want: seed(automotivev1alpha1.SeedUnusable, &automotivev1alpha1.SeedPublication{Result: automotivev1alpha1.SeedPublished, Image: published})},
 		{name: "unknown results", given: offered, report: `{"result":"Bogus","publication":{"result":"Bogus"}}`, want: offered},
 		{name: "no report", given: offered, report: "null", want: offered},
 		{name: "no seed to record it on", report: `{"publication":{"result":"AlreadyPublished"}}`},
@@ -71,7 +73,7 @@ func TestSeedReportFromBuildTask(t *testing.T) {
 			build := resultTask("build-image", "Succeeded", map[string]string{"build-timing": `{"setup_s":9,"build_s":70,"seed":` + tc.report + "}"})
 			pr := resultPipeline(ib, "Succeeded", build)
 			r := newTestReconciler(ib, pr, build)
-			if _, err := r.checkBuildProgress(context.Background(), ib); err != nil {
+			if _, err := r.handleBuildingState(context.Background(), ib); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(ib.Status.Seed, tc.want) {
@@ -104,17 +106,21 @@ func seedStream(namespace string, tags map[string]string) *imagev1.ImageStream {
 // pinned by digest, and publishes to that tag if the seed lacks its build
 // root. A build whose tag has no seed says so in its status and publishes the
 // first. Build pods may push to an ImageStream but not create one, so the
-// controller creates the stream.
+// controller creates the stream. A build that could not start with its seed is
+// given no other, not even one published since.
 func TestResolveSeed(t *testing.T) {
 	build := seedTestBuild()
 	tag := seed.Tag(&build.Spec)
 	digest := "sha256:" + strings.Repeat("b", 64)
 	unavailable := &automotivev1alpha1.BuildSeedStatus{Tag: tag, Result: automotivev1alpha1.SeedUnavailable}
+	unusable := &automotivev1alpha1.BuildSeedStatus{Tag: tag, Image: "registry/aib-seed@sha256:" + strings.Repeat("e", 64), Result: automotivev1alpha1.SeedUnusable}
 	for _, tc := range []struct {
 		name    string
+		given   *automotivev1alpha1.BuildSeedStatus
 		objects []client.Object
 		want    *automotivev1alpha1.BuildSeedStatus
 	}{
+		{name: "unusable", given: unusable, objects: []client.Object{seedStream(build.Namespace, map[string]string{tag: digest})}, want: unusable},
 		{name: "published", objects: []client.Object{seedStream(build.Namespace, map[string]string{tag: digest, "other": "sha256:" + strings.Repeat("c", 64)})},
 			want: &automotivev1alpha1.BuildSeedStatus{Tag: tag, Image: tasks.DefaultInternalRegistryURL + "/" + build.Namespace + "/" + tasks.SeedStreamName + "@" + digest, Result: automotivev1alpha1.SeedOffered}},
 		{name: "another tag published", objects: []client.Object{seedStream(build.Namespace, map[string]string{"other": digest})}, want: unavailable},
@@ -127,6 +133,8 @@ func TestResolveSeed(t *testing.T) {
 			scheme := newTestSchemeWithTekton()
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tc.objects...).Build()
 			r := &ImageBuildReconciler{Client: c, APIReader: c, Scheme: scheme, Log: ctrl.Log.WithName("test")}
+			build := build.DeepCopy()
+			build.Status.Seed = tc.given
 			got := r.resolveSeed(context.Background(), build, nil)
 			if got == nil || *got != *tc.want {
 				t.Fatalf("seed = %+v, want %+v", got, tc.want)
@@ -177,6 +185,9 @@ func TestResolveSeedSkipsAnExpiredTag(t *testing.T) {
 func TestResolveSeedSkipsOtherBuilds(t *testing.T) {
 	disk := seedTestBuild()
 	disk.Spec.AIB.Mode = "disk"
+	unusable := seedTestBuild()
+	unusable.Status.Seed = &automotivev1alpha1.BuildSeedStatus{Tag: "t", Image: "i", Result: automotivev1alpha1.SeedUnusable}
+	off := &automotivev1alpha1.OSBuildsConfig{SharedBuildCache: &automotivev1alpha1.SharedBuildCacheConfig{Enabled: false}}
 	scheme := newTestSchemeWithTekton()
 	noAPI := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
 		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
@@ -190,8 +201,8 @@ func TestResolveSeedSkipsOtherBuilds(t *testing.T) {
 		client client.Client
 	}{
 		{name: "disk build", build: disk, client: fake.NewClientBuilder().WithScheme(scheme).Build()},
-		{name: "cache turned off", build: seedTestBuild(), client: fake.NewClientBuilder().WithScheme(scheme).Build(),
-			config: &automotivev1alpha1.OSBuildsConfig{SharedBuildCache: &automotivev1alpha1.SharedBuildCacheConfig{Enabled: false}}},
+		{name: "cache turned off", build: seedTestBuild(), client: fake.NewClientBuilder().WithScheme(scheme).Build(), config: off},
+		{name: "cache turned off after the seed was unusable", build: unusable, client: fake.NewClientBuilder().WithScheme(scheme).Build(), config: off},
 		{name: "no ImageStream API", build: seedTestBuild(), client: noAPI},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -436,6 +447,7 @@ func TestPipelineRunMountsTheOfferedSeed(t *testing.T) {
 		{name: "offered", seed: &automotivev1alpha1.BuildSeedStatus{Tag: "t", Image: image, Result: automotivev1alpha1.SeedOffered},
 			wantRef: image, wantPublish: repository + ":t", volume: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{Reference: image, PullPolicy: corev1.PullIfNotPresent}}},
 		{name: "unavailable", seed: &automotivev1alpha1.BuildSeedStatus{Tag: "t", Result: automotivev1alpha1.SeedUnavailable}, wantPublish: repository + ":t", volume: emptyDir},
+		{name: "unusable", seed: &automotivev1alpha1.BuildSeedStatus{Tag: "t", Image: image, Result: automotivev1alpha1.SeedUnusable}, wantPublish: repository + ":t", volume: emptyDir},
 		{name: "none", volume: emptyDir},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

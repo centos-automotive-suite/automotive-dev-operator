@@ -63,6 +63,41 @@ func TestRunPhase(t *testing.T) {
 	}
 }
 
+// Only a run that was given a seed, and whose build task never got its pod
+// started, makes way for one without the seed. The seed plays no part in any
+// other failure, and a TaskRun that is gone does not say what failed.
+func TestRestartsWithoutSeed(t *testing.T) {
+	reasons := map[tekton.TaskRunReason]bool{
+		tekton.TaskRunReasonImagePullFailed:            true,
+		tekton.TaskRunReasonPodCreationFailed:          true,
+		tekton.TaskRunReasonCreateContainerConfigError: false,
+		tekton.TaskRunReasonStepFailed:                 false,
+		tekton.TaskRunReasonFailed:                     false,
+		tekton.TaskRunReasonTimedOut:                   false,
+		tekton.TaskRunReasonCancelled:                  false,
+		tekton.TaskRunReasonPodEvicted:                 false,
+		// Another task of the run failed.
+		tekton.TaskRunReasonSuccessful: false,
+	}
+	for name, ref := range map[string]string{"seed": "registry/builds/aib-seed@sha256:1", "no seed": ""} {
+		run := testRun("p", 0, "Failed", "")
+		run.Spec.Params = tekton.Params{stringParam("seed-ref", ref), stringParam("seed-publish-ref", "registry/builds/aib-seed:t")}
+		for reason, unusable := range reasons {
+			t.Run(name+"/"+string(reason), func(t *testing.T) {
+				want := unusable && ref != ""
+				if got := restartsWithoutSeed(&run, resultTask("build-image", string(reason), nil)); got != want {
+					t.Fatalf("restartsWithoutSeed = %t, want %t", got, want)
+				}
+			})
+		}
+		t.Run(name+"/no TaskRun", func(t *testing.T) {
+			if restartsWithoutSeed(&run, nil) {
+				t.Fatal("restartsWithoutSeed = true, want false")
+			}
+		})
+	}
+}
+
 // An unfinished build may move anywhere, a finished one only to Expired.
 func TestCanTransition(t *testing.T) {
 	expired := api.ImageBuildPhaseExpired

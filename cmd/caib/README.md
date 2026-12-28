@@ -222,7 +222,9 @@ moment can all report `Published`, but the tag keeps only the last one's build
 root until a later build adds the others. When the controller cannot read or create
 the `aib-seed` ImageStream, the build runs without the cache and gets a
 `SharedBuildCacheSkipped` warning event; on a cluster without the ImageStream
-API, builds run without the cache and get no event. Set
+API, builds run without the cache and get no event. When a node cannot pull or
+mount the cache image, the build starts again without it and gets the same
+event, and its `status.seed.result` is `Unusable`. Set
 `OperatorConfig.spec.osBuilds.sharedBuildCache.enabled` to `false` to
 turn the cache off. A cache tag expires `sharedBuildCache.ttl` (default `720h`;
 `0` disables expiry) after the last build published to it. The next build then

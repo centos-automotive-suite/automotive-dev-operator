@@ -106,7 +106,7 @@ func TestPipelineTerminalArtifacts(t *testing.T) {
 				objects = append(objects, tr)
 			}
 			r := newTestReconciler(objects...)
-			if _, err := r.checkBuildProgress(context.Background(), ib); err != nil {
+			if _, err := r.handleBuildingState(context.Background(), ib); err != nil {
 				t.Fatal(err)
 			}
 			result := ib.Status.TerminalResult
@@ -148,7 +148,7 @@ func TestTerminalCollectionUsesAuthoritativeChildState(t *testing.T) {
 	r := newTestReconciler(ib, pr, running)
 	r.APIReader = newTestReconciler(ib.DeepCopy(), pr.DeepCopy(), completed).Client
 
-	if _, err := r.checkBuildProgress(context.Background(), ib); err != nil {
+	if _, err := r.handleBuildingState(context.Background(), ib); err != nil {
 		t.Fatal(err)
 	}
 	if ib.Status.TerminalResult == nil || ib.Status.TerminalResult.Flash.State != "Succeeded" ||
@@ -175,7 +175,7 @@ func TestFlashReportsReplacedWorkspaceLease(t *testing.T) {
 			flash.Spec.Params = tekton.Params{{Name: tasks.FlashWorkspaceLeaseParam, Value: *tekton.NewStructuredValues(tc.workspaceLease)}}
 			r := newTestReconciler(ib, resultPipeline(ib, tc.flash, flash), flash)
 
-			if _, err := r.checkBuildProgress(context.Background(), ib); err != nil {
+			if _, err := r.handleBuildingState(context.Background(), ib); err != nil {
 				t.Fatal(err)
 			}
 			if ib.Status.TerminalResult == nil || ib.Status.TerminalResult.Flash == nil {
@@ -223,7 +223,7 @@ func TestActivePipelineDoesNotPatchStatus(t *testing.T) {
 		},
 	})
 
-	result, err := r.checkBuildProgress(context.Background(), ib)
+	result, err := r.handleBuildingState(context.Background(), ib)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestTerminalMissingChildrenAndResults(t *testing.T) {
 	pr := resultPipeline(ib, "Failed", resultTask("build-image", "Succeeded", nil), resultTask("flash-image", "Failed", nil))
 	pr.Status.Results = []tekton.PipelineRunResult{{Name: "container-image-url", Value: *tekton.NewStructuredValues("registry/container")}}
 	r := newTestReconciler(ib, pr)
-	if _, err := r.checkBuildProgress(context.Background(), ib); err != nil {
+	if _, err := r.handleBuildingState(context.Background(), ib); err != nil {
 		t.Fatal(err)
 	}
 	result := ib.Status.TerminalResult
@@ -313,7 +313,7 @@ func TestBuildCostFromBuildTask(t *testing.T) {
 			build := resultTask("build-image", "Succeeded", map[string]string{"build-timing": tc.timing})
 			pr := resultPipeline(ib, "Succeeded", build)
 			r := newTestReconciler(ib, pr, build)
-			if _, err := r.checkBuildProgress(context.Background(), ib); err != nil {
+			if _, err := r.handleBuildingState(context.Background(), ib); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(ib.Status.Cost, tc.want) {
