@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+// Package catalogimage verifies CatalogImage resources and publishes images to the catalog.
 package catalogimage
 
 import (
@@ -34,7 +35,6 @@ import (
 const (
 	// Default requeue intervals
 	defaultVerificationInterval = 1 * time.Hour
-	retryInterval               = 30 * time.Second
 	unavailableRetryInterval    = 5 * time.Minute
 	maxVerificationFailures     = 5
 )
@@ -380,35 +380,6 @@ func (r *CatalogImageReconciler) getRegistryClient() RegistryClient {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *CatalogImageReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	// Add field indexers for efficient queries
-	registryURLIndexer := func(obj client.Object) []string {
-		catalogImage := obj.(*automotivev1alpha1.CatalogImage)
-		return []string{catalogImage.Spec.RegistryURL}
-	}
-	err := mgr.GetFieldIndexer().IndexField(
-		context.Background(),
-		&automotivev1alpha1.CatalogImage{},
-		"spec.registryUrl",
-		registryURLIndexer,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to create field index for spec.registryUrl: %w", err)
-	}
-
-	phaseIndexer := func(obj client.Object) []string {
-		catalogImage := obj.(*automotivev1alpha1.CatalogImage)
-		return []string{string(catalogImage.Status.Phase)}
-	}
-	err = mgr.GetFieldIndexer().IndexField(
-		context.Background(),
-		&automotivev1alpha1.CatalogImage{},
-		"status.phase",
-		phaseIndexer,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to create field index for status.phase: %w", err)
-	}
-
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&automotivev1alpha1.CatalogImage{}).
 		Complete(r)

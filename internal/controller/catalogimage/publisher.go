@@ -37,8 +37,6 @@ type PublishSource string
 const (
 	// PublishSourceImageBuild indicates the image was published from an ImageBuild
 	PublishSourceImageBuild PublishSource = "ImageBuild"
-	// PublishSourceExternal indicates the image was added as an external reference
-	PublishSourceExternal PublishSource = "External"
 	// PublishSourceManual indicates the image was manually added via API
 	PublishSourceManual PublishSource = "Manual"
 	// PublishSourceScheduled indicates the image was published from a scheduled build
@@ -73,11 +71,10 @@ type PublishOptions struct {
 	VerifyAccessibility bool
 }
 
-// Publisher handles publishing images to the catalog with audit event recording
+// Publisher handles publishing images to the catalog
 type Publisher struct {
 	client         client.Client
 	registryClient RegistryClient
-	auditRecorder  *AuditRecorder
 	log            logr.Logger
 }
 
@@ -85,13 +82,11 @@ type Publisher struct {
 func NewPublisher(
 	client client.Client,
 	registryClient RegistryClient,
-	auditRecorder *AuditRecorder,
 	log logr.Logger,
 ) *Publisher {
 	return &Publisher{
 		client:         client,
 		registryClient: registryClient,
-		auditRecorder:  auditRecorder,
 		log:            log.WithName("publisher"),
 	}
 }
@@ -162,10 +157,6 @@ func (p *Publisher) Publish(ctx context.Context, opts PublishOptions) (*PublishR
 
 	if err := p.deleteStale(ctx, catalogImage.Name, stale); err != nil {
 		return nil, err
-	}
-
-	if p.auditRecorder != nil {
-		p.auditRecorder.RecordPublished(ctx, catalogImage, string(opts.Source))
 	}
 
 	catalogImage.Status.PublishedAt = GetCurrentTime()
@@ -470,29 +461,6 @@ func (p *Publisher) extractRegistryURL(imageBuild *automotivev1alpha1.ImageBuild
 	}
 
 	return ""
-}
-
-// Unpublish removes a CatalogImage from the catalog with audit recording
-func (p *Publisher) Unpublish(ctx context.Context, name, namespace string) error {
-	log := p.log.WithValues("name", name, "namespace", namespace)
-	log.Info("Removing image from catalog")
-
-	catalogImage := &automotivev1alpha1.CatalogImage{}
-	if err := p.client.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, catalogImage); err != nil {
-		return fmt.Errorf("failed to get CatalogImage: %w", err)
-	}
-
-	// Record audit event before deletion
-	if p.auditRecorder != nil {
-		p.auditRecorder.RecordRemoved(ctx, catalogImage)
-	}
-
-	if err := p.client.Delete(ctx, catalogImage); err != nil {
-		return fmt.Errorf("failed to delete CatalogImage: %w", err)
-	}
-
-	log.Info("Successfully removed CatalogImage from catalog")
-	return nil
 }
 
 func resolvedExportFormat(imageBuild *automotivev1alpha1.ImageBuild) string {

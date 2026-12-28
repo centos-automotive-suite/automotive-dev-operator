@@ -96,7 +96,7 @@ func newFakePublisherWithRegistry(objs ...client.Object) *Publisher {
 			return []string{ci.Spec.RegistryURL}
 		}).
 		Build()
-	return NewPublisher(c, &stubRegistryClient{}, nil, logr.Discard())
+	return NewPublisher(c, &stubRegistryClient{}, logr.Discard())
 }
 
 func TestPublishFromImageBuild_PropagatesScheduleName(t *testing.T) {
@@ -181,7 +181,7 @@ func newFakePublisher(objs ...client.Object) *Publisher {
 			return []string{ci.Spec.RegistryURL}
 		}).
 		Build()
-	return NewPublisher(c, nil, nil, logr.Discard())
+	return NewPublisher(c, nil, logr.Discard())
 }
 
 func TestPublish_UpdatesExistingOnDuplicateRegistryURL(t *testing.T) {
@@ -294,7 +294,7 @@ func TestPublish_ReturnsErrorWhenStatusUpdateFails(t *testing.T) {
 			return fmt.Errorf("injected status failure")
 		},
 	})
-	pub := NewPublisher(c, nil, nil, logr.Discard())
+	pub := NewPublisher(c, nil, logr.Discard())
 
 	_, err := pub.Publish(context.Background(), PublishOptions{
 		Name:                 "nightly-qemu",

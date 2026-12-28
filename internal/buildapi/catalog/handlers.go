@@ -60,7 +60,7 @@ func NewHandler(client client.Client, log logr.Logger, defaultNamespace string) 
 		client:           client,
 		log:              log.WithName("catalog-handler"),
 		defaultNamespace: defaultNamespace,
-		publisher:        catalogimage.NewPublisher(client, catalogimage.NewRegistryClient(), nil, log),
+		publisher:        catalogimage.NewPublisher(client, catalogimage.NewRegistryClient(), log),
 	}
 }
 
