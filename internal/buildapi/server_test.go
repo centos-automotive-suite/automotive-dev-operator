@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"knative.dev/pkg/apis"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -649,6 +650,18 @@ var _ = Describe("APIServer", func() {
 				Build()
 		}
 
+		// cancelTestRun is the PipelineRun of a newCancelTestBuild. succeeded is its
+		// Succeeded condition, Unknown while it runs.
+		cancelTestRun := func(succeeded corev1.ConditionStatus) *tektonv1.PipelineRun {
+			run := &tektonv1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: "my-build-pr", Namespace: testNamespace}}
+			run.Status.SetCondition(&apis.Condition{Type: apis.ConditionSucceeded, Status: succeeded})
+			if succeeded != corev1.ConditionUnknown {
+				now := metav1.Now()
+				run.Status.CompletionTime = &now
+			}
+			return run
+		}
+
 		It("should return 404 when build does not exist", func() {
 			fakeClient := newCancelFakeClient()
 			server.deps.getClientFromRequest = func(_ *gin.Context) (ctrlclient.Client, error) {
@@ -737,7 +750,7 @@ var _ = Describe("APIServer", func() {
 			Expect(w.Code).To(Equal(http.StatusOK))
 			var resp map[string]string
 			Expect(json.Unmarshal(w.Body.Bytes(), &resp)).To(Succeed())
-			Expect(resp["message"]).To(ContainSubstring("cancelled"))
+			Expect(resp["message"]).To(Equal(`cancellation of build "my-build" requested`))
 
 			// Verify ImageBuild status was updated
 			updated := &automotivev1alpha1.ImageBuild{}
@@ -793,74 +806,45 @@ var _ = Describe("APIServer", func() {
 			Expect(updated.Status.Message).To(Equal("reconciled concurrently"))
 		})
 
-		It("should return 409 when PipelineRun already completed", func() {
-			build := newCancelTestBuild("Building", "my-build-pr")
-			completionTime := metav1.Now()
-			pipelineRun := &tektonv1.PipelineRun{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "my-build-pr",
-					Namespace: testNamespace,
-				},
-				Status: tektonv1.PipelineRunStatus{
-					PipelineRunStatusFields: tektonv1.PipelineRunStatusFields{
-						CompletionTime: &completionTime,
-					},
-				},
-			}
-			fakeClient := newCancelFakeClient(build, pipelineRun)
-			server.deps.getClientFromRequest = func(_ *gin.Context) (ctrlclient.Client, error) {
-				return fakeClient, nil
-			}
+		// The build's phase alone decides whether it can be cancelled: a run can end
+		// while its build goes on. Stopping the run is up to the controller.
+		deletingRun := cancelTestRun(corev1.ConditionFalse)
+		deletingRun.DeletionTimestamp = deletingRun.Status.CompletionTime
+		deletingRun.Finalizers = []string{metav1.FinalizerDeleteDependents}
+		DescribeTable("should mark a building build for cancellation and leave its PipelineRun alone",
+			func(runs ...ctrlclient.Object) {
+				build := newCancelTestBuild("Building", "my-build-pr")
+				fakeClient := newCancelFakeClient(append(runs, build)...)
+				server.deps.getClientFromRequest = func(_ *gin.Context) (ctrlclient.Client, error) {
+					return fakeClient, nil
+				}
+				before := &tektonv1.PipelineRunList{}
+				Expect(fakeClient.List(context.Background(), before)).To(Succeed())
+				Expect(before.Items).To(HaveLen(len(runs)))
 
-			w := httptest.NewRecorder()
-			c, _ := gin.CreateTestContext(w)
-			c.Request, _ = http.NewRequest(http.MethodPost, "/v1/builds/my-build/cancel", nil)
-			c.Set("requester", "alice")
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request, _ = http.NewRequest(http.MethodPost, "/v1/builds/my-build/cancel", nil)
+				c.Set("requester", "alice")
 
-			server.cancelBuild(c, "my-build")
+				server.cancelBuild(c, "my-build")
 
-			Expect(w.Code).To(Equal(http.StatusConflict))
-			Expect(w.Body.String()).To(ContainSubstring("already completed"))
-		})
-
-		It("should cancel a building build and patch its PipelineRun", func() {
-			build := newCancelTestBuild("Building", "my-build-pr")
-			pipelineRun := &tektonv1.PipelineRun{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "my-build-pr",
-					Namespace: testNamespace,
-				},
-			}
-			fakeClient := newCancelFakeClient(build, pipelineRun)
-			server.deps.getClientFromRequest = func(_ *gin.Context) (ctrlclient.Client, error) {
-				return fakeClient, nil
-			}
-
-			w := httptest.NewRecorder()
-			c, _ := gin.CreateTestContext(w)
-			c.Request, _ = http.NewRequest(http.MethodPost, "/v1/builds/my-build/cancel", nil)
-			c.Set("requester", "alice")
-
-			server.cancelBuild(c, "my-build")
-
-			Expect(w.Code).To(Equal(http.StatusOK))
-
-			// Verify PipelineRun was patched with Cancelled status
-			updatedPR := &tektonv1.PipelineRun{}
-			Expect(fakeClient.Get(context.Background(), types.NamespacedName{
-				Name: "my-build-pr", Namespace: testNamespace,
-			}, updatedPR)).To(Succeed())
-			Expect(string(updatedPR.Spec.Status)).To(Equal("Cancelled"))
-
-			// Verify ImageBuild status was updated
-			updated := &automotivev1alpha1.ImageBuild{}
-			Expect(fakeClient.Get(context.Background(), types.NamespacedName{
-				Name: "my-build", Namespace: testNamespace,
-			}, updated)).To(Succeed())
-			Expect(updated.Status.Phase).To(Equal("Building"))
-			Expect(updated.Annotations["automotive.sdv.cloud.redhat.com/cancel-requested"]).To(Equal("true"))
-			Expect(updated.Status.CompletionTime).To(BeNil())
-		})
+				Expect(w.Code).To(Equal(http.StatusOK), w.Body.String())
+				updated := &automotivev1alpha1.ImageBuild{}
+				Expect(fakeClient.Get(context.Background(), ctrlclient.ObjectKeyFromObject(build), updated)).To(Succeed())
+				Expect(updated.Annotations[terminal.CancellationAnnotation]).To(Equal("true"))
+				Expect(updated.Status.Phase).To(Equal("Building"))
+				Expect(updated.Status.CompletionTime).To(BeNil())
+				after := &tektonv1.PipelineRunList{}
+				Expect(fakeClient.List(context.Background(), after)).To(Succeed())
+				Expect(after.Items).To(Equal(before.Items))
+			},
+			Entry("while the run is running", cancelTestRun(corev1.ConditionUnknown)),
+			Entry("when the run succeeded and the build does not show it yet", cancelTestRun(corev1.ConditionTrue)),
+			Entry("when the run failed", cancelTestRun(corev1.ConditionFalse)),
+			Entry("while the run is being deleted", deletingRun),
+			Entry("when the run is gone"),
+		)
 	})
 
 	Context("OperatorConfig Endpoint", func() {

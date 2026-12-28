@@ -25,8 +25,7 @@ package buildapi
 // +kubebuilder:rbac:groups=automotive.sdv.cloud.redhat.com,namespace=system,resources=imagebuilds/finalizers;containerbuilds/finalizers,verbs=update
 // +kubebuilder:rbac:groups=tekton.dev,namespace=system,resources=taskruns/finalizers,verbs=update
 //
-// Cancelling builds, and flash TaskRuns.
-// +kubebuilder:rbac:groups=tekton.dev,namespace=system,resources=pipelineruns,verbs=get;update
+// Flash TaskRuns.
 // +kubebuilder:rbac:groups=tekton.dev,namespace=system,resources=taskruns,verbs=get;list;create;delete
 //
 // Build Secrets, and the JWT CA Secrets and ConfigMaps, which it polls by
