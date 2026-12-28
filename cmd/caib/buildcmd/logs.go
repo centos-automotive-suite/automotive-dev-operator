@@ -50,6 +50,7 @@ func (h *Handler) waitForBuildCompletion(ctx context.Context, api *buildapiclien
 	logClient := &http.Client{
 		Transport: logTransport,
 	}
+	common.GuardRedirects(logClient)
 	streamState := &logstream.State{}
 	pb := ui.NewProgressBar()
 
@@ -292,6 +293,7 @@ func (h *Handler) RunLogs(_ *cobra.Command, args []string) {
 			Timeout:   2 * time.Minute,
 			Transport: logTransport,
 		}
+		common.GuardRedirects(logClient)
 		streamState := &logstream.State{}
 		if err := h.tryLogStreaming(ctx, logClient, name, streamState); err != nil {
 			clilog.Infof("Could not retrieve logs (pods may have been cleaned up). Use 'caib image show %s' for details.\n", name)

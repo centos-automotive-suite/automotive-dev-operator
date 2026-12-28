@@ -30,6 +30,7 @@ type Client struct {
 	baseURL              *url.URL
 	httpClient           *http.Client
 	authToken            string
+	redirectCheck        func(url string) error
 	observeServerVersion func(serverVersion string)
 }
 
@@ -50,6 +51,14 @@ func New(base string, opts ...Option) (*Client, error) {
 	for _, o := range opts {
 		o(c)
 	}
+	if c.redirectCheck != nil {
+		c.httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			return c.redirectCheck(req.URL.String())
+		}
+	}
 	return c, nil
 }
 
@@ -58,6 +67,13 @@ type Option func(*Client)
 
 // WithHTTPClient sets a custom HTTP client for the build API client.
 func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.httpClient = h } }
+
+// WithRedirectCheck sets check, called with each redirect target before the
+// client follows it. Returning an error stops the redirect. The standard
+// ten-redirect limit still applies.
+func WithRedirectCheck(check func(url string) error) Option {
+	return func(c *Client) { c.redirectCheck = check }
+}
 
 // WithServerVersionObserver calls observe with the version the Build API
 // reports in each successful response, or "" when it reports none, as servers
