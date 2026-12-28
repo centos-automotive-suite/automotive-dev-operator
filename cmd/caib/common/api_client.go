@@ -3,6 +3,7 @@ package caibcommon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -91,7 +92,11 @@ func CreateBuildAPIClient(serverURL string, authToken *string, insecureSkipTLS b
 	return buildapiclient.New(serverURL, opts...)
 }
 
-// ExecuteWithReauth executes an API call and retries once after re-auth on auth errors.
+// ExecuteWithReauth executes an API call and, on a 401, retries with a token
+// from re-authentication and then with the kubeconfig token. A token the server
+// has already rejected is skipped: a cached OIDC token can be unexpired and still
+// refused, and re-authentication hands that same token back. When no token is
+// accepted, the error carries the last 401 and, if re-authentication failed, why.
 func ExecuteWithReauth(
 	serverURL string,
 	authToken *string,
@@ -128,32 +133,39 @@ func ExecuteWithReauth(
 	if !auth.IsAuthError(err) {
 		return err
 	}
+	rejected := map[string]bool{currentToken: true}
 
 	clilog.Statusln("Authentication failed (401), re-authenticating...")
 	// Offer no external token: the current one was just rejected, so handing it
 	// back would only cache it and return it unchanged.
-	newToken, _, err := auth.GetTokenWithReauth(ctx, serverURL, "", insecureSkipTLS)
-	if err != nil {
-		return fmt.Errorf("re-authentication failed: %w", err)
-	}
-	setToken(newToken)
-
-	clilog.Statusln("Retrying request...")
-	err = runWithFreshClient()
-	if err == nil {
-		return nil
-	}
-	if !auth.IsAuthError(err) {
-		return err
-	}
-
-	if tok, loadErr := LoadTokenFromKubeconfig(); loadErr == nil && strings.TrimSpace(tok) != "" {
-		setToken(tok)
-		clilog.Statusln("Attempting kubeconfig fallback...")
-		return runWithFreshClient()
+	// A failed re-authentication (issuer unreachable, login timed out) still
+	// leaves the kubeconfig to try; its error is kept to report alongside the 401.
+	newToken, _, reauthErr := auth.GetTokenWithReauth(ctx, serverURL, "", insecureSkipTLS)
+	if reauthErr != nil {
+		reauthErr = fmt.Errorf("re-authentication failed: %w", reauthErr)
+		clilog.Statusf("%v\n", reauthErr)
+	} else if newToken = strings.TrimSpace(newToken); newToken != "" && !rejected[newToken] {
+		setToken(newToken)
+		clilog.Statusln("Retrying request...")
+		err = runWithFreshClient()
+		if err == nil || !auth.IsAuthError(err) {
+			return err
+		}
+		rejected[currentToken] = true
 	}
 
-	return err
+	if tok, loadErr := LoadTokenFromKubeconfig(); loadErr == nil {
+		if tok = strings.TrimSpace(tok); tok != "" && !rejected[tok] {
+			setToken(tok)
+			clilog.Statusln("Attempting kubeconfig fallback...")
+			err = runWithFreshClient()
+			if err == nil || !auth.IsAuthError(err) {
+				return err
+			}
+		}
+	}
+
+	return errors.Join(err, reauthErr)
 }
 
 // LoadTokenFromKubeconfig loads a bearer token from kubeconfig.
