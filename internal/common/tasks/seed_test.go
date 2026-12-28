@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -212,12 +213,8 @@ func TestLinkSeedLinksEverySeededObject(t *testing.T) {
 	}
 }
 
-// AIB has osbuild save the trees a later build in the same directory could
-// start from. A build that may publish its build root is the only one in its
-// directory, so osbuild saves that tree alone: each other one is a copy of up
-// to several gigabytes that no build reads. Other builds run osbuild as AIB
-// asks.
-func TestPublishingBuildSavesOnlyItsBuildRoot(t *testing.T) {
+// Only a workspace's cache has later builds to use the other trees.
+func TestOnlyAWorkspaceCacheSavesMoreThanTheBuildRoot(t *testing.T) {
 	asked := []string{"build", "extra-tree-content", "qm_rootfs_base", "qm_rootfs", "data", "rootfs", builtTree}
 	args := []string{"--store", "/build/osbuild_store", "--output-directory", "/build/image output"}
 	for _, tree := range asked {
@@ -229,12 +226,13 @@ func TestPublishingBuildSavesOnlyItsBuildRoot(t *testing.T) {
 		`printf '%s\n' "${COMMON_BUILD_ARGS[@]}" > "$TEST_DIR/aib"
 osbuild "$@"`
 	for _, tc := range []struct {
-		name, publishRef string
-		saved            []string
-		unlimited        bool
+		name, publishRef, persistentCache string
+		saved                             []string
+		unlimited                         bool
 	}{
 		{name: "may publish", publishRef: "registry/builds/aib-seed:autosd-amd64-traditional-71077049", saved: []string{"build"}, unlimited: true},
-		{name: "may not publish", saved: asked},
+		{name: "may not publish", saved: []string{"build"}},
+		{name: "workspace cache", persistentCache: "true", saved: asked, unlimited: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -245,7 +243,7 @@ osbuild "$@"`
 			}
 			cmd := exec.Command("bash", append([]string{"-c", script, "build_image.sh"}, args...)...)
 			cmd.Env = append(os.Environ(), "TEST_DIR="+dir, "OSBUILD_PATH="+osbuild, "PATH="+filepath.Dir(osbuild)+":"+os.Getenv("PATH"),
-				"BUILD_DIR="+dir, "SEED_PUBLISH_REF="+tc.publishRef)
+				"BUILD_DIR="+dir, "SEED_PUBLISH_REF="+tc.publishRef, "USE_PERSISTENT_CACHE="+tc.persistentCache)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("build arguments: %v\n%s", err, out)
 			}
@@ -266,6 +264,159 @@ osbuild "$@"`
 			}
 			if got := slices.Contains(lines("aib"), "--cache-max-size=unlimited"); got != tc.unlimited {
 				t.Errorf("osbuild may save trees at all: %t, want %t", got, tc.unlimited)
+			}
+		})
+	}
+}
+
+// osbuildStoreHarness stubs aib to run osbuild with the size it is given, and
+// not at all for a builder that is up to date.
+const osbuildStoreHarness = `
+PREPARES_BUILDER="$TEST_PREPARES_BUILDER"
+PULLS_BUILDER="$TEST_PREPARES_BUILDER"
+SECURE_BUILD="$TEST_SECURE_BUILD"
+aib() {
+  local arg run=image
+  local -a size=()
+  for arg; do
+    case "$arg" in
+      build-builder) run=builder ;;
+      --if-needed) [ "$SCENARIO" != unchanged ] || return 0 ;;
+      --cache-max-size=*) size=("$arg") ;;
+    esac
+  done
+  printf 'sha256:%064d' 0 > "$TEST_DIR/local"
+  env RUN="$run" osbuild --checkpoint build --checkpoint rootfs "${size[@]}" image.json
+}
+pull_registry_image() {
+  [ "$SCENARIO" != pull-fails-once ] || [ -e "$TEST_DIR/pulled" ] || { touch "$TEST_DIR/pulled"; return 1; }
+}
+`
+
+// fakeOsbuild records what each run makes and saves. Like osbuild, it saves
+// trees only in a store that was given a size, by this run or an earlier one.
+const fakeOsbuild = `#!/bin/bash
+store="$TEST_DIR/build/osbuild_store"
+mkdir -p "$store/objects"
+asked=() makes="" saves=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --checkpoint) asked+=("$2"); shift ;;
+    --cache-max-size=*) touch "$store/size" ;;
+  esac
+  shift
+done
+[ -e "$store/objects/build" ] || makes=" makes build,"
+for tree in "${asked[@]}"; do
+  [ "$tree" = build ] || tree="$RUN-$tree"
+  if [ -e "$store/size" ] && mkdir "$store/objects/$tree" 2>/dev/null; then saves+=" $tree"; fi
+done
+echo "$RUN$makes saves${saves:- nothing}" >> "$TEST_DIR/runs"
+`
+
+// The image reuses the build root the builder's run saved, unless the build is
+// secure or reproducible.
+func TestBuilderAndImageShareTheBuildRoot(t *testing.T) {
+	const (
+		upToDate = "unchanged"
+		built    = "missing"
+		rebuilt  = "pull-fails-once"
+
+		builderSaves  = "builder makes build, saves build"
+		builderDrops  = "builder makes build, saves nothing"
+		builderReuses = "builder saves nothing"
+		imageDrops    = "image makes build, saves nothing"
+		imageReuses   = "image saves nothing"
+		imageSavesAll = "image makes build, saves build image-rootfs"
+	)
+	for _, tc := range []struct {
+		builder                        string // the scenario, or "" for a build that prepares none
+		persistent, publishes, seedHit bool
+		secure, reproducible           bool
+		sized                          bool // an earlier build gave the store a size
+		want                           []string
+	}{
+		{want: []string{imageDrops}},
+		{publishes: true, want: []string{"image makes build, saves build"}},
+		{publishes: true, seedHit: true, want: []string{imageReuses}},
+		{builder: upToDate, want: []string{imageDrops}},
+		{builder: upToDate, publishes: true, want: []string{"image makes build, saves build"}},
+		{builder: upToDate, publishes: true, seedHit: true, want: []string{imageReuses}},
+		{builder: built, want: []string{builderSaves, imageReuses}},
+		{builder: built, publishes: true, want: []string{builderSaves, imageReuses}},
+		{builder: built, publishes: true, seedHit: true, want: []string{builderReuses, imageReuses}},
+		{builder: rebuilt, want: []string{builderSaves, builderReuses, imageReuses}},
+		{builder: rebuilt, publishes: true, want: []string{builderSaves, builderReuses, imageReuses}},
+		{persistent: true, want: []string{imageSavesAll}},
+		{persistent: true, publishes: true, want: []string{imageSavesAll}},
+		{persistent: true, builder: upToDate, want: []string{imageSavesAll}},
+		{persistent: true, builder: upToDate, publishes: true, want: []string{imageSavesAll}},
+		{persistent: true, builder: built, want: []string{builderSaves, "image saves image-rootfs"}},
+		{persistent: true, builder: built, publishes: true, want: []string{builderSaves, "image saves image-rootfs"}},
+		{persistent: true, builder: rebuilt, want: []string{builderSaves, builderReuses, "image saves image-rootfs"}},
+		{persistent: true, builder: rebuilt, publishes: true, want: []string{builderSaves, builderReuses, "image saves image-rootfs"}},
+		{persistent: true, sized: true, builder: built, want: []string{builderSaves, "image saves image-rootfs"}},
+
+		{secure: true, builder: upToDate, want: []string{imageDrops}},
+		{reproducible: true, builder: upToDate, want: []string{imageDrops}},
+		{secure: true, builder: built, want: []string{builderDrops, imageDrops}},
+		{reproducible: true, builder: built, want: []string{builderDrops, imageDrops}},
+		{secure: true, reproducible: true, builder: built, want: []string{builderDrops, imageDrops}},
+		{secure: true, builder: rebuilt, want: []string{builderDrops, builderDrops, imageDrops}},
+		{reproducible: true, builder: rebuilt, want: []string{builderDrops, builderDrops, imageDrops}},
+		{persistent: true, secure: true, builder: built, want: []string{builderDrops, imageSavesAll}},
+		{persistent: true, reproducible: true, builder: built, want: []string{builderDrops, imageSavesAll}},
+		{persistent: true, secure: true, builder: rebuilt, want: []string{builderDrops, builderDrops, imageSavesAll}},
+		{persistent: true, reproducible: true, builder: rebuilt, want: []string{builderDrops, builderDrops, imageSavesAll}},
+		{persistent: true, sized: true, secure: true, builder: built, want: []string{builderSaves, "image saves image-rootfs"}},
+		{persistent: true, sized: true, reproducible: true, builder: built, want: []string{builderSaves, "image saves image-rootfs"}},
+	} {
+		t.Run(fmt.Sprintf("builder=%s,persistent=%t,sized=%t,publishes=%t,seedHit=%t,secure=%t,reproducible=%t",
+			tc.builder, tc.persistent, tc.sized, tc.publishes, tc.seedHit, tc.secure, tc.reproducible), func(t *testing.T) {
+			dir := t.TempDir()
+			seed, osbuild := filepath.Join(dir, "seed"), filepath.Join(dir, "bin", "osbuild")
+			writeFiles(t, map[string]string{
+				osbuild: fakeOsbuild,
+				filepath.Join(seed, "objects", "build", "object.info"):          "{}",
+				filepath.Join(seed, "objects", "build", "data", "tree", "sudo"): "sudo",
+			})
+			if err := os.Chmod(osbuild, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.sized {
+				writeFiles(t, map[string]string{filepath.Join(dir, "build", "osbuild_store", "size"): ""})
+			}
+			script := strings.Replace(builderCacheTestScript(t, "build", dir), builderCacheHarness, builderCacheHarness+osbuildStoreHarness, 1)
+			script = strings.Replace(script, "\nprepare_builder_if_needed\n", "\nlink_seed\nprepare_builder_if_needed\n", 1) +
+				shellFunctions(t, buildImageScript, "declare -a COMMON_BUILD_ARGS=(", "\nrun_aib_command() {") +
+				"\naib --verbose build \"${COMMON_BUILD_ARGS[@]}\"\n"
+			env := map[string]string{
+				"TEST_DIR": dir, "RESULT_PATH": filepath.Join(dir, "result"), "SCENARIO": tc.builder,
+				"TEST_PREPARES_BUILDER": strconv.FormatBool(tc.builder != ""), "REBUILD_BUILDER": "false", "BUILDER_CACHE_POLICY": "validate",
+				"TEST_SECURE_BUILD": strconv.FormatBool(tc.secure), "REPRODUCIBLE": strconv.FormatBool(tc.reproducible),
+				"USE_PERSISTENT_CACHE": strconv.FormatBool(tc.persistent), "SEED_REF": "", "SEED_PUBLISH_REF": "", "SEED_PATH": seed,
+				"OSBUILD_PATH": osbuild, "PATH": filepath.Dir(osbuild) + ":" + os.Getenv("PATH"),
+			}
+			if tc.publishes {
+				env["SEED_PUBLISH_REF"] = "registry/builds/aib-seed:autosd-amd64-bootc-71077049"
+			}
+			if tc.seedHit {
+				env["SEED_REF"] = "registry/builds/aib-seed@sha256:" + strings.Repeat("b", 64)
+			}
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Env = os.Environ()
+			for name, value := range env {
+				cmd.Env = append(cmd.Env, name+"="+value)
+			}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("build failed: %v\n%s", err, out)
+			}
+			runs, err := os.ReadFile(filepath.Join(dir, "runs"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Split(strings.TrimSuffix(string(runs), "\n"), "\n"); !slices.Equal(got, tc.want) {
+				t.Errorf("osbuild runs:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(tc.want, "\n  "))
 			}
 		})
 	}
