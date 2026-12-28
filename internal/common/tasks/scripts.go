@@ -24,6 +24,9 @@ var buildImageScript string
 //go:embed scripts/hermeto.sh
 var hermetoScript string
 
+//go:embed scripts/seed_publish.py
+var seedPublishScript string
+
 // BuildImageScript contains the embedded shell script for building images.
 // It is the concatenation of common.sh and build_image.sh.
 var BuildImageScript = ""
@@ -76,6 +79,7 @@ const TaskScriptsDir = "/task-scripts"
 const (
 	findManifestScriptFile = "find_manifest.sh"
 	buildImageScriptFile   = "build_image.sh"
+	seedPublishScriptFile  = "seed_publish.py"
 )
 
 // TaskScripts returns the files of TaskScriptsDir by name, composed from the
@@ -85,6 +89,7 @@ func TaskScripts() map[string]string {
 	return map[string]string{
 		findManifestScriptFile: FindManifestScript,
 		buildImageScriptFile:   BuildImageScript,
+		seedPublishScriptFile:  seedPublishScript,
 	}
 }
 
@@ -110,6 +115,12 @@ func scriptsVolume(buildConfig *BuildConfig) corev1.Volume {
 
 func scriptsVolumeMount() corev1.VolumeMount {
 	return corev1.VolumeMount{Name: scriptsVolumeName, MountPath: scriptsMountPath, ReadOnly: true}
+}
+
+// taskScriptsDirEnv gives a step that runs TaskScripts the directory they are
+// in, so a script can run the others, such as its Python helpers.
+func taskScriptsDirEnv() corev1.EnvVar {
+	return corev1.EnvVar{Name: "TASK_SCRIPTS_DIR", Value: path.Join(scriptsMountPath, TaskScriptsDir)}
 }
 
 // runTaskScript is the inline script of a step that runs file of TaskScripts

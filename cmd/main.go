@@ -23,6 +23,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	imagev1 "github.com/openshift/api/image/v1"
 	routev1 "github.com/openshift/api/route/v1"
@@ -56,6 +57,7 @@ import (
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/imagereseal"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/operatorconfig"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/scheduledimagebuild"
+	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/seedcache"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/webhookdelivery"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/controller/workspace"
 	// +kubebuilder:scaffold:imports
@@ -255,6 +257,7 @@ func main() {
 
 	if mode == modeBuild || mode == modeAll {
 		setupBuilderCache(mgr)
+		setupSeedCache(mgr)
 
 		imageBuildReconciler := &imagebuild.ImageBuildReconciler{
 			Client:     mgr.GetClient(),
@@ -397,6 +400,15 @@ func readTracingConfig(restConfig *rest.Config, s *runtime.Scheme, namespace str
 	}
 
 	return true, cfg.Spec.Tracing.GetEndpoint(), cfg.Spec.Tracing.GetSamplingRatio(), cfg.Spec.Tracing.IsInsecure()
+}
+
+func setupSeedCache(mgr ctrl.Manager) {
+	if err := (&seedcache.Reconciler{
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Now: time.Now,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "SeedCache")
+		os.Exit(1)
+	}
 }
 
 func setupBuilderCache(mgr ctrl.Manager) {

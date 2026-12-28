@@ -925,6 +925,11 @@ type OSBuildsConfig struct {
 	// +optional
 	BuilderCacheTTL string `json:"builderCacheTTL,omitempty"`
 
+	// SharedBuildCache configures the cache of osbuild build roots that
+	// package and bootc builds share through the aib-seed ImageStream.
+	// +optional
+	SharedBuildCache *SharedBuildCacheConfig `json:"sharedBuildCache,omitempty"`
+
 	// MaxBuildTTL is the maximum TTL that users can request for individual builds.
 	// Build requests specifying a TTL greater than this value are rejected.
 	// Set to "0" for no maximum. Uses Go duration format (e.g. "168h" for 1 week).
@@ -937,6 +942,33 @@ type OSBuildsConfig struct {
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	RegistryTokenLifetimeSeconds int64 `json:"registryTokenLifetimeSeconds,omitempty"`
+}
+
+// SharedBuildCacheConfig configures the shared build cache: the build roots
+// that builds publish to the aib-seed ImageStream and mount from it.
+type SharedBuildCacheConfig struct {
+	// Enabled lets builds mount and publish the shared build cache. Turning it
+	// off keeps the cache's images until TTL removes them.
+	// +kubebuilder:default=true
+	Enabled bool `json:"enabled"`
+
+	// TTL is how long builds use a cache tag after the last build published to
+	// it. The next build then makes its build root anew and publishes it; a tag
+	// that no build publishes to again is removed a day later. Uses Go duration
+	// format; "0" disables expiry. Default: "720h" (30 days).
+	// +kubebuilder:validation:Pattern=`^0$|^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
+	// +optional
+	TTL string `json:"ttl,omitempty"`
+
+	// Repositories are mirrors of the distro's and targets' repositories,
+	// such as a cluster's own copy of them. A build publishes to the cache
+	// only packages from the repositories AIB names for its distro and
+	// target, and a build cannot tell a mirror from a repository of its own,
+	// so packages from a mirror count only when it is listed here. Each URL
+	// covers its path and everything below it; a bare host covers the host.
+	// +kubebuilder:validation:items:Pattern=`^https?://\S+$`
+	// +optional
+	Repositories []string `json:"repositories,omitempty"`
 }
 
 // CertificateSourceRef references a Secret or ConfigMap that contains trusted CA certificates.
@@ -989,6 +1021,36 @@ func (c *OSBuildsConfig) GetBuilderCacheTTL() (time.Duration, error) {
 	ttl, err := time.ParseDuration(value)
 	if err != nil || ttl < 0 {
 		return 0, fmt.Errorf("invalid builderCacheTTL %q", value)
+	}
+	return ttl, nil
+}
+
+// SharedBuildCacheEnabled reports whether builds use the shared build cache,
+// which is on unless an OperatorConfig turns it off.
+func (c *OSBuildsConfig) SharedBuildCacheEnabled() bool {
+	return c == nil || c.SharedBuildCache == nil || c.SharedBuildCache.Enabled
+}
+
+// GetSharedBuildCacheRepositories returns the mirrors whose packages builds
+// may publish to the shared build cache, besides the distro's and target's
+// own repositories.
+func (c *OSBuildsConfig) GetSharedBuildCacheRepositories() []string {
+	if c == nil || c.SharedBuildCache == nil {
+		return nil
+	}
+	return c.SharedBuildCache.Repositories
+}
+
+// GetSharedBuildCacheTTL returns how long builds use a shared build cache tag
+// after the last build published to it; zero disables expiry.
+func (c *OSBuildsConfig) GetSharedBuildCacheTTL() (time.Duration, error) {
+	value := "720h"
+	if c != nil && c.SharedBuildCache != nil && c.SharedBuildCache.TTL != "" {
+		value = c.SharedBuildCache.TTL
+	}
+	ttl, err := time.ParseDuration(value)
+	if err != nil || ttl < 0 {
+		return 0, fmt.Errorf("invalid sharedBuildCache.ttl %q", value)
 	}
 	return ttl, nil
 }
