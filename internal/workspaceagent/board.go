@@ -27,7 +27,11 @@ const (
 	checkWait = 5 * time.Second
 )
 
-var errBoardUsage = errors.New(`usage: workspace-agent board deploy|command|shell [--state-dir DIR] [--key FILE] --lease LEASE -- [args]
+// workspaceKey is the SSH key that the workspace's pod creates when it starts.
+// It is a variable only so that tests can use a key of their own.
+var workspaceKey = "/workspace/.ssh/id_ed25519"
+
+var errBoardUsage = errors.New(`usage: workspace-agent board deploy|command|shell [--state-dir DIR] --lease LEASE -- [args]
 
   deploy SRC DEST ...  copy files from the workspace to the board
   command COMMAND      run a command in the board's shell
@@ -79,7 +83,6 @@ func runBoard(args []string) (int, error) {
 	action := args[0]
 	flags := flag.NewFlagSet(action, flag.ContinueOnError)
 	stateDir := flags.String("state-dir", StateDir, "state directory of the agent that keeps the tunnel")
-	key := flags.String("key", "/workspace/.ssh/id_ed25519", "the workspace's SSH key, with its public half next to it")
 	lease := flags.String("lease", "", "Jumpstarter lease for the board")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 0, err
@@ -88,7 +91,7 @@ func runBoard(args []string) (int, error) {
 		return 0, errBoardUsage
 	}
 	args = flags.Args()
-	b := &board{agent: tunnelClient(*stateDir), lease: *lease, key: *key, wait: boardWait, check: checkWait, log: os.Stdout}
+	b := &board{agent: tunnelClient(*stateDir), lease: *lease, key: workspaceKey, wait: boardWait, check: checkWait, log: os.Stdout}
 	ctx := context.Background()
 	switch {
 	case action == "deploy" && len(args) > 0 && len(args)%2 == 0:

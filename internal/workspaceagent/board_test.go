@@ -20,10 +20,16 @@ import (
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
 )
 
+// testKeyEnv names the SSH key for the runs and shells of a test that needs one.
+const testKeyEnv = "WORKSPACE_AGENT_TEST_KEY"
+
 // TestMain lets the tests' runs start this binary the way they start the
 // agent's in a workspace.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "board" {
+		if key, ok := os.LookupEnv(testKeyEnv); ok {
+			workspaceKey = key
+		}
 		os.Exit(Board(os.Args[2:]))
 	}
 	os.Exit(m.Run())
@@ -437,10 +443,10 @@ esac
 echo 'root@127.0.0.1: Permission denied (publickey,password).' >&2; exit 255`)
 	board.script("password", "cat >> authorized_keys")
 	board.script("session", "echo board session; exit 6")
-	a, stateDir := newBoardAgent(t)
 	key := testKey(t)
-	command := strings.Replace(BoardShell("lease-1"), "'--lease'", buildcontract.ShellCommand("--key", key, "--lease"), 1)
-	output, closed := readShell(t, dialShellPath(t, a, "/shell?"+url.Values{"command": {forTest(t, command, stateDir)}}.Encode()))
+	t.Setenv(testKeyEnv, key)
+	a, stateDir := newBoardAgent(t)
+	output, closed := readShell(t, dialBoardShell(t, a, stateDir))
 	if !strings.Contains(output, "SSH key injected\r\n[-p][41001][-i]["+key+"]") || !strings.HasSuffix(output, "board session\r\n") {
 		t.Errorf("output:\n%s\nwant the key injected, then the session", output)
 	}
