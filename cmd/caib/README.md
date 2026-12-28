@@ -158,6 +158,7 @@ caib image build <manifest.aib.yml> [flags]
 | `--flash` | `false` | Flash image to device after build completes (via Jumpstarter) |
 | `--client` | (auto-detected) | Path to Jumpstarter client config file |
 | `--exporter` | | Direct exporter selector (alternative to `--target` lookup) |
+| `--exporter-name` | | Target a specific exporter/device by name (`jmp create lease -n`; no target mapping needed; checked against `--exporter` or the target's selector) |
 | `--flash-cmd` | | Override flash command (default: from OperatorConfig target mapping) |
 | `--lease-duration` | `03:00:00` | Device lease duration for flash (HH:MM:SS) |
 | `--lease` | | Existing Jumpstarter lease name (mutually exclusive with `--lease-duration`) |
@@ -308,6 +309,7 @@ caib image disk <container-ref> [flags]
 | `--flash` | `false` | Flash image to device after build completes (via Jumpstarter) |
 | `--client` | (auto-detected) | Path to Jumpstarter client config file |
 | `--exporter` | | Direct exporter selector (alternative to `--target` lookup) |
+| `--exporter-name` | | Target a specific exporter/device by name (`jmp create lease -n`; no target mapping needed; checked against `--exporter` or the target's selector) |
 | `--flash-cmd` | | Override flash command (default: from OperatorConfig target mapping) |
 | `--lease-duration` | `03:00:00` | Device lease duration for flash (HH:MM:SS) |
 | `--lease` | | Existing Jumpstarter lease name (mutually exclusive with `--lease-duration`) |
@@ -374,6 +376,7 @@ caib image build-dev <manifest.aib.yml> [flags]
 | `--flash` | `false` | Flash image to device after build completes (via Jumpstarter) |
 | `--client` | (auto-detected) | Path to Jumpstarter client config file |
 | `--exporter` | | Direct exporter selector (alternative to `--target` lookup) |
+| `--exporter-name` | | Target a specific exporter/device by name (`jmp create lease -n`; no target mapping needed; checked against `--exporter` or the target's selector) |
 | `--flash-cmd` | | Override flash command (default: from OperatorConfig target mapping) |
 | `--lease-duration` | `03:00:00` | Device lease duration for flash (HH:MM:SS) |
 | `--lease` | | Existing Jumpstarter lease name (mutually exclusive with `--lease-duration`) |
@@ -548,6 +551,7 @@ caib image flash <oci-registry-reference> [flags]
 | `-t`, `--target` | | Target platform for exporter lookup |
 | `--client` | (auto-detected) | Path to Jumpstarter client config file |
 | `--exporter` | | Direct exporter selector (alternative to `--target`) |
+| `--exporter-name` | | Target a specific exporter/device by name (`jmp create lease -n`; no target needed; checked against `--exporter` or the target's selector) |
 | `--flash-cmd` | | Override flash command (default: from OperatorConfig target mapping) |
 | `--lease-duration` | `03:00:00` | Device lease duration (HH:MM:SS) |
 | `--lease` | | Existing Jumpstarter lease name (mutually exclusive with `--lease-duration`) |
@@ -566,7 +570,19 @@ caib image flash quay.io/org/disk:v1 --client ~/.jumpstarter/client.yaml --targe
 
 # Flash with explicit exporter selector
 caib image flash quay.io/org/disk:v1 --exporter "board-type=j784s4evm"
+
+# Flash to one named exporter/device (jmp create lease -n)
+caib image flash quay.io/org/disk:v1 --exporter-name rpi-5
 ```
+
+**Named exporters.** `--exporter-name` leases one specific exporter with `jmp create lease -n`, on `image flash` and on `image build`, `build-dev` and `disk` with `--flash`. It needs no target mapping.
+
+- On `image flash` the target is auto-detected from the image annotations only when none of `--target`, `--exporter` or `--exporter-name` is given. On the build commands the target comes from the build.
+- When there is a target, its mapping supplies the flash command (unless you pass `--flash-cmd`) and its selector. That selector, or `--exporter`, is sent next to the name, and Jumpstarter rejects the lease when the exporter does not match it. Without a target or `--exporter`, the name alone picks the device and the default flash command is used.
+- An empty value, such as `--exporter-name "$BOARD"` with `BOARD` unset, is an error rather than "no name".
+- A name must be a lowercase DNS-1123 name; the Build API rejects anything else when the request is submitted.
+- `--lease` and `--exporter-name` cannot be used together: the existing lease is used as it is, so the name would be ignored.
+- A name that does not exist, or does not match the selector, only fails at the flash step. On `image build` that is after the build, so check the name with `jmp get exporters` first.
 
 ### image logs
 

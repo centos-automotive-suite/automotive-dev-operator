@@ -87,6 +87,13 @@ func (h *Handler) handleError(err error) {
 	os.Exit(1)
 }
 
+// manifestReadTimeout bounds the best-effort read of the image manifest that
+// detects the target before a flash is submitted. A registry that accepts the
+// connection and then stalls would otherwise block the command until it is
+// interrupted. A timeout is handled like any other failed read: caib warns and
+// goes on without the detected target.
+var manifestReadTimeout = 30 * time.Second
+
 func (h *Handler) resolveTargetFromAnnotations(imageRef string) string {
 	var annotations map[string]string
 	var err error
@@ -100,15 +107,34 @@ func (h *Handler) resolveTargetFromAnnotations(imageRef string) string {
 			authFile = h.opts.Registry.AuthFile
 		}
 		sysCtx := caibcommon.NewRegistrySystemContext(imageRef, insecure, authFile)
-		annotations, _, err = caibcommon.ReadManifestAnnotations(imageRef, sysCtx)
+		ctx, cancel := context.WithTimeout(context.Background(), manifestReadTimeout)
+		defer cancel()
+		annotations, _, err = caibcommon.ReadManifestAnnotations(ctx, imageRef, sysCtx)
 	}
 
 	if err != nil {
 		clilog.Warnf("Could not read image manifest for target auto-detection: %v\n", err)
 		return ""
 	}
-
 	return annotations[oci.Get().AnnotationKey("target")]
+}
+
+// detectTarget fills the target from the image annotations when nothing else
+// says which device to lease: no --target, --exporter or --exporter-name.
+func (h *Handler) detectTarget(req *buildcontract.FlashRequest, imageRef string) error {
+	if strings.TrimSpace(h.opts.Build.Target) != "" ||
+		strings.TrimSpace(h.opts.Flash.ExporterSelector) != "" ||
+		strings.TrimSpace(h.opts.Flash.ExporterName) != "" {
+		return nil
+	}
+	detected := h.resolveTargetFromAnnotations(imageRef)
+	if detected == "" {
+		return fmt.Errorf("one of --target, --exporter or --exporter-name is required (target auto-detection from image annotations failed or annotation not present)")
+	}
+	h.opts.Build.Target = detected
+	req.Target = detected
+	clilog.Infof("Auto-detected target from image annotations: %s\n", detected)
+	return nil
 }
 
 func (h *Handler) applyWaitFollowDefaults(cmd *cobra.Command, defaultWait, defaultFollow bool) {
@@ -136,6 +162,15 @@ func (h *Handler) RunFlash(cmd *cobra.Command, args []string) {
 		return
 	}
 
+	if err := caibcommon.ValidateExporterNameFlag(cmd.Flags().Changed("exporter-name"), h.opts.Flash.ExporterName); err != nil {
+		h.handleError(err)
+		return
+	}
+	if err := caibcommon.ValidateFlashLeaseTarget(h.opts.Flash.LeaseName, h.opts.Flash.ExporterName); err != nil {
+		h.handleError(err)
+		return
+	}
+
 	api, err := caibcommon.CreateBuildAPIClient(server, &h.opts.Connection.AuthToken, h.opts.Connection.InsecureSkipTLS)
 	if err != nil {
 		h.handleError(err)
@@ -157,6 +192,7 @@ func (h *Handler) RunFlash(cmd *cobra.Command, args []string) {
 		Name:             h.opts.Flash.Name,
 		Target:           h.opts.Build.Target,
 		ExporterSelector: h.opts.Flash.ExporterSelector,
+		ExporterName:     h.opts.Flash.ExporterName,
 		LeaseName:        h.opts.Flash.LeaseName,
 		FlashCmd:         h.opts.Flash.Cmd,
 	}
@@ -197,16 +233,9 @@ func (h *Handler) RunFlash(cmd *cobra.Command, args []string) {
 	}
 	clilog.Infof("Using Jumpstarter client %q (endpoint: %s)\n", clientInfo.Name, clientInfo.Endpoint)
 
-	// Auto-detect target from OCI annotations if neither --target nor --exporter specified.
-	if strings.TrimSpace(h.opts.Build.Target) == "" && strings.TrimSpace(h.opts.Flash.ExporterSelector) == "" {
-		if detected := h.resolveTargetFromAnnotations(imageRef); detected != "" {
-			h.opts.Build.Target = detected
-			req.Target = detected
-			clilog.Infof("Auto-detected target from image annotations: %s\n", detected)
-		} else {
-			h.handleError(fmt.Errorf("either --target or --exporter is required (target auto-detection from image annotations failed or annotation not present)"))
-			return
-		}
+	if err := h.detectTarget(&req, imageRef); err != nil {
+		h.handleError(err)
+		return
 	}
 
 	// Validate mutual exclusivity of --lease and --lease-duration

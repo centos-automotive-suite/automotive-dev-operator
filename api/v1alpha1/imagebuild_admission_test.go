@@ -57,6 +57,7 @@ func TestImageBuildRegistrySecretAdmission(t *testing.T) {
 	const missingPushSecret = "pushSecretRef is required when export.disk.oci is set"
 	const missingDiskBuildSecret = "secretRef is required when export.disk.oci is set"
 	const missingContainerSecret = "secretRef is required when export.container is set"
+	const exporterNameWithLease = "exporterName cannot be used with an existing lease"
 	for _, tc := range []struct {
 		name    string
 		spec    ImageBuildSpec
@@ -115,6 +116,20 @@ func TestImageBuildRegistrySecretAdmission(t *testing.T) {
 				Export: &ExportSpec{Container: "quay.io/example/demo:latest"},
 			},
 			wantErr: missingContainerSecret,
+		},
+		{
+			name: "flash to a named exporter",
+			spec: ImageBuildSpec{Flash: &FlashSpec{ClientConfigSecretRef: "client", ExporterName: "rpi-5"}},
+		},
+		{
+			name: "flash on an existing lease",
+			spec: ImageBuildSpec{Flash: &FlashSpec{ClientConfigSecretRef: "client", LeaseName: "lease-1"}},
+		},
+		{
+			// The lease is used as it is, so the name would be ignored.
+			name:    "flash to a named exporter on an existing lease",
+			spec:    ImageBuildSpec{Flash: &FlashSpec{ClientConfigSecretRef: "client", ExporterName: "rpi-5", LeaseName: "lease-1"}},
+			wantErr: exporterNameWithLease,
 		},
 	} {
 		for _, kind := range kinds {

@@ -2,9 +2,14 @@ package flashcmd
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/commandopts"
+	buildcontract "github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/common/oci"
 )
 
@@ -73,5 +78,99 @@ func TestIsCatalogName(t *testing.T) {
 		if got := isCatalogName(tt.ref); got != tt.want {
 			t.Errorf("isCatalogName(%q) = %v, want %v", tt.ref, got, tt.want)
 		}
+	}
+}
+
+// The target is detected only when nothing else says which device to lease:
+// no --target, --exporter or --exporter-name.
+func TestDetectTarget(t *testing.T) {
+	targetKey := oci.Get().AnnotationKey("target")
+	annotated := func(string) (map[string]string, error) { return map[string]string{targetKey: "j784s4evm"}, nil }
+	unannotated := func(string) (map[string]string, error) { return map[string]string{}, nil }
+	unreadable := func(string) (map[string]string, error) { return nil, fmt.Errorf("network error") }
+
+	for _, tc := range []struct {
+		name         string
+		flash        commandopts.Flash
+		target       string
+		reader       func(string) (map[string]string, error)
+		wantTarget   string
+		wantErr      bool
+		wantRegistry bool // the registry is read
+	}{
+		{name: "no flags, annotated", reader: annotated, wantTarget: "j784s4evm", wantRegistry: true},
+		{name: "no flags, not annotated", reader: unannotated, wantErr: true, wantRegistry: true},
+		{name: "no flags, unreadable", reader: unreadable, wantErr: true, wantRegistry: true},
+		{name: "explicit target", target: "explicit", reader: annotated, wantTarget: "explicit"},
+		{name: "exporter name", flash: commandopts.Flash{ExporterName: "rpi-5"}, reader: annotated},
+		{name: "exporter selector", flash: commandopts.Flash{ExporterSelector: "board=rpi"}, reader: annotated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flash := tc.flash
+			registryRead := false
+			h := NewHandler(Options{
+				Build: &commandopts.Build{Target: tc.target},
+				Flash: &flash,
+				AnnotationReader: func(ref string) (map[string]string, error) {
+					registryRead = true
+					return tc.reader(ref)
+				},
+			})
+			req := &buildcontract.FlashRequest{Target: tc.target}
+
+			err := h.detectTarget(req, "quay.io/org/disk:v1")
+
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error = %v, want error %t", err, tc.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), "--exporter-name") {
+				t.Errorf("error %q does not mention --exporter-name", err)
+			}
+			if req.Target != tc.wantTarget {
+				t.Errorf("request target = %q, want %q", req.Target, tc.wantTarget)
+			}
+			if registryRead != tc.wantRegistry {
+				t.Errorf("registry read = %t, want %t", registryRead, tc.wantRegistry)
+			}
+		})
+	}
+}
+
+// A registry that accepts the connection and then never answers must not hang
+// the flash: the read is bounded and ends in the missing-target error.
+func TestDetectTargetStalledRegistry(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	imageRef := strings.TrimPrefix(srv.URL, "https://") + "/org/disk:v1"
+
+	previous := manifestReadTimeout
+	manifestReadTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { manifestReadTimeout = previous })
+
+	h := NewHandler(Options{
+		Connection: &commandopts.Connection{InsecureSkipTLS: true},
+		Build:      &commandopts.Build{},
+		Flash:      &commandopts.Flash{},
+	})
+	req := &buildcontract.FlashRequest{}
+
+	start := time.Now()
+	err := h.detectTarget(req, imageRef)
+
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("detectTarget took %s, the registry read was not bounded", elapsed)
+	}
+	if err == nil {
+		t.Fatal("expected the missing-target error")
+	}
+	if req.Target != "" {
+		t.Errorf("target = %q, want none from a registry that never answered", req.Target)
 	}
 }

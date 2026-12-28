@@ -225,6 +225,52 @@ func assertManifestSource(t *testing.T, req *buildcontract.BuildRequest, git, ex
 	}
 }
 
+func TestApplyFlashOptionsSendsExporterName(t *testing.T) {
+	clientConfig := filepath.Join(t.TempDir(), "client.yaml")
+	writeUploadTestFile(t, clientConfig, "endpoint: grpc.example:443\nmetadata:\n  name: test-client\n")
+	opts := newTestOpts()
+	opts.Flash.AfterBuild = true
+	opts.Flash.JumpstarterClient = clientConfig
+	opts.Flash.ExporterName = "rpi-5"
+	opts.Registry.ExportOCI = "registry.example/disk:latest"
+	h := NewHandler(opts)
+
+	req := buildcontract.BuildRequest{}
+	if err := h.applyFlashOptions(&req, "--push"); err != nil {
+		t.Fatal(err)
+	}
+	if !req.FlashEnabled || req.FlashExporterName != "rpi-5" {
+		t.Fatalf("flash request = %+v, want the exporter name", req)
+	}
+}
+
+func TestValidateFlashLeaseFlagsRejectsExporterNameWithLease(t *testing.T) {
+	opts := newTestOpts()
+	opts.Flash.AfterBuild = true
+	opts.Flash.LeaseName = "lease-1"
+	opts.Flash.ExporterName = "rpi-5"
+	h := NewHandler(opts)
+
+	if err := h.validateFlashLeaseFlags(&cobra.Command{}); err == nil {
+		t.Fatal("--lease with --exporter-name was accepted")
+	}
+}
+
+func TestValidateFlashLeaseFlagsRejectsBlankExporterName(t *testing.T) {
+	opts := newTestOpts()
+	opts.Flash.AfterBuild = true
+	h := NewHandler(opts)
+	cmd := &cobra.Command{}
+	cmd.Flags().StringVar(&opts.Flash.ExporterName, "exporter-name", "", "")
+	if err := cmd.Flags().Set("exporter-name", " "); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.validateFlashLeaseFlags(cmd); err == nil {
+		t.Fatal("a blank --exporter-name was accepted")
+	}
+}
+
 func assertManifestExports(t *testing.T, req *buildcontract.BuildRequest, opts Options, clientConfig, callbackSecret string) {
 	t.Helper()
 	if req.RegistryCredentials == nil || req.RegistryCredentials.Username != "test-user" || req.ExportOCI != opts.Registry.ExportOCI || req.S3Bucket != "artifacts" || req.S3CredentialsSecretName != "s3-secret" {

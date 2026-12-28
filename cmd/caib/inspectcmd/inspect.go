@@ -109,7 +109,7 @@ func (h *Handler) RunInspect(_ *cobra.Command, args []string) {
 	}
 	sysCtx := caibcommon.NewRegistrySystemContext(ociRef, insecure, authFile)
 
-	annotations, digest, err := caibcommon.ReadManifestAnnotations(ociRef, sysCtx)
+	annotations, digest, err := caibcommon.ReadManifestAnnotations(context.Background(), ociRef, sysCtx)
 	if err != nil {
 		h.handleError(fmt.Errorf("read manifest from %s: %w", ociRef, err))
 		return

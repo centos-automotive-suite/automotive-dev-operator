@@ -60,7 +60,7 @@ func groupedBuildUsage(cmd *cobra.Command) error {
 		{"Output Flags", []string{"output", "push", "push-disk", "disk", "format", "compress", "artifact-name", "internal-registry", "image-name", "image-tag"}},
 		{"Progress Flags", []string{"wait", "follow", "timeout"}},
 		{"Source and Package Flags", []string{"git-url", "git-ref", "git-secret", "git-lockfile", "lockfile", "extra-repo", "local-repo", "root-password"}},
-		{"Device Flags", []string{"flash", "client", "exporter", "lease", "lease-duration", "lease-tag", "flash-cmd"}},
+		{"Device Flags", []string{"flash", "client", "exporter", "exporter-name", "lease", "lease-duration", "lease-tag", "flash-cmd"}},
 		{"Registry and S3 Flags", []string{"registry-auth-file", "s3-bucket", "s3-prefix", "s3-region", "s3-endpoint", "s3-access-key-id", "s3-secret-access-key", "s3-credentials-secret", "s3-insecure"}},
 		{"Advanced Flags", []string{"aib-image", "builder-image", "builder-cache-policy", "rebuild-builder", "secure", "reproducible", "task-bundle-ref", "restore-sources", "ttl", "external-id", "callback-url", "callback-secret-file"}},
 		{"Connection Flags", []string{"server", "token"}},

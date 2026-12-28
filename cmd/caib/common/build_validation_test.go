@@ -92,6 +92,49 @@ func TestValidateLeaseTags(t *testing.T) {
 	}
 }
 
+// --exporter-name "$BOARD" with BOARD unset must not fall back to any board
+// of the target's type.
+func TestValidateExporterNameFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name, exporterName string
+		set, valid         bool
+	}{
+		{"not set", "", false, true},
+		{"set to a name", "rpi-5", true, true},
+		{"set but empty", "", true, false},
+		{"set but blank", "  ", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateExporterNameFlag(tc.set, tc.exporterName)
+			if (err == nil) != tc.valid {
+				t.Fatalf("error = %v, want valid=%t", err, tc.valid)
+			}
+		})
+	}
+}
+
+func TestValidateFlashLeaseTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, leaseName, exporterName string
+		valid                         bool
+	}{
+		{"neither", "", "", true},
+		{"lease only", "lease-1", "", true},
+		{"name only", "", "rpi-5", true},
+		{"both", "lease-1", "rpi-5", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateFlashLeaseTarget(tc.leaseName, tc.exporterName)
+			if (err == nil) != tc.valid {
+				t.Fatalf("error = %v, want valid=%t", err, tc.valid)
+			}
+			if err != nil && !strings.Contains(err.Error(), "cannot be used together") {
+				t.Errorf("error %q does not explain the conflict", err)
+			}
+		})
+	}
+}
+
 func TestValidateAndJoinLeaseTags(t *testing.T) {
 	tests := []struct {
 		name    string

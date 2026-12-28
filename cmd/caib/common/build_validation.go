@@ -72,6 +72,33 @@ func ValidateLeaseTags(tags []string) error {
 	return nil
 }
 
+// ValidateExporterNameFlag rejects --exporter-name given an empty value, as
+// with an unset shell variable. Treating it as omitted would flash any free
+// board of the target's type instead of the one the user meant.
+func ValidateExporterNameFlag(set bool, exporterName string) error {
+	if !set || strings.TrimSpace(exporterName) != "" {
+		return nil
+	}
+	return NewActionableError(
+		fmt.Errorf("--exporter-name is empty"),
+		"--exporter-name <exporter>",
+	)
+}
+
+// ValidateFlashLeaseTarget rejects --exporter-name together with --lease.
+// The existing lease is used as it is, so the name would be ignored. Callers
+// run ValidateExporterNameFlag first, so a blank name has been rejected.
+func ValidateFlashLeaseTarget(leaseName, exporterName string) error {
+	if strings.TrimSpace(leaseName) == "" || exporterName == "" {
+		return nil
+	}
+	return NewActionableError(
+		fmt.Errorf("--lease and --exporter-name cannot be used together"),
+		"--lease "+leaseName,
+		"--exporter-name "+exporterName,
+	)
+}
+
 // ValidateAndJoinLeaseTags validates tags and returns a comma-separated string.
 func ValidateAndJoinLeaseTags(tags *[]string) (string, error) {
 	if tags == nil || len(*tags) == 0 {
