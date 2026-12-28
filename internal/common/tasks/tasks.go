@@ -1,7 +1,6 @@
 package tasks
 
 import (
-	_ "embed" // Required for go:embed directives
 	"fmt"
 	"strings"
 	"time"
@@ -2668,107 +2667,4 @@ func GenerateSealedTasks(namespace string, buildConfig ...*BuildConfig) []*tekto
 		out = append(out, GenerateSealedTaskForOperation(namespace, op, cfg))
 	}
 	return out
-}
-
-// GenerateBuildBuilderJob creates a Job to build the aib-build helper container
-func GenerateBuildBuilderJob(namespace, distro, targetRegistry, aibImage string) *corev1.Pod {
-	if aibImage == "" {
-		aibImage = automotivev1alpha1.DefaultAutomotiveImageBuilderImage
-	}
-
-	return &corev1.Pod{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "Pod",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: "build-helper-" + distro + "-",
-			Namespace:    namespace,
-			Labels: map[string]string{
-				"app.kubernetes.io/managed-by":           "automotive-dev-operator",
-				"app.kubernetes.io/component":            "build-helper",
-				"automotive.sdv.cloud.redhat.com/distro": distro,
-			},
-		},
-		Spec: corev1.PodSpec{
-			RestartPolicy:      corev1.RestartPolicyNever,
-			ServiceAccountName: automotivev1alpha1.BuildServiceAccountName,
-			Containers: []corev1.Container{
-				{
-					Name:  "build-helper",
-					Image: aibImage,
-					SecurityContext: &corev1.SecurityContext{
-						Privileged: new(true),
-						SELinuxOptions: &corev1.SELinuxOptions{
-							Type: "unconfined_t",
-						},
-					},
-					Command: []string{"/bin/sh", "-c"},
-					Args:    []string{BuildBuilderScript},
-					Env: []corev1.EnvVar{
-						{
-							Name:  "DISTRO",
-							Value: distro,
-						},
-						{
-							Name:  "TARGET_REGISTRY",
-							Value: targetRegistry,
-						},
-					},
-					VolumeMounts: []corev1.VolumeMount{
-						{
-							Name:      "dev",
-							MountPath: "/dev",
-						},
-						{
-							Name:      volumeNameContainerStorage,
-							MountPath: "/var/lib/containers/storage",
-						},
-						{
-							Name:      "run-osbuild",
-							MountPath: "/run/osbuild",
-						},
-						{
-							Name:      "var-tmp",
-							MountPath: "/var/tmp",
-						},
-					},
-				},
-			},
-			Volumes: []corev1.Volume{
-				{
-					Name: "dev",
-					VolumeSource: corev1.VolumeSource{
-						HostPath: &corev1.HostPathVolumeSource{
-							Path: "/dev",
-						},
-					},
-				},
-				{
-					Name: volumeNameContainerStorage,
-					VolumeSource: corev1.VolumeSource{
-						EmptyDir: &corev1.EmptyDirVolumeSource{
-							Medium: corev1.StorageMediumMemory,
-						},
-					},
-				},
-				{
-					Name: "run-osbuild",
-					VolumeSource: corev1.VolumeSource{
-						EmptyDir: &corev1.EmptyDirVolumeSource{
-							Medium: corev1.StorageMediumMemory,
-						},
-					},
-				},
-				{
-					Name: "var-tmp",
-					VolumeSource: corev1.VolumeSource{
-						EmptyDir: &corev1.EmptyDirVolumeSource{
-							Medium: corev1.StorageMediumMemory,
-						},
-					},
-				},
-			},
-		},
-	}
 }

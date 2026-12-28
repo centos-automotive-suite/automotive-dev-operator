@@ -646,11 +646,6 @@ func (s *ImageBuildSpec) GetContainerPush() string {
 	return ""
 }
 
-// GetPushSecretRef returns the push secret reference for docker config auth
-func (s *ImageBuildSpec) GetPushSecretRef() string {
-	return s.PushSecretRef
-}
-
 // GetExportOCI returns the disk OCI export URL
 func (s *ImageBuildSpec) GetExportOCI() string {
 	if s.Export != nil && s.Export.Disk != nil {
@@ -707,42 +702,6 @@ func (s *ImageBuildSpec) GetS3InsecureSkipTLSVerify() bool {
 // GetUseServiceAccountAuth returns whether service account auth is enabled for registry push
 func (s *ImageBuildSpec) GetUseServiceAccountAuth() bool {
 	return s.Export != nil && s.Export.UseServiceAccountAuth
-}
-
-// HasDiskExport returns true if any disk export is configured
-// Includes backward compatibility for legacy ImageBuilds
-func (s *ImageBuildSpec) HasDiskExport() bool {
-	// New structure: check export.disk.oci
-	if s.Export != nil && s.Export.Disk != nil && s.Export.Disk.OCI != "" {
-		return true
-	}
-
-	// Legacy compatibility: if this appears to be an old ImageBuild structure,
-	// assume disk export is wanted (old behavior was to always export)
-	// We detect old structure by checking if Export is nil but other top-level fields exist
-	if s.Export == nil && s.AIB == nil {
-		// This appears to be a legacy flat structure ImageBuild
-		return true
-	}
-
-	return false
-}
-
-// GetLegacyExportURL attempts to determine the export URL for legacy ImageBuilds
-// This is a temporary compatibility function
-func (s *ImageBuildSpec) GetLegacyExportURL() string {
-	// For legacy builds, we don't have access to the old Publishers field anymore
-	// since we removed it from the type. The best we can do is provide a reasonable default
-	// or require the user to update their ImageBuild to the new structure.
-
-	// If this is a new structure build, use the proper export URL
-	if url := s.GetExportOCI(); url != "" {
-		return url
-	}
-
-	// For legacy builds, we need the user to migrate to the new structure
-	// Return empty string to force an error that guides them to update
-	return ""
 }
 
 // IsFlashEnabled returns true if flash is configured

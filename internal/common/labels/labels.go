@@ -21,8 +21,6 @@ const (
 	FlashTaskRun             = "automotive.sdv.cloud.redhat.com/flash-taskrun"
 	Progress                 = "automotive.sdv.cloud.redhat.com/progress"
 	Username                 = "automotive.sdv.cloud.redhat.com/username"
-	TaskType                 = "automotive.sdv.cloud.redhat.com/task-type"
-	ContainerBuild           = "automotive.sdv.cloud.redhat.com/containerbuild"
 	ImageRef                 = "automotive.sdv.cloud.redhat.com/image-ref"
 	Distro                   = "automotive.sdv.cloud.redhat.com/distro"
 	Target                   = "automotive.sdv.cloud.redhat.com/target"

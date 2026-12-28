@@ -316,8 +316,6 @@ const (
 	LabelTarget = "automotive.sdv.cloud.redhat.com/target"
 	// LabelBootc is the label key for bootc compatibility
 	LabelBootc = "automotive.sdv.cloud.redhat.com/bootc"
-	// LabelRegistryType is the label key for registry type
-	LabelRegistryType = "automotive.sdv.cloud.redhat.com/registry-type"
 	// LabelSourceType is the label key for source type
 	LabelSourceType = "automotive.sdv.cloud.redhat.com/source-type"
 )

@@ -1,7 +1,6 @@
 package buildcontract
 
 import (
-	"fmt"
 	"strings"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
@@ -88,9 +87,6 @@ func (a Architecture) IsValid() bool {
 	return false
 }
 
-// IsValid returns true if the export format value is non-empty.
-func (e ExportFormat) IsValid() bool { return IsValid(string(e)) }
-
 // IsValid returns true if the compression value is a supported algorithm.
 func (c Compression) IsValid() bool {
 	switch c {
@@ -106,42 +102,6 @@ func (m Mode) IsValid() bool { return m == ModeBootc || m == ModePackage || m ==
 // IsBootc returns true if this is bootc mode
 func (m Mode) IsBootc() bool {
 	return m == ModeBootc
-}
-
-// ParseDistro parses a distro string and validates it.
-func ParseDistro(s string) (Distro, error) {
-	d := Distro(s)
-	if !d.IsValid() {
-		return "", fmt.Errorf("distro cannot be empty")
-	}
-	return d, nil
-}
-
-// ParseTarget parses a target string and validates it.
-func ParseTarget(s string) (Target, error) {
-	t := Target(s)
-	if !t.IsValid() {
-		return "", fmt.Errorf("target cannot be empty")
-	}
-	return t, nil
-}
-
-// ParseArchitecture parses an architecture string and validates it.
-func ParseArchitecture(s string) (Architecture, error) {
-	a := Architecture(s)
-	if !a.IsValid() {
-		return "", fmt.Errorf("architecture cannot be empty")
-	}
-	return a, nil
-}
-
-// ParseExportFormat parses an export format string and validates it.
-func ParseExportFormat(s string) (ExportFormat, error) {
-	e := ExportFormat(s)
-	if !e.IsValid() {
-		return "", fmt.Errorf("exportFormat cannot be empty")
-	}
-	return e, nil
 }
 
 // BuildRequest is the payload to create a build via the REST API

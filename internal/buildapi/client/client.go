@@ -394,15 +394,6 @@ func (c *Client) GetCatalogImage(ctx context.Context, name string) (*catalogcont
 	return &out, nil
 }
 
-// ListFlash retrieves a list of all flash jobs from the API server.
-func (c *Client) ListFlash(ctx context.Context) ([]buildapi.FlashListItem, error) {
-	var out []buildapi.FlashListItem
-	if err := c.listJSON(ctx, c.resolve("/v1/flash"), "list flash", &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // listJSON performs a list-style GET request and decodes a JSON array response into out.
 func (c *Client) listJSON(ctx context.Context, endpoint, operation string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -474,29 +465,6 @@ func (c *Client) GetSealed(ctx context.Context, op buildapi.SealedOperation, nam
 		return nil, err
 	}
 	return &out, nil
-}
-
-// ListSealed retrieves a list of sealed jobs from the API server.
-// The operation determines which API path to query (e.g. /v1/reseals).
-func (c *Client) ListSealed(ctx context.Context, op buildapi.SealedOperation) ([]buildapi.SealedListItem, error) {
-	endpoint := c.resolve(buildapi.SealedOperationAPIPath(op))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	if c.authToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.authToken)
-	}
-	resp, err := c.doRequest(req, "list reseal", statusIn(http.StatusOK))
-	if err != nil {
-		return nil, err
-	}
-	defer closeBody(resp)
-	var out []buildapi.SealedListItem
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 // Upload represents a file to upload to the build API.
@@ -638,15 +606,6 @@ func (c *Client) GetContainerBuild(ctx context.Context, name string) (*buildapi.
 		return nil, err
 	}
 	return &out, nil
-}
-
-// ListContainerBuilds retrieves a list of all container builds from the API server.
-func (c *Client) ListContainerBuilds(ctx context.Context) ([]buildapi.ContainerBuildListItem, error) {
-	var out []buildapi.ContainerBuildListItem
-	if err := c.listJSON(ctx, c.resolve("/v1/container-builds"), "list container builds", &out); err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 // UploadContainerBuildContext uploads a tarball of the build context to the API server.
