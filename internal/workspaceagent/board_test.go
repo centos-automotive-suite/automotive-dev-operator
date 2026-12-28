@@ -45,11 +45,14 @@ func brackets(args ...string) string { return "[" + strings.Join(args, "][") + "
 //     the script power. Otherwise it is a tunnel, with a port of its own: it
 //     starts a child, appends its PID and the child's to jmp.tunnels, prints
 //     its address and stays up.
-//   - ssh runs the script login for a login check, with ssh's arguments as its
-//     one argument. A session prints ssh's arguments, then runs its command the
-//     way sshd does, or the script session when it has none.
+//   - ssh reads its arguments like the real one, which takes options after the
+//     destination too. It runs the script login for a login check, with ssh's
+//     arguments as its one argument. A session prints ssh's arguments, then runs
+//     its command the way sshd does, after writing it to board.command, or the
+//     script session when it has none.
 //   - sshpass runs the script password.
-//   - rsync prints its arguments.
+//   - rsync prints its arguments, and then what it copies where. Like the real
+//     one, it copies nothing and exits 0 when all it has is a destination.
 type fakeBoard struct {
 	t   *testing.T
 	dir string
@@ -64,14 +67,25 @@ sleep 60 &
 echo "$$ $!" >> jmp.tunnels
 echo "127.0.0.1:$((41000 + $(wc -l < jmp.tunnels)))"
 exec sleep 60`)
-	b.script("ssh", `for last; do :; done
-case " $* " in *' -O '*) exit 0 ;; esac
-[ "$last" = true ] && exec ./login "$*"
+	b.script("ssh", `args=$(printf '[%s]' "$@")
+for destination in 1 0; do
+	while getopts p:i:o:O:tV option; do
+		case $option in O|V) exit 0 ;; '?') exit 255 ;; esac
+	done
+	shift $((OPTIND - 1 + destination)); OPTIND=1
+done
+[ "$*" = true ] && exec ./login "$args"
 echo $$ > ssh.pid
-printf '[%s]' "$@"; echo
-[ "$last" = root@127.0.0.1 ] && exec ./session
-exec /bin/sh -c "$last"`)
-	b.script("rsync", `printf '[%s]' "$@"; echo`)
+printf '%s\n' "$args"
+[ $# = 0 ] && exec ./session
+printf '%s' "$*" > board.command
+exec /bin/sh -c "$*"`)
+	b.script("rsync", `printf '[%s]' "$@"; echo
+while getopts avzbe:-: option; do
+	[ "$option" = '?' ] && exit 1
+done
+shift $((OPTIND - 1))
+[ $# = 1 ] || echo "$1 -> $2"`)
 	b.script("sshpass", "exec ./password")
 	b.script("power", "touch power.on")
 	b.script("login", "exit 0")
@@ -210,14 +224,21 @@ func TestBoardDeployRsyncsEachArtifactThroughTheTunnel(t *testing.T) {
 	board := newFakeBoard(t)
 	a, stateDir := newBoardAgent(t)
 	run, output := boardRun(t, a, stateDir, "deploy-1", BoardDeploy("lease-1", []buildcontract.ArtifactMapping{
-		{Src: "/workspace/src/my app", Dest: "/usr/local/bin/$(x)"}, {Src: "-b:c", Dest: "it's"},
+		{Src: "/workspace/src/my app", Dest: "/usr/local/bin/$(x)"},
+		// To rsync, these are also options.
+		{Src: "-b", Dest: "it's"}, {Src: "--delete", Dest: "-b"},
 	}))
 	ssh := fakeSSH("41001")
-	want := "+ 'rsync' '-avz' '--chmod=+x' '-e' '" + ssh + "' '/workspace/src/my app' 'root@127.0.0.1:/usr/local/bin/$(x)'\n" +
-		brackets("-avz", "--chmod=+x", "-e", ssh, "/workspace/src/my app", "root@127.0.0.1:/usr/local/bin/$(x)") +
-		"+ 'rsync' '-avz' '--chmod=+x' '-e' '" + ssh + "' '-b:c' 'root@127.0.0.1:it'\\''s'\n" +
-		brackets("-avz", "--chmod=+x", "-e", ssh, "-b:c", "root@127.0.0.1:it's") +
-		"Deploy complete: 2 artifact(s)\n"
+	want := "+ 'rsync' '-avz' '--chmod=+x' '-e' '" + ssh + "' '--' '/workspace/src/my app' 'root@127.0.0.1:/usr/local/bin/$(x)'\n" +
+		brackets("-avz", "--chmod=+x", "-e", ssh, "--", "/workspace/src/my app", "root@127.0.0.1:/usr/local/bin/$(x)") +
+		"/workspace/src/my app -> root@127.0.0.1:/usr/local/bin/$(x)\n" +
+		"+ 'rsync' '-avz' '--chmod=+x' '-e' '" + ssh + "' '--' '-b' 'root@127.0.0.1:it'\\''s'\n" +
+		brackets("-avz", "--chmod=+x", "-e", ssh, "--", "-b", "root@127.0.0.1:it's") +
+		"-b -> root@127.0.0.1:it's\n" +
+		"+ 'rsync' '-avz' '--chmod=+x' '-e' '" + ssh + "' '--' '--delete' 'root@127.0.0.1:-b'\n" +
+		brackets("-avz", "--chmod=+x", "-e", ssh, "--", "--delete", "root@127.0.0.1:-b") +
+		"--delete -> root@127.0.0.1:-b\n" +
+		"Deploy complete: 3 artifact(s)\n"
 	if run.Status != statusSucceeded || output != want {
 		t.Errorf("run = %+v, output:\n%s\nwant:\n%s", run, output, want)
 	}
@@ -248,11 +269,31 @@ func TestBoardCommandRunsOnTheBoardAndExitsWithItsCode(t *testing.T) {
 	if run.ExitCode == nil || *run.ExitCode != 7 {
 		t.Errorf("run = %+v, want the command's exit code 7", run)
 	}
-	want := brackets(append(strings.Fields(fakeSSH("41001"))[1:], "root@127.0.0.1", command)...) + "[a b][it's][$(x)]"
+	want := brackets(append(strings.Fields(fakeSSH("41001"))[1:], "root@127.0.0.1", "--", command)...) + "[a b][it's][$(x)]"
 	if output != want {
 		t.Errorf("output:\n%s\nwant:\n%s", output, want)
 	}
 	board.keptTunnel()
+}
+
+// A command that starts with "-" is for the board's shell to refuse. Taken for
+// an option, it would run nothing on the board, and the run could succeed.
+func TestBoardCommandIsNotAnOptionOfSSH(t *testing.T) {
+	for name, command := range map[string]string{
+		"asks for the version": "-V",
+		"sets an option":       "-oLocalCommand=reboot",
+		"ends the options":     "-- reboot",
+		"quoted, as caib does": "'-V'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			board := newFakeBoard(t)
+			a, stateDir := newBoardAgent(t)
+			run, output := boardRun(t, a, stateDir, "board-1", BoardCommand("lease-1", command))
+			if got := board.read("board.command"); got != command || run.Status != statusFailed {
+				t.Errorf("the board got %q, want %q; run = %+v, output:\n%s", got, command, run, output)
+			}
+		})
+	}
 }
 
 func TestBoardRunsShareOneTunnel(t *testing.T) {

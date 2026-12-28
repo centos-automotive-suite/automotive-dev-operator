@@ -94,7 +94,8 @@ func runBoard(args []string) (int, error) {
 	case action == "deploy" && len(args) > 0 && len(args)%2 == 0:
 		return b.deploy(ctx, args)
 	case action == "command" && len(args) == 1:
-		return 0, b.ssh(ctx, boardLogin, args[0])
+		// ssh looks for options after its destination too, up to "--".
+		return 0, b.ssh(ctx, boardLogin, "--", args[0])
 	case action == "shell" && len(args) == 0:
 		return 0, b.ssh(ctx, "-t", boardLogin)
 	default:
@@ -120,7 +121,9 @@ func (b *board) deploy(ctx context.Context, artifacts []string) (int, error) {
 		return 0, err
 	}
 	for artifact := range slices.Chunk(artifacts, 2) {
-		rsync := exec.CommandContext(ctx, "rsync", "-avz", "--chmod=+x", "-e", strings.Join(ssh, " "), artifact[0], boardLogin+":"+artifact[1])
+		// Without "--", rsync takes a source that starts with "-" for an
+		// option, and can then copy nothing and still exit 0.
+		rsync := exec.CommandContext(ctx, "rsync", "-avz", "--chmod=+x", "-e", strings.Join(ssh, " "), "--", artifact[0], boardLogin+":"+artifact[1])
 		rsync.Stdout, rsync.Stderr = b.log, b.log
 		_, _ = fmt.Fprintln(b.log, "+", buildcontract.ShellCommand(rsync.Args...))
 		err := rsync.Run()
