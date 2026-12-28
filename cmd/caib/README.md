@@ -808,20 +808,32 @@ The CLI automatically detects authentication in this order:
 ### Plaintext HTTP servers
 
 Tokens from sources 3–5 are found automatically and usually carry your full
-cluster identity. caib sends them only to an `https://` server or to a loopback
-server (`localhost`, `127.0.0.0/8`, `::1`). For any other `http://` server it
-stops with an error and does not start a login flow, including when it would fall
-back to one of these tokens after the server rejects an explicit token.
+cluster identity. caib sends them only to an `https://` server, a `wss://`
+WebSocket endpoint, or a loopback server (`localhost`, `127.0.0.0/8`, `::1`).
+For any other `http://` or `ws://` server, a command that would send one of these
+tokens stops with an error before making the request, including when it would fall
+back to one of these tokens after the server rejects an explicit token. The check
+also runs on every redirect hop.
 
-To use one anyway, pass `--allow-insecure-http` or set `CAIB_ALLOW_INSECURE_HTTP=true`.
-**The token then travels unencrypted.** Anyone who can see the traffic between you
-and the server can copy it and use it against the server and the cluster until it
-expires. Use this only on a network you trust, such as a private lab, and prefer an
-HTTPS route.
+`caib login` is the exception: it saves the server URL and performs OIDC
+authentication, but does not send a token to the Build API, so it can complete
+against a non-loopback `http://` server. The refusal applies when a later command
+tries to use the cached session.
 
-Tokens you pass explicitly with `--token` or `CAIB_TOKEN` are not checked: caib
-sends them to the server you named. This flag is separate from `--insecure`, which
-skips TLS certificate verification on HTTPS and does not allow plaintext HTTP.
+To use an automatic token over plaintext anyway, pass `--allow-insecure-http` or
+set `CAIB_ALLOW_INSECURE_HTTP=true`. **The token then travels unencrypted.** Anyone
+who can see the traffic between you and the server can copy it and use it against
+the server and the cluster until it expires. Use this only on a network you trust,
+such as a private lab, and prefer an HTTPS route.
+
+Tokens you pass explicitly with `--token` or `CAIB_TOKEN` are not checked for the
+server URL you named: caib sends them there even over plaintext HTTP, and redirects
+from that server keep their normal behavior. A secure server is different, because
+a redirect target is not a server you named: caib will not follow its redirect to
+a non-loopback `http://` or `ws://` URL unless `--allow-insecure-http` is set.
+
+This flag is separate from `--insecure`, which skips TLS certificate verification
+on HTTPS and does not allow plaintext HTTP.
 
 ### Reusing a `jmp login` session
 

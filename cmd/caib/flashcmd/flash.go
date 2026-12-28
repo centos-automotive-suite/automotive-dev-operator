@@ -375,6 +375,7 @@ func (h *Handler) waitForFlashCompletion(ctx context.Context, _ *buildapiclient.
 		}
 	}
 	logClient := &http.Client{Transport: flashLogTransport}
+	caibcommon.GuardRedirects(logClient)
 	streamState := &logstream.State{}
 
 	for {

@@ -31,6 +31,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/clilog"
+	caibcommon "github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/common"
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/config"
 	"github.com/centos-automotive-suite/automotive-dev-operator/cmd/caib/logstream"
 )
@@ -85,6 +86,7 @@ func runContainerLogs(_ *cobra.Command, args []string) {
 	logClient := &http.Client{
 		Transport: logTransport,
 	}
+	caibcommon.GuardRedirects(logClient)
 
 	if isContainerBuildTerminal(status.Phase) {
 		// Build is finished — fetch logs once without follow mode (pods may have been GC'd)

@@ -77,6 +77,7 @@ func CreateBuildAPIClient(serverURL string, authToken *string, insecureSkipTLS b
 	opts := []buildapiclient.Option{
 		buildapiclient.WithAuthToken(tokenValue),
 		buildapiclient.WithServerVersionObserver(CheckServerVersion),
+		buildapiclient.WithRedirectCheck(checkAutoTokenTransport),
 	}
 
 	if insecureSkipTLS {

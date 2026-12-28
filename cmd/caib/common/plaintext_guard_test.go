@@ -27,9 +27,13 @@ func TestCheckAutoTokenTransport(t *testing.T) {
 		{name: "http private IP blocked", server: "http://10.0.0.5:8080", wantErr: true},
 		{name: "http non-loopback with opt-in", server: "http://build-api.example.com", allow: true},
 		{name: "http localhost", server: "http://localhost:8080"},
+		{name: "http localhost uppercase blocked", server: "http://LOCALHOST:8080", wantErr: true},
 		{name: "http 127.0.0.1", server: "http://127.0.0.1:8080"},
 		{name: "http 127.x loopback range", server: "http://127.1.2.3"},
 		{name: "http IPv6 loopback", server: "http://[::1]:8080"},
+		{name: "ws non-loopback blocked", server: "ws://build-api.example.com/shell", wantErr: true},
+		{name: "ws loopback", server: "ws://localhost:8080/shell"},
+		{name: "wss non-loopback", server: "wss://build-api.example.com/shell"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -198,6 +202,128 @@ func TestExecuteWithReauthPlaintextGuard(t *testing.T) {
 			t.Fatalf("sent %v, want the explicit token first and the kubeconfig token last", got)
 		}
 	})
+}
+
+// TestGuardRedirects checks that a client never follows a redirect to a
+// non-loopback plaintext server unless the user opted in. Loopback HTTP stays
+// usable for local servers.
+func TestGuardRedirects(t *testing.T) {
+	redirectTo := func(target string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target, http.StatusFound)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	get := func(client *http.Client, url string) error {
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer token")
+		resp, err := client.Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+
+	t.Run("non-loopback plaintext redirect blocked", func(t *testing.T) {
+		setAllowInsecureHTTPForTest(t, false)
+		srv := redirectTo("http://build-api.invalid/final")
+		client := srv.Client()
+		GuardRedirects(client)
+
+		if err := get(client, srv.URL); !errors.Is(err, ErrPlaintextAutoToken) {
+			t.Fatalf("expected ErrPlaintextAutoToken, got %v", err)
+		}
+	})
+
+	t.Run("loopback http redirect allowed", func(t *testing.T) {
+		setAllowInsecureHTTPForTest(t, false)
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(target.Close)
+		srv := redirectTo(target.URL)
+		client := srv.Client()
+		GuardRedirects(client)
+
+		if err := get(client, srv.URL); err != nil {
+			t.Fatalf("loopback redirect should be followed: %v", err)
+		}
+	})
+
+	t.Run("explicit plaintext server keeps its redirects", func(t *testing.T) {
+		setAllowInsecureHTTPForTest(t, false)
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(target.Close)
+		srv := redirectTo(target.URL)
+		withLoopbackOverride(t, func(string) bool { return false })
+		client := srv.Client()
+		GuardRedirects(client)
+
+		if err := get(client, srv.URL); err != nil {
+			t.Fatalf("a server already reached over plaintext should keep its redirects: %v", err)
+		}
+	})
+
+	t.Run("secure server redirect to plaintext requires opt-in", func(t *testing.T) {
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(target.Close)
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL, http.StatusFound)
+		}))
+		t.Cleanup(srv.Close)
+		withLoopbackOverride(t, func(string) bool { return false })
+
+		for _, tt := range []struct {
+			name    string
+			allow   bool
+			wantErr bool
+		}{
+			{name: "blocked", wantErr: true},
+			{name: "allowed with opt-in", allow: true},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				setAllowInsecureHTTPForTest(t, tt.allow)
+				client := srv.Client()
+				GuardRedirects(client)
+
+				err := get(client, srv.URL)
+				if tt.wantErr != (err != nil) {
+					t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
+				}
+				if err != nil && !errors.Is(err, ErrPlaintextAutoToken) {
+					t.Fatalf("error %v is not ErrPlaintextAutoToken", err)
+				}
+			})
+		}
+	})
+}
+
+// TestCreateBuildAPIClientGuardsRedirects checks that clients built by the
+// shared factory carry the redirect check.
+func TestCreateBuildAPIClientGuardsRedirects(t *testing.T) {
+	setAllowInsecureHTTPForTest(t, false)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://build-api.invalid/final", http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	tok := "explicit-token"
+	client, err := CreateBuildAPIClient(srv.URL, &tok, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.GetBuild(context.Background(), "test")
+	if !errors.Is(err, ErrPlaintextAutoToken) {
+		t.Fatalf("expected ErrPlaintextAutoToken, got %v", err)
+	}
 }
 
 func setAllowInsecureHTTPForTest(t *testing.T, v bool) {

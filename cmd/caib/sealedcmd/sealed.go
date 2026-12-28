@@ -303,6 +303,7 @@ func (h *Handler) sealedStreamLogs(ctx context.Context, op buildcontract.SealedO
 		Timeout:   10 * time.Minute,
 		Transport: transport,
 	}
+	common.GuardRedirects(httpClient)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("log stream failed: %w", err)

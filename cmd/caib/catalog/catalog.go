@@ -111,12 +111,16 @@ func envBool(key string) bool {
 
 // newHTTPClient creates an HTTP client with optional insecure TLS
 func newHTTPClient(insecureSkipTLS bool) *http.Client {
+	var client *http.Client
 	if insecureSkipTLS {
-		return &http.Client{
+		client = &http.Client{
 			Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 			},
 		}
+	} else {
+		client = &http.Client{}
 	}
-	return &http.Client{}
+	caibcommon.GuardRedirects(client)
+	return client
 }
