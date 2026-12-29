@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -163,6 +165,130 @@ func TestCancelAfterExitKeepsTheResult(t *testing.T) {
 	run := waitFinished(t, a, "late")
 	if run.Status != statusSucceeded || run.ExitCode == nil || *run.ExitCode != 0 {
 		t.Errorf("run = %+v, want Succeeded with exit code 0", run)
+	}
+}
+
+// leaveHolder starts command as a descendant that leaves the run's process
+// group and holds its output open, and waits until it has left.
+func leaveHolder(command string) string {
+	return "setsid sh -c 'echo $$ >holder; " + command + "' & until [ -s holder ]; do sleep 0.01; done"
+}
+
+// killHolder ends what leaveHolder left behind.
+func killHolder(t *testing.T, dir string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "holder"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
+// What the run's process group wrote is in its output however slowly the
+// agent stores it, and a descendant that left the group with the output open
+// does not keep the run live, whether or not it writes.
+func TestRunKeepsItsWholeOutputAndEnds(t *testing.T) {
+	const command = "printf first; sleep 0.2; echo last"
+	for _, tt := range []struct {
+		name    string
+		slow    bool
+		command string
+		holder  string
+	}{
+		{name: "slow log", slow: true, command: command},
+		{name: "slow log, background job", slow: true, command: "printf first; (sleep 0.2; echo last) & wait"},
+		{name: "slow log, silent holder", slow: true, command: command, holder: "exec sleep 60"},
+		{name: "slow log, holder that floods the output", slow: true, command: command, holder: "exec yes"},
+		{name: "silent holder", command: command, holder: "exec sleep 60"},
+		{name: "holder that keeps writing", command: command, holder: "while echo y; do sleep 0.01; done"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			a := newTestAgent(t)
+			command := tt.command
+			if tt.holder != "" {
+				command += "; " + leaveHolder(tt.holder)
+				defer killHolder(t, a.workdir)
+			}
+			log := segmentPath(filepath.Join(a.dir("run"), "logs"), 0)
+			if tt.slow {
+				// The agent's first write to a FIFO waits for a reader, as
+				// one to a slow disk waits for the disk.
+				command = "mkfifo " + log + "; " + command
+			}
+			create(t, a, "run", command, testOptions())
+			var output string
+			if tt.slow {
+				// Well after the command exited.
+				time.Sleep(1500 * time.Millisecond)
+				fifo, err := os.Open(log)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := io.ReadAll(io.LimitReader(fifo, 1<<20))
+				_ = fifo.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				output = string(data)
+			}
+			run := waitFinished(t, a, "run")
+			if !tt.slow {
+				output = readAll(t, a, "run")
+			}
+			if run.Status != statusSucceeded || !strings.HasPrefix(output, "firstlast\n") {
+				t.Errorf("run %s with output %.40q (%d bytes), want Succeeded with firstlast", run.Status, output, len(output))
+			}
+		})
+	}
+}
+
+func TestRunFailsWhenTheDiskIsFull(t *testing.T) {
+	a := newTestAgent(t)
+	log := segmentPath(filepath.Join(a.dir("full"), "logs"), 0)
+	create(t, a, "full", "ln -s /dev/full "+log+"; echo lost", testOptions())
+	run := waitFinished(t, a, "full")
+	if run.Status != statusFailed || *run.ExitCode != 127 || !strings.Contains(run.Message, "no space left") {
+		t.Errorf("run = %+v, want Failed with exit code 127 for the full disk", run)
+	}
+}
+
+// A network file system may report a failed write only when the file is
+// closed. Closing the log under the agent stands in for that.
+func TestRunFailsWhenClosingItsLogFails(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		maxLogBytes int64
+		rest        string
+	}{
+		{name: "at the end of the run", maxLogBytes: 1 << 20, rest: "true"},
+		{name: "at the end of a segment", maxLogBytes: int64(len("out\n")), rest: "echo more"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newTestAgent(t)
+			options := testOptions()
+			options.MaxLogBytes = tt.maxLogBytes
+			create(t, a, "run", "echo out; until [ -e go ]; do sleep 0.01; done; "+tt.rest, options)
+			for deadline := time.Now().Add(10 * time.Second); readAll(t, a, "run") != "out\n"; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the run wrote no output")
+				}
+			}
+			a.mu.Lock()
+			_ = a.live["run"].logs.file.Close()
+			a.mu.Unlock()
+			if err := os.WriteFile(filepath.Join(a.workdir, "go"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			run := waitFinished(t, a, "run")
+			if run.Status != statusFailed || *run.ExitCode != 127 || !strings.Contains(run.Message, "writing output") {
+				t.Errorf("run = %+v, want Failed with exit code 127 for the lost output", run)
+			}
+		})
 	}
 }
 

@@ -3,6 +3,7 @@ package workspaceagent
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // ProtocolVersion changes only on incompatible API changes.
@@ -353,7 +356,10 @@ func (a *Agent) Wait() { a.supervisors.Wait() }
 func (a *Agent) supervise(rec *record, r *run, output *os.File, exited <-chan syscall.WaitStatus) {
 	defer a.supervisors.Done()
 	drained := make(chan struct{})
-	go a.pump(r, output, drained)
+	go func() {
+		defer close(drained)
+		a.pump(r, output)
+	}()
 
 	timeout := time.NewTimer(time.Duration(rec.TimeoutSeconds) * time.Second)
 	defer timeout.Stop()
@@ -387,13 +393,14 @@ wait:
 	}
 	// Background descendants must stop writing before the result is recorded.
 	signalGroup(r.pid, syscall.SIGKILL)
+	var restErr error
 	select {
 	case <-drained:
 	case <-time.After(time.Second):
-		// A descendant that left the group may still hold the pipe open; it
-		// must not keep the run live forever.
-		_ = output.Close()
-		<-drained
+		// The killed group has had time to die, so what it wrote is stored or
+		// in the pipe. Either the agent is behind, or a descendant that left
+		// the group holds the pipe open; it must not keep the run live forever.
+		restErr = a.storeRest(r, output, drained)
 	}
 	_ = output.Close()
 
@@ -401,9 +408,10 @@ wait:
 	defer a.mu.Unlock()
 	code := exitCode(status)
 	final, message := statusSucceeded, ""
+	outputErr := errors.Join(r.writeErr, restErr, r.logs.close())
 	switch {
-	case r.writeErr != nil:
-		final, code, message = statusFailed, 127, "writing output: "+r.writeErr.Error()
+	case outputErr != nil:
+		final, code, message = statusFailed, 127, "writing output: "+outputErr.Error()
 	case reason == statusTimedOut:
 		final, code = statusTimedOut, 124
 	// A cancel that arrived after the command exited changes nothing.
@@ -412,7 +420,7 @@ wait:
 	case code != 0:
 		final = statusFailed
 	}
-	if err := r.logs.close(); err != nil {
+	if err := r.logs.trim(); err != nil {
 		a.log.Error("Failed to trim run output", "run", rec.ID, "error", err)
 	}
 	rec.finish(final, &code, message, a.now().UTC())
@@ -435,9 +443,29 @@ func (a *Agent) markTimedOut(rec *record) {
 	a.notifyLocked()
 }
 
+// storeRest stops the pump and stores what the pipe holds at that moment. The
+// kernel says how much that is; reading until the pipe is empty might never
+// end while a descendant outside the group keeps writing.
+func (a *Agent) storeRest(r *run, output *os.File, drained <-chan struct{}) error {
+	// The pump finishes the write it is in, and its next read fails, even if
+	// the pipe holds data.
+	if err := output.SetReadDeadline(time.Now()); err != nil {
+		return err
+	}
+	<-drained
+	if err := output.SetReadDeadline(time.Time{}); err != nil {
+		return err
+	}
+	rest, err := unix.IoctlGetInt(int(output.Fd()), unix.TIOCINQ)
+	if err != nil {
+		return err
+	}
+	a.pump(r, io.LimitReader(output, int64(rest)))
+	return nil
+}
+
 // pump copies the command's output into its log and wakes followers.
-func (a *Agent) pump(r *run, output *os.File, drained chan<- struct{}) {
-	defer close(drained)
+func (a *Agent) pump(r *run, output io.Reader) {
 	buf := make([]byte, 64<<10)
 	for {
 		n, err := output.Read(buf)

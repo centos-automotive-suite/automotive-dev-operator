@@ -3,6 +3,7 @@ package workspaceagent
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -152,6 +153,66 @@ func TestShellEndsWhenTheClientGoesAwayWhileItsTerminalIsFull(t *testing.T) {
 			t.Fatal("the shell outlived its connection")
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// pipeListener accepts the connections sent to it.
+type pipeListener chan net.Conn
+
+func (l pipeListener) Accept() (net.Conn, error) {
+	if conn, ok := <-l; ok {
+		return conn, nil
+	}
+	return nil, net.ErrClosed
+}
+func (l pipeListener) Close() error   { return nil }
+func (l pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+// dialUnbufferedShell opens a shell over a connection without buffers, so what
+// the client has not read yet is still the agent's to send.
+func dialUnbufferedShell(t *testing.T, a *Agent) *websocket.Conn {
+	t.Helper()
+	client, server := net.Pipe()
+	listener := make(pipeListener, 1)
+	listener <- server
+	t.Cleanup(func() { close(listener) })
+	go func() { _ = http.Serve(listener, a.Handler("secret", nil)) }()
+	dialer := websocket.Dialer{NetDial: func(string, string) (net.Conn, error) { return client, nil }}
+	conn, _, err := dialer.Dial("ws://agent/shell", http.Header{"Authorization": {"Bearer secret"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+// A client that is slow to read gets all the shell wrote before it exited,
+// and a background job that keeps the terminal open does not keep the
+// connection open, whether or not it writes.
+func TestShellSendsItsWholeOutputToASlowClient(t *testing.T) {
+	for name, holder := range map[string]string{
+		"no background job":       "",
+		"silent background job":   leaveHolder("exec sleep 60") + "; ",
+		"flooding background job": leaveHolder("sleep 0.2; exec yes") + "; ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newTestAgent(t)
+			conn := dialUnbufferedShell(t, a)
+			if holder != "" {
+				defer killHolder(t, a.workdir)
+			}
+			if err := conn.WriteMessage(websocket.BinaryMessage, []byte("echo last; "+holder+"exit 3\n")); err != nil {
+				t.Fatal(err)
+			}
+			// Past shellDrain after the exit, and before the agent gives up on
+			// the client.
+			time.Sleep(shellDrain + 300*time.Millisecond)
+			output, closed := readShell(t, conn)
+			if !strings.Contains(output, "last\r\n") || closed.Code != websocket.CloseNormalClosure || closed.Text != "3" {
+				t.Errorf("close = %d %q after %d bytes, want exit code 3 after all output:\n%.300s", closed.Code, closed.Text, len(output), output)
+			}
+		})
 	}
 }
 
