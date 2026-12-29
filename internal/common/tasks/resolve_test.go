@@ -309,6 +309,7 @@ func TestRestoreRecordedLock(t *testing.T) {
 			script := `set -e -o pipefail
 fail() { echo "ERROR: $*"; exit 1; }
 install_oras() { :; }
+oras_tls_args() { :; }
 oras() {
  local operation="$1"; shift
  if [ "$operation" = resolve ]; then printf 'sha256:%064d\n' 1; return; fi

@@ -256,27 +256,25 @@ validate_arg "${INPUT_REF}" "input-ref"
 validate_arg "${OUTPUT_REF:-}" "output-ref"
 validate_arg "${SIGNED_REF:-}" "signed-ref"
 
-insecure_oras_flags=()
-if [ "${INSECURE_REGISTRY:-}" = "true" ]; then
-  # shellcheck disable=SC2207
-  insecure_oras_flags=($(detect_registry_protocol "$REGISTRY"))
-fi
-
+# Usage: oras_pull <ref> [args...] / oras_push <ref> [args...]
+# TLS flags are probed against the reference's own registry host.
 oras_pull() {
-  local -a extra_args=()
+  local -a extra_args=() tls_flags=()
   if [ -n "$ORAS_REGISTRY_CONFIG" ]; then
     extra_args+=(--registry-config "$ORAS_REGISTRY_CONFIG")
   fi
-  extra_args+=("${insecure_oras_flags[@]}")
+  read -ra tls_flags <<< "$(oras_tls_args "$1")"
+  extra_args+=("${tls_flags[@]}")
   oras pull "${extra_args[@]}" "$@"
 }
 
 oras_push() {
-  local -a extra_args=()
+  local -a extra_args=() tls_flags=()
   if [ -n "$ORAS_REGISTRY_CONFIG" ]; then
     extra_args+=(--registry-config "$ORAS_REGISTRY_CONFIG")
   fi
-  extra_args+=("${insecure_oras_flags[@]}")
+  read -ra tls_flags <<< "$(oras_tls_args "$1")"
+  extra_args+=("${tls_flags[@]}")
   oras push "${extra_args[@]}" "$@"
 }
 

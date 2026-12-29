@@ -475,3 +475,11 @@ detect_registry_protocol() {
   echo "Insecure registry: protocol unclear, using --insecure for oras" >&2
   echo "$oras_flags"
 }
+
+# oras_tls_args prints the space-separated oras TLS flags for an OCI reference.
+# Prints nothing unless INSECURE_REGISTRY=true; otherwise probes the reference's
+# registry host. Usage: read -ra flags <<< "$(oras_tls_args <ref>)"
+oras_tls_args() {
+  [ "${INSECURE_REGISTRY:-}" = "true" ] || return 0
+  detect_registry_protocol "${1%%/*}"
+}
