@@ -1305,21 +1305,23 @@ func (h *Handler) handleFileUploads(
 
 // RunDelete handles `caib image delete`.
 func (h *Handler) RunDelete(_ *cobra.Command, args []string) {
-	h.runBuildAction(args[0], "deleted", func(ctx context.Context, api *buildapiclient.Client, name string) error {
+	h.runBuildAction("delete", args[0], fmt.Sprintf("Build %q deleted", args[0]), func(ctx context.Context, api *buildapiclient.Client, name string) error {
 		return api.DeleteBuild(ctx, name)
 	})
 }
 
 // RunCancel handles `caib image cancel`.
 func (h *Handler) RunCancel(_ *cobra.Command, args []string) {
-	h.runBuildAction(args[0], "cancelled", func(ctx context.Context, api *buildapiclient.Client, name string) error {
+	h.runBuildAction("cancel", args[0], fmt.Sprintf("Cancellation of build %q requested", args[0]), func(ctx context.Context, api *buildapiclient.Client, name string) error {
 		return api.CancelBuild(ctx, name)
 	})
 }
 
-func (h *Handler) runBuildAction(buildName, verb string, action func(context.Context, *buildapiclient.Client, string) error) {
+// runBuildAction runs action, the work of `caib image <command>`, on a build and
+// prints result once the server has accepted it.
+func (h *Handler) runBuildAction(command, buildName, result string, action func(context.Context, *buildapiclient.Client, string) error) {
 	if strings.TrimSpace(h.opts.Connection.ServerURL) == "" {
-		h.handleError(common.ServerURLRequiredError(fmt.Sprintf("caib image %s --server <server-url> %s", verb, buildName)))
+		h.handleError(common.ServerURLRequiredError(fmt.Sprintf("caib image %s --server <server-url> %s", command, buildName)))
 		return
 	}
 
@@ -1334,5 +1336,5 @@ func (h *Handler) runBuildAction(buildName, verb string, action func(context.Con
 		return
 	}
 
-	clilog.Infof("Build %q %s\n", buildName, verb)
+	clilog.Infoln(result)
 }

@@ -520,6 +520,41 @@ func TestCancellationSeesUncachedRun(t *testing.T) {
 	}
 }
 
+// Tekton keeps writing a running PipelineRun, so the copy a cancel read can be
+// out of date when it stops the run. The run is still stopped, and keeps what
+// Tekton wrote.
+func TestCancellationDuringTektonWrite(t *testing.T) {
+	ib := terminalBuild()
+	pr := resultPipeline(ib, "Running")
+	pr.Status.CompletionTime = nil
+	r := newTestReconciler(ib, pr)
+	r.APIReader = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if err := c.List(ctx, list, opts...); err != nil {
+				return err
+			}
+			runs, ok := list.(*tekton.PipelineRunList)
+			if !ok {
+				return nil
+			}
+			written := runs.Items[0].DeepCopy()
+			now := metav1.Now()
+			written.Status.StartTime = &now
+			return c.Status().Update(ctx, written)
+		},
+	})
+
+	if _, err := r.handleCancellation(t.Context(), ib); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(t.Context(), client.ObjectKeyFromObject(pr), pr); err != nil {
+		t.Fatal(err)
+	}
+	if !pr.IsCancelled() || pr.Status.StartTime == nil {
+		t.Fatalf("spec.status = %q, startTime = %v, want the run cancelled and Tekton's write kept", pr.Spec.Status, pr.Status.StartTime)
+	}
+}
+
 func TestCancellationSelectsLatestPipelineRun(t *testing.T) {
 	ib := terminalBuild()
 	ib.Status.PipelineRunName = ""

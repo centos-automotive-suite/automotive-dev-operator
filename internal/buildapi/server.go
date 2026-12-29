@@ -36,7 +36,6 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/uuid"
 	ociremote "github.com/sigstore/cosign/v3/pkg/oci/remote"
-	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -547,28 +546,7 @@ func (a *APIServer) cancelBuild(c *gin.Context, name string) {
 		return
 	}
 
-	if build.Status.PipelineRunName != "" {
-		pipelineRun := &tektonv1.PipelineRun{}
-		prKey := types.NamespacedName{Name: build.Status.PipelineRunName, Namespace: namespace}
-		if err := k8sClient.Get(ctx, prKey, pipelineRun); err != nil {
-			if !k8serrors.IsNotFound(err) {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("error fetching PipelineRun: %v", err)})
-				return
-			}
-		} else if pipelineRun.Status.CompletionTime != nil {
-			c.JSON(http.StatusConflict, gin.H{
-				"error": "build has already completed; refresh and retry",
-			})
-			return
-		} else if pipelineRun.Status.CompletionTime == nil {
-			pipelineRun.Spec.Status = tektonv1.PipelineRunSpecStatusCancelled
-			if err := k8sClient.Update(ctx, pipelineRun); err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to cancel PipelineRun: %v", err)})
-				return
-			}
-		}
-	}
-
+	// The controller stops the build's runs once it sees the annotation.
 	if build.Annotations == nil {
 		build.Annotations = map[string]string{}
 	}
@@ -606,7 +584,7 @@ func (a *APIServer) cancelBuild(c *gin.Context, name string) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("build %q cancelled", name)})
+	c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("cancellation of build %q requested", name)})
 }
 
 // resolveRegistryForBuild handles registry setup for both internal and external registry builds.
