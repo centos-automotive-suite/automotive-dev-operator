@@ -62,11 +62,23 @@ func (c *Client) CreateWorkspaceRun(ctx context.Context, name string, run buildc
 // workspace run, which WorkspaceRunLogs follows. Supply an ID to safely retry
 // after a lost response.
 func (c *Client) DeployWorkspace(ctx context.Context, name string, deploy buildcontract.WorkspaceDeployRequest) (*buildcontract.WorkspaceRun, error) {
-	body, err := json.Marshal(deploy)
+	return c.startWorkspaceAction(ctx, name, "deploy", deploy)
+}
+
+// BoardCommandWorkspace starts a command on the workspace's board as a
+// workspace run, which WorkspaceRunLogs follows. Supply an ID to safely retry
+// after a lost response.
+func (c *Client) BoardCommandWorkspace(ctx context.Context, name string, board buildcontract.WorkspaceBoardRequest) (*buildcontract.WorkspaceRun, error) {
+	return c.startWorkspaceAction(ctx, name, "board", board)
+}
+
+// startWorkspaceAction posts payload to a workspace action that starts a run.
+func (c *Client) startWorkspaceAction(ctx context.Context, name, action string, payload any) (*buildcontract.WorkspaceRun, error) {
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	endpoint := c.resolve(path.Join("/v1/workspaces", url.PathEscape(name), "deploy"))
+	endpoint := c.resolve(path.Join("/v1/workspaces", url.PathEscape(name), action))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

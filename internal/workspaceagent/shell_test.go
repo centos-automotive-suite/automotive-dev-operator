@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,9 +20,14 @@ import (
 
 func dialShell(t *testing.T, a *Agent) *websocket.Conn {
 	t.Helper()
+	return dialShellPath(t, a, "/shell")
+}
+
+func dialShellPath(t *testing.T, a *Agent, path string) *websocket.Conn {
+	t.Helper()
 	server := httptest.NewServer(a.Handler("secret", nil))
 	t.Cleanup(server.Close)
-	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/shell",
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+path,
 		http.Header{"Authorization": {"Bearer secret"}})
 	if err != nil {
 		t.Fatalf("dial shell: %v (%v)", err, resp)
@@ -67,6 +73,30 @@ func TestShellRunsInATerminalOfTheClientsSizeAndReportsItsExitCode(t *testing.T)
 	}
 	if closed.Code != websocket.CloseNormalClosure || closed.Text != "3" {
 		t.Errorf("close = %d %q, want a normal close with exit code 3", closed.Code, closed.Text)
+	}
+}
+
+// Given a command, the shell runs it with /bin/sh -c in the same terminal and
+// reports its exit code.
+func TestShellRunsAGivenCommandInATerminalAndReportsItsExitCode(t *testing.T) {
+	a := newTestAgent(t)
+	command := `read line; stty size; tty; pwd; echo "got=$line"; exit 5`
+	conn := dialShellPath(t, a, "/shell?"+url.Values{"command": {command}}.Encode())
+	size, _ := json.Marshal(buildcontract.WorkspaceShellSize{Cols: 123, Rows: 45})
+	if err := conn.WriteMessage(websocket.TextMessage, size); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteMessage(websocket.BinaryMessage, []byte("hello world\n")); err != nil {
+		t.Fatal(err)
+	}
+	output, closed := readShell(t, conn)
+	for _, want := range []string{"45 123", "/dev/pts/", a.workdir, "got=hello world"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("output lacks %q:\n%s", want, output)
+		}
+	}
+	if closed.Code != websocket.CloseNormalClosure || closed.Text != "5" {
+		t.Errorf("close = %d %q, want a normal close with exit code 5", closed.Code, closed.Text)
 	}
 }
 

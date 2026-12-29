@@ -26,12 +26,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// shellQuote returns s wrapped in POSIX single quotes with embedded single
-// quotes escaped, safe for interpolation into a /bin/sh -c script.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 // registerWorkspaceRoutes registers the workspace API routes on the v1 group.
 func (a *APIServer) registerWorkspaceRoutes(v1 *gin.RouterGroup) {
 	workspaceGroup := v1.Group("/workspaces")
@@ -53,6 +47,8 @@ func (a *APIServer) registerWorkspaceRoutes(v1 *gin.RouterGroup) {
 		workspaceGroup.POST("/:name/runs/:run/cancel", a.wrapNamedHandler("cancel workspace run", a.cancelWorkspaceRun))
 		workspaceGroup.GET("/:name/shell", a.wrapNamedHandler("shell workspace", a.shellWorkspace))
 		workspaceGroup.POST("/:name/deploy", a.wrapNamedHandler("deploy workspace", a.deployWorkspace))
+		workspaceGroup.POST("/:name/board", a.wrapNamedHandler("board command workspace", a.boardCommandWorkspace))
+		workspaceGroup.GET("/:name/board", a.wrapNamedHandler("board shell workspace", a.boardShellWorkspace))
 		workspaceGroup.PUT("/:name/lease", a.handleSetWorkspaceLease)
 	}
 }
@@ -366,7 +362,7 @@ func (a *APIServer) getOwnedWorkspace(c *gin.Context, name string) (*automotivev
 }
 
 // touchWorkspaceActivity updates LastActivityTime on the workspace status.
-// Called from handlers that represent actual workspace usage (exec, shell, sync, deploy)
+// Called from handlers that represent actual workspace usage (exec, shell, sync, deploy, board)
 // so the auto-pause controller knows the workspace is in use.
 func (a *APIServer) touchWorkspaceActivity(c *gin.Context, ws *automotivev1alpha1.Workspace) {
 	if ws.Spec.Stopped {
@@ -437,8 +433,24 @@ func (a *APIServer) shellWorkspace(c *gin.Context, name string) {
 	if !ok {
 		return
 	}
+	a.relayShell(c, name, ws, agent, "")
+}
+
+// boardShellWorkspace relays the client's websocket to an SSH session with a
+// terminal on the workspace's board.
+func (a *APIServer) boardShellWorkspace(c *gin.Context, name string) {
+	ws, agent, ok := a.leasedWorkspaceAgent(c, name)
+	if !ok {
+		return
+	}
+	a.relayShell(c, name, ws, agent, workspaceagent.BoardShell(ws.Spec.LeaseID))
+}
+
+// relayShell relays the client's websocket to a shell in the workspace agent
+// that runs command, or an interactive shell when command is empty.
+func (a *APIServer) relayShell(c *gin.Context, name string, ws *automotivev1alpha1.Workspace, agent *workspaceagent.Client, command string) {
 	a.touchWorkspaceActivity(c, ws)
-	shell, err := agent.Shell(c.Request.Context())
+	shell, err := agent.Shell(c.Request.Context(), command)
 	if a.workspaceAgentError(c, err) {
 		return
 	}
@@ -561,64 +573,64 @@ func (a *APIServer) deployWorkspace(c *gin.Context, name string) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid run ID"})
 		return
 	}
-	ws, agent, ok := a.runningWorkspaceAgent(c, name)
+	ws, agent, ok := a.leasedWorkspaceAgent(c, name)
 	if !ok {
 		return
 	}
-	if ws.Spec.LeaseID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "no Jumpstarter lease associated with this workspace"})
-		return
-	}
-	command := deployScript(ws.Spec.LeaseID, req.Artifacts)
+	command := workspaceagent.BoardDeploy(ws.Spec.LeaseID, req.Artifacts)
 	if len(command) > buildcontract.MaxWorkspaceRunCommandBytes {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "too many artifacts to deploy at once"})
 		return
 	}
-	// One deploy at a time: deploys share the tunnel's port and SSH connection.
+	// One deploy at a time: overlapping deploys to the board could write the
+	// same files at once.
 	a.startWorkspaceRun(c, name, ws, agent, workspaceagent.CreateRequest{ID: req.ID, Command: command, Options: workspaceagent.Options{Exclusive: "deploy"}}, 0)
 }
 
-// deploySSHWaitSeconds bounds how long a deploy waits for SSH to the board.
-var deploySSHWaitSeconds = 60
-
-// deployScript copies artifacts to the board over SSH. The board is behind the
-// Jumpstarter lab network and not routable from the workspace pod, so the
-// script forwards a local port to it through the lease first. The tunnel
-// belongs to the run: the agent stops the run's whole process group when the
-// script exits, so cancelling or timing out a deploy stops the tunnel too.
-func deployScript(leaseID string, artifacts []buildcontract.ArtifactMapping) string {
-	var script strings.Builder
-	script.WriteString(`set -e
-SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=3 -o ControlMaster=auto -o ControlPath=/tmp/.ssh-mux-%r@%h:%p -o ControlPersist=60"
-SSH_CMD="ssh -p 2222 $SSH_OPTS"
-SSH_KEY="-i /workspace/.ssh/id_ed25519"
-`)
-	script.WriteString("jmp shell --lease " + shellQuote(leaseID) + " -- j tcp forward-tcp --address 0.0.0.0 2222 </dev/null >/dev/null 2>&1 &\n")
-	script.WriteString(`TUNNEL_PID=$!
-echo "Waiting for tunnel..."
-SSH_READY=false
-`)
-	fmt.Fprintf(&script, "DEADLINE=$(( $(date +%%s) + %d ))\n", deploySSHWaitSeconds)
-	script.WriteString(`while [ "$(date +%s)" -lt "$DEADLINE" ]; do
-  if ! kill -0 $TUNNEL_PID 2>/dev/null; then echo "Tunnel process died"; exit 1; fi
-  if $SSH_CMD $SSH_KEY root@127.0.0.1 true 2>/dev/null; then SSH_READY=true; break; fi
-  if sshpass -p password $SSH_CMD root@127.0.0.1 'mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys' </workspace/.ssh/id_ed25519.pub 2>/dev/null; then
-    echo "SSH key injected"; SSH_READY=true; break
-  fi
-  sleep 1
-done
-if [ "$SSH_READY" != "true" ]; then echo "Timed out waiting for SSH"; exit 1; fi
-echo "Tunnel ready"
-set -x
-`)
-	// The shell traces each rsync as it runs it, with its arguments expanded.
-	for _, artifact := range artifacts {
-		script.WriteString("rsync -avz --chmod=+x -e \"$SSH_CMD $SSH_KEY\" " + shellQuote(artifact.Src) + " root@127.0.0.1:" + shellQuote(artifact.Dest) + "\n")
+// boardCommandWorkspace runs a command on the workspace's board as a workspace
+// run. Board commands may run alongside each other and a deploy.
+func (a *APIServer) boardCommandWorkspace(c *gin.Context, name string) {
+	var req buildcontract.WorkspaceBoardRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxRunRequestBytes)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON request"})
+		return
 	}
-	script.WriteString("{ set +x; } 2>/dev/null\n")
-	fmt.Fprintf(&script, "echo \"Deploy complete: %d artifact(s)\"\n", len(artifacts))
-	script.WriteString("$SSH_CMD -O exit root@127.0.0.1 2>/dev/null || true\n")
-	return script.String()
+	if strings.TrimSpace(req.Command) == "" || strings.ContainsRune(req.Command, 0) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "command is required and must not contain NUL"})
+		return
+	}
+	if req.ID == "" {
+		req.ID = uuid.NewString()
+	}
+	if !workspaceagent.ValidID(req.ID) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid run ID"})
+		return
+	}
+	ws, agent, ok := a.leasedWorkspaceAgent(c, name)
+	if !ok {
+		return
+	}
+	command := workspaceagent.BoardCommand(ws.Spec.LeaseID, req.Command)
+	if len(command) > buildcontract.MaxWorkspaceRunCommandBytes {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "command is too long to run on the board"})
+		return
+	}
+	a.startWorkspaceRun(c, name, ws, agent, workspaceagent.CreateRequest{ID: req.ID, Command: command}, 0)
+}
+
+// leasedWorkspaceAgent is runningWorkspaceAgent for a workspace with a
+// Jumpstarter lease, through which the workspace reaches its board.
+func (a *APIServer) leasedWorkspaceAgent(c *gin.Context, name string) (*automotivev1alpha1.Workspace, *workspaceagent.Client, bool) {
+	ws, agent, ok := a.runningWorkspaceAgent(c, name)
+	if !ok {
+		return nil, nil, false
+	}
+	if ws.Spec.LeaseID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no Jumpstarter lease associated with this workspace"})
+		return nil, nil, false
+	}
+	return ws, agent, true
 }
 
 // buildWorkspaceResources constructs resource requirements from user input and config.

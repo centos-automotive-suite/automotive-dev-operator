@@ -18,10 +18,11 @@ import (
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/workspaceagent"
 )
 
-const usage = `usage: workspace-agent start|serve [flags]
+const usage = `usage: workspace-agent start|serve|board [flags]
 
   start  run the agent as a daemon and return at once
-  serve  run the agent in the foreground`
+  serve  run the agent in the foreground
+  board  use the workspace's board, through the tunnel a running agent keeps`
 
 type config struct {
 	stateDir, workdir, exportDir, workspace, listen, filesListen, tokenFile, certFile, keyFile string
@@ -32,7 +33,7 @@ type config struct {
 func parseFlags(name string, args []string) (config, error) {
 	var cfg config
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	flags.StringVar(&cfg.stateDir, "state-dir", "/workspace/.ado", "directory for the agent's lock, log and run records")
+	flags.StringVar(&cfg.stateDir, "state-dir", workspaceagent.StateDir, "directory for the agent's lock, log, run records and tunnel socket")
 	flags.StringVar(&cfg.workdir, "workdir", "/workspace/src", "working directory for commands")
 	flags.StringVar(&cfg.exportDir, "export-dir", "/workspace/export", "directory served to builds holding a file grant")
 	flags.StringVar(&cfg.workspace, "workspace", "/workspace", "directory builds copy files from")
@@ -59,6 +60,8 @@ func main() {
 		err = start(os.Args[2:])
 	case "serve":
 		err = serve(os.Args[2:])
+	case "board":
+		os.Exit(workspaceagent.Board(os.Args[2:]))
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -161,8 +164,17 @@ func serve(args []string) error {
 		Handler:           files.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	errs := make(chan error, 2)
+	tunnelSocket, err := workspaceagent.ListenTunnel(cfg.stateDir)
+	if err != nil {
+		return err
+	}
+	tunnelServer := &http.Server{
+		Handler:           workspaceagent.NewTunnel(log).Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	errs := make(chan error, 3)
 	go func() { errs <- fileServer.ListenAndServe() }()
+	go func() { errs <- tunnelServer.Serve(tunnelSocket) }()
 	go func() {
 		if cfg.certFile == "" {
 			errs <- server.ListenAndServe()

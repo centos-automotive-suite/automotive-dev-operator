@@ -1203,7 +1203,7 @@ caib workspace shell <name>
 
 Deploy artifacts from the workspace to a board via the workspace's Jumpstarter lease. Uses rsync for delta transfer.
 
-The deploy is a workspace run: it opens a Jumpstarter tunnel, rsyncs each artifact, printing each rsync command as it runs, and stops at the first rsync that fails, exiting with its exit code. It exits with 1 if the tunnel stops or SSH is not ready after about a minute, before any rsync runs. A workspace runs one deploy at a time; a second deploy is refused while one is running. Interrupting the CLI detaches from it; reattach with `caib workspace exec <name> --run <id>` or stop it with `caib workspace run cancel <name> <id>`.
+The deploy is a workspace run: it rsyncs each artifact over SSH, printing each rsync command as it runs, and stops at the first rsync that fails, exiting with its exit code. The workspace reaches the board through a Jumpstarter tunnel, which it opens on first use and keeps for later deploys and board commands. The workspace tries to power on a board that does not answer, for example after a flash. The deploy exits with 1 if the tunnel stops or SSH is not ready about a minute later, before any rsync runs. A workspace runs one deploy at a time; a second deploy is refused while one is running. Interrupting the CLI detaches from it; reattach with `caib workspace exec <name> --run <id>` or stop it with `caib workspace run cancel <name> <id>`.
 
 ```bash
 caib workspace deploy <name> --artifact <src:dest> [--artifact ...]
@@ -1219,6 +1219,27 @@ caib workspace deploy my-app --artifact /workspace/src/build/app:/usr/local/bin/
 caib workspace deploy my-app \
   --artifact /workspace/src/engine-service:/usr/local/bin/engine-service \
   --artifact /workspace/src/radio-service:/usr/local/bin/radio-service
+```
+
+### workspace board
+
+Run a command on the workspace's board, or open an interactive SSH session on it. The workspace reaches the board over SSH through its Jumpstarter lease, so the board need not be reachable from your machine.
+
+A command runs as a workspace run, like a deploy: interrupting the CLI detaches from it, and the CLI exits with the command's exit code, with 255 when SSH fails, or with 1 when the tunnel or SSH is not ready after about a minute, before the command runs. Arguments after `--` are preserved literally. Board commands may run alongside each other and a deploy, and reach the board the way a deploy does. Without a command, the session runs in a terminal that follows your terminal's size and ends when you log out or the connection drops.
+
+```bash
+caib workspace board <name> -- <command...>
+caib workspace board <name>
+```
+
+**Examples:**
+
+```bash
+# Restart an app after deploying it
+caib workspace board my-app -- systemctl restart app
+
+# Open a shell on the board
+caib workspace board my-app
 ```
 
 ## Container Commands

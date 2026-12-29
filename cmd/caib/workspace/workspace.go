@@ -115,6 +115,7 @@ Examples:
 		newRunCmd(),
 		newShellCmd(),
 		newDeployCmd(),
+		newBoardCmd(),
 	)
 
 	return cmd
@@ -289,6 +290,40 @@ Examples:
 	_ = cmd.MarkFlagRequired("artifact")
 
 	return cmd
+}
+
+func newBoardCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "board <name> [-- <command...>]",
+		Short: "Run a command or open a shell on a workspace's board",
+		Long: `Run a command on the board leased to the workspace, or open an interactive
+SSH session on it. The workspace reaches the board over SSH through its
+Jumpstarter lease, so the board need not be reachable from here.
+
+A command runs as a workspace run, like deploy: Ctrl-C detaches without
+stopping it, and an interrupted command can be reattached with
+caib workspace exec --run. The CLI exits with the command's exit code, with
+255 when SSH fails, or with 1 when the tunnel or SSH is not ready after about
+a minute, before the command runs. Arguments after -- are preserved literally;
+use sh -c for shell syntax on the board.
+
+Without a command, the session runs in a terminal that follows your
+terminal's size and ends when you log out or the connection drops. The CLI
+exits with the session's exit code, or with 255 or 1 as for a command.
+
+Examples:
+  # Restart an app after deploying it
+  caib workspace deploy my-app --artifact /workspace/src/build/app:/usr/local/bin/app
+  caib workspace board my-app -- systemctl restart app
+
+  # Use the board's shell for expansion
+  caib workspace board my-app -- sh -c 'journalctl -u app -n 50 > /tmp/app.log'
+
+  # Open a shell on the board
+  caib workspace board my-app`,
+		Args: cobra.MinimumNArgs(1),
+		Run:  runBoard,
+	}
 }
 
 func runCreate(_ *cobra.Command, args []string) {
@@ -814,8 +849,13 @@ func tarTrackedFiles(baseDir string, files []string, w, progress io.Writer) erro
 }
 
 func runShell(_ *cobra.Command, args []string) {
+	runTerminal(args[0], (*buildapiclient.Client).ShellWorkspace)
+}
+
+// runTerminal relays this terminal to the session that open starts, and exits
+// with the session's exit code.
+func runTerminal(name string, open func(*buildapiclient.Client, context.Context, string) (*websocket.Conn, error)) {
 	requireServer()
-	name := args[0]
 
 	fd := int(os.Stdin.Fd())
 	// The shell's terminal follows this one's size. Watching for resizes
@@ -830,7 +870,7 @@ func runShell(_ *cobra.Command, args []string) {
 	defer cancel()
 	var ws *websocket.Conn
 	err = caibcommon.ExecuteWithReauth(serverURL, &authToken, insecureSkipTLS, func(client *buildapiclient.Client) error {
-		conn, cerr := client.ShellWorkspace(ctx, name)
+		conn, cerr := open(client, ctx, name)
 		if cerr != nil {
 			return cerr
 		}
@@ -975,6 +1015,28 @@ func runDeploy(_ *cobra.Command, args []string) {
 	if err != nil {
 		stop()
 		handleError(fmt.Errorf("deploy failed: %w", err))
+	}
+	followRunAndExit(ctx, stop, name, req.ID, 0)
+}
+
+func runBoard(_ *cobra.Command, args []string) {
+	name := args[0]
+	if len(args) == 1 {
+		runTerminal(name, (*buildapiclient.Client).BoardShellWorkspace)
+		return
+	}
+	requireServer()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	req := buildcontract.WorkspaceBoardRequest{ID: uuid.NewString(), Command: buildcontract.ShellCommand(args[1:]...)}
+	clilog.Statusf("Run: %s (reattach: caib workspace exec %s --run %s)\n", req.ID, name, req.ID)
+	err := createRun(ctx, withRunClient, time.Second, func(ctx context.Context, client *buildapiclient.Client) error {
+		_, err := client.BoardCommandWorkspace(ctx, name, req)
+		return err
+	})
+	if err != nil {
+		stop()
+		handleError(fmt.Errorf("board command failed: %w", err))
 	}
 	followRunAndExit(ctx, stop, name, req.ID, 0)
 }

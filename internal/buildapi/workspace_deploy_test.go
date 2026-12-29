@@ -4,239 +4,152 @@ package buildapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
+	"net/http/httptest"
+	"reflect"
 	"strings"
-	"syscall"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	buildapiclient "github.com/centos-automotive-suite/automotive-dev-operator/internal/buildapi/client"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/buildcontract"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	"github.com/centos-automotive-suite/automotive-dev-operator/internal/workspaceagent"
 )
 
-// fakeDeployTools puts jmp, ssh and rsync stand-ins first on PATH, which the
-// agent passes to runs. jmp records its PID and arguments and stays up like a
-// tunnel; rsync prints each argument in brackets and exits with rsyncExit.
-func fakeDeployTools(t *testing.T, rsyncExit int) string {
-	t.Helper()
-	dir := t.TempDir()
-	tools := map[string]string{
-		"jmp":   "#!/bin/sh\necho $$ > " + filepath.Join(dir, "jmp.pid") + "\necho \"$*\" > " + filepath.Join(dir, "jmp.args") + "\nexec sleep 60\n",
-		"ssh":   "#!/bin/sh\nexit 0\n",
-		"rsync": "#!/bin/sh\nprintf '[%s]' \"$@\"; echo\nexit " + strconv.Itoa(rsyncExit) + "\n",
-	}
-	for name, script := range tools {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return dir
+// recordingAgent stands in for a workspace agent. It keeps what it is asked to
+// run, as a run or in a terminal, and runs nothing: what the commands do is
+// the agent's to test.
+type recordingAgent struct {
+	mu     sync.Mutex
+	runs   []workspaceagent.CreateRequest
+	shells []string
 }
 
-func deployTestClient(t *testing.T, leaseID string) (*buildapiclient.Client, func() int32) {
-	t.Helper()
-	agent, requests := startRunAgent(t, t.TempDir())
-	a, router := runTestServer(t, agent.URL, "alice", false)
-	if leaseID != "" {
-		kube, err := a.deps.getClientFromRequest(nil)
+func (a *recordingAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch r.URL.Path {
+	case "/runs":
+		var req workspaceagent.CreateRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		a.runs = append(a.runs, req)
+		_ = json.NewEncoder(w).Encode(workspaceagent.Run{ID: req.ID, Command: req.Command, Status: "Running"})
+	case "/shell":
+		a.shells = append(a.shells, r.URL.Query().Get("command"))
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
-			t.Fatal(err)
+			return
 		}
-		var ws automotivev1alpha1.Workspace
-		if err := kube.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "dev"}, &ws); err != nil {
-			t.Fatal(err)
-		}
-		ws.Spec.LeaseID = leaseID
-		if err := kube.Update(context.Background(), &ws); err != nil {
-			t.Fatal(err)
-		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "6"))
+		_, _, _ = conn.ReadMessage()
+	default:
+		http.NotFound(w, r)
 	}
-	return newRunClient(t, router), requests.Load
 }
 
-func followDeploy(t *testing.T, api *buildapiclient.Client, id string) (string, *buildapiclient.WorkspaceRunLogStream) {
+// wantCommands fails the test unless the agent was asked for exactly these
+// runs and shells.
+func (a *recordingAgent) wantCommands(t *testing.T, runs, shells []string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	stream, err := api.WorkspaceRunLogs(ctx, "dev", id, true, 0)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var got []string
+	for _, run := range a.runs {
+		got = append(got, run.Command)
+	}
+	if !reflect.DeepEqual(got, runs) {
+		t.Errorf("runs = %q, want %q", got, runs)
+	}
+	if !reflect.DeepEqual(a.shells, shells) {
+		t.Errorf("shells = %q, want %q", a.shells, shells)
+	}
+}
+
+// boardTestClient returns a client for a workspace with leaseID, and the agent
+// behind it.
+func boardTestClient(t *testing.T, leaseID string) (*buildapiclient.Client, *recordingAgent) {
+	t.Helper()
+	agent := &recordingAgent{}
+	server := httptest.NewServer(agent)
+	t.Cleanup(server.Close)
+	a, router := runTestServer(t, server.URL, "alice", false)
+	kube, err := a.deps.getClientFromRequest(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := io.ReadAll(stream)
-	_ = stream.Close()
-	if err != nil {
+	var ws automotivev1alpha1.Workspace
+	if err := kube.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "dev"}, &ws); err != nil {
 		t.Fatal(err)
 	}
-	return string(data), stream
-}
-
-// gone reports whether pid has exited, counting a zombie as exited.
-func gone(pid int) bool {
-	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if err != nil {
-		return true
+	ws.Spec.LeaseID = leaseID
+	if err := kube.Update(context.Background(), &ws); err != nil {
+		t.Fatal(err)
 	}
-	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
-	return len(fields) > 0 && fields[0] == "Z"
+	return newRunClient(t, router), agent
 }
 
-func TestWorkspaceDeployRunsTheTunnelAndRsyncInARun(t *testing.T) {
-	tools := fakeDeployTools(t, 0)
-	api, _ := deployTestClient(t, "lease-1")
+func wantBadRequest(t *testing.T, err error, message string) {
+	t.Helper()
+	var response buildapiclient.HTTPError
+	if !errors.As(err, &response) || response.HTTPStatusCode() != http.StatusBadRequest || !strings.Contains(err.Error(), message) {
+		t.Fatalf("err = %v, want a 400 saying %q", err, message)
+	}
+}
+
+// A workspace deploys one run at a time: the agent refuses a second one with
+// the same exclusive key.
+func TestWorkspaceDeployAsksTheAgentToCopyTheArtifacts(t *testing.T) {
+	api, agent := boardTestClient(t, "lease-1")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	run, err := api.DeployWorkspace(ctx, "dev", buildcontract.WorkspaceDeployRequest{ID: "deploy-1", Artifacts: []buildcontract.ArtifactMapping{
-		{Src: "/workspace/src/my app", Dest: "/usr/local/bin/$(x)"},
+		{Src: "/workspace/src/my app", Dest: "/usr/local/bin/$(x)"}, {Src: "/b", Dest: "/it's"},
 	}})
 	if err != nil || run.ID != "deploy-1" {
 		t.Fatalf("deploy: %+v, %v", run, err)
 	}
-	output, stream := followDeploy(t, api, "deploy-1")
-	if stream.Trailers.Get("X-Run-Status") != "Succeeded" {
-		t.Fatalf("deploy run: %v\n%s", stream.Trailers, output)
-	}
-	for _, want := range []string{"[/workspace/src/my app][root@127.0.0.1:/usr/local/bin/$(x)]", "Deploy complete: 1 artifact(s)"} {
-		if !strings.Contains(output, want) {
-			t.Errorf("output lacks %q:\n%s", want, output)
-		}
-	}
-	// Each rsync is traced as it runs, but not the wait for SSH or the cleanup.
-	var traced []string
-	for line := range strings.Lines(output) {
-		if strings.HasPrefix(line, "+") {
-			traced = append(traced, line)
-		}
-	}
-	if len(traced) != 1 || !strings.Contains(traced[0], "rsync -avz") || !strings.Contains(traced[0], "/workspace/src/my app") {
-		t.Errorf("traced commands = %q, want only the rsync\n%s", traced, output)
-	}
-	if args, err := os.ReadFile(filepath.Join(tools, "jmp.args")); err != nil || !strings.Contains(string(args), "--lease lease-1") {
-		t.Errorf("tunnel args: %q, %v", args, err)
-	}
-	pidText, err := os.ReadFile(filepath.Join(tools, "jmp.pid"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(pidText)))
-	deadline := time.Now().Add(5 * time.Second)
-	for !gone(pid) {
-		if time.Now().After(deadline) {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-			t.Fatal("the tunnel outlived its deploy run")
-		}
-		time.Sleep(50 * time.Millisecond)
+	agent.wantCommands(t, []string{
+		"'/ado/workspace-agent' 'board' 'deploy' '--lease' 'lease-1' '--' '/workspace/src/my app' '/usr/local/bin/$(x)' '/b' '/it'\\''s'",
+	}, nil)
+	if agent.runs[0].Options.Exclusive != "deploy" {
+		t.Errorf("options = %+v, want one deploy at a time", agent.runs[0].Options)
 	}
 }
 
-func TestWorkspaceDeployFailsWithTheRsyncExitCode(t *testing.T) {
-	fakeDeployTools(t, 23)
-	api, _ := deployTestClient(t, "lease-1")
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	if _, err := api.DeployWorkspace(ctx, "dev", buildcontract.WorkspaceDeployRequest{ID: "deploy-1", Artifacts: []buildcontract.ArtifactMapping{
-		{Src: "/workspace/src/a", Dest: "/a"}, {Src: "/workspace/src/b", Dest: "/b"},
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	output, stream := followDeploy(t, api, "deploy-1")
-	if stream.Trailers.Get("X-Run-Status") != "Failed" || stream.Trailers.Get("X-Run-Exit-Code") != "23" {
-		t.Errorf("trailers = %v, want Failed with exit code 23", stream.Trailers)
-	}
-	if strings.Contains(output, "/workspace/src/b") || strings.Contains(output, "Deploy complete") {
-		t.Errorf("deploy went on after a failed rsync:\n%s", output)
-	}
-}
-
-func TestWorkspaceDeployWithoutALeaseStartsNothing(t *testing.T) {
-	api, agentRequests := deployTestClient(t, "")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	_, err := api.DeployWorkspace(ctx, "dev", buildcontract.WorkspaceDeployRequest{ID: "deploy-1", Artifacts: []buildcontract.ArtifactMapping{{Src: "/a", Dest: "/a"}}})
-	var response buildapiclient.HTTPError
-	if !errors.As(err, &response) || response.HTTPStatusCode() != http.StatusBadRequest {
-		t.Fatalf("deploy without a lease: %v", err)
-	}
-	if n := agentRequests(); n != 0 {
-		t.Errorf("the agent got %d requests", n)
-	}
-}
-
-func TestWorkspaceDeployRejectsAnInvalidRunID(t *testing.T) {
-	api, agentRequests := deployTestClient(t, "lease-1")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	_, err := api.DeployWorkspace(ctx, "dev", buildcontract.WorkspaceDeployRequest{ID: "../x", Artifacts: []buildcontract.ArtifactMapping{{Src: "/a", Dest: "/a"}}})
-	var response buildapiclient.HTTPError
-	if !errors.As(err, &response) || response.HTTPStatusCode() != http.StatusBadRequest {
-		t.Fatalf("deploy with an invalid ID: %v", err)
-	}
-	if n := agentRequests(); n != 0 {
-		t.Errorf("the agent got %d requests", n)
-	}
-}
-
-// A workspace deploys one run at a time: overlapping deploys would share the
-// tunnel's port and SSH connection.
-func TestWorkspaceDeployRefusesASecondDeployWhileOneRuns(t *testing.T) {
-	tools := fakeDeployTools(t, 0)
-	// ssh never connects, so the first deploy waits for the tunnel.
-	if err := os.WriteFile(filepath.Join(tools, "ssh"), []byte("#!/bin/sh\nexit 255\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	api, _ := deployTestClient(t, "lease-1")
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+func TestWorkspaceDeployRefusesBadRequests(t *testing.T) {
 	artifacts := []buildcontract.ArtifactMapping{{Src: "/a", Dest: "/a"}}
+	for name, test := range map[string]struct {
+		lease string
+		req   buildcontract.WorkspaceDeployRequest
+		want  string
+	}{
+		"no lease":     {"", buildcontract.WorkspaceDeployRequest{Artifacts: artifacts}, "no Jumpstarter lease associated with this workspace"},
+		"no artifacts": {"lease-1", buildcontract.WorkspaceDeployRequest{}, "at least one artifact"},
+		"invalid ID":   {"lease-1", buildcontract.WorkspaceDeployRequest{ID: "../x", Artifacts: artifacts}, "invalid run ID"},
+		"too long": {"lease-1", buildcontract.WorkspaceDeployRequest{Artifacts: []buildcontract.ArtifactMapping{
+			{Src: strings.Repeat("x", buildcontract.MaxWorkspaceRunCommandBytes), Dest: "/a"},
+		}}, "too many artifacts"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api, agent := boardTestClient(t, test.lease)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
 
-	if _, err := api.DeployWorkspace(ctx, "dev", buildcontract.WorkspaceDeployRequest{ID: "deploy-1", Artifacts: artifacts}); err != nil {
-		t.Fatal(err)
-	}
-	_, err := api.DeployWorkspace(ctx, "dev", buildcontract.WorkspaceDeployRequest{ID: "deploy-2", Artifacts: artifacts})
-	var response buildapiclient.HTTPError
-	if !errors.As(err, &response) || response.HTTPStatusCode() != http.StatusConflict || !strings.Contains(err.Error(), "deploy-1") {
-		t.Fatalf("second deploy: %v, want a 409 naming deploy-1", err)
-	}
-	// Other runs still start.
-	if _, err := api.CreateWorkspaceRun(ctx, "dev", buildcontract.WorkspaceRunRequest{ID: "exec-1", Command: "true"}); err != nil {
-		t.Fatalf("exec during a deploy: %v", err)
-	}
-	if _, err := api.CancelWorkspaceRun(ctx, "dev", "deploy-1"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A board that accepts the tunnel's connection but stalls the SSH handshake
-// makes every attempt slow; the wait must still end on time.
-func TestDeployScriptStopsWaitingForSSHOnTime(t *testing.T) {
-	tools := fakeDeployTools(t, 0)
-	for _, name := range []string{"ssh", "sshpass"} {
-		if err := os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\nsleep 3\nexit 255\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	defer func(wait int) { deploySSHWaitSeconds = wait }(deploySSHWaitSeconds)
-	deploySSHWaitSeconds = 2
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", deployScript("lease-1", []buildcontract.ArtifactMapping{{Src: "/a", Dest: "/a"}}))
-	cmd.Dir = t.TempDir()
-	started := time.Now()
-	output, err := cmd.CombinedOutput()
-	if elapsed := time.Since(started); err == nil || elapsed > 15*time.Second || !strings.Contains(string(output), "Timed out waiting for SSH") {
-		t.Fatalf("after %v: %v\n%s", elapsed, err, output)
+			_, err := api.DeployWorkspace(ctx, "dev", test.req)
+			wantBadRequest(t, err, test.want)
+			agent.wantCommands(t, nil, nil)
+		})
 	}
 }
