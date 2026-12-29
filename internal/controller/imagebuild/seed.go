@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -23,10 +24,14 @@ import (
 // shared build cache off, and every build on a cluster without the
 // ImageStream API have none (nil). A seed only makes a build faster, so one
 // whose ImageStream cannot be read or created runs without it, and an event
-// says why.
+// says why. A build that could not start with its seed mounts no other, but
+// still publishes: that replaces a seed the registry lost.
 func (r *ImageBuildReconciler) resolveSeed(ctx context.Context, build *automotivev1alpha1.ImageBuild, config *automotivev1alpha1.OSBuildsConfig) *automotivev1alpha1.BuildSeedStatus {
 	if !seed.Applies(&build.Spec) || !config.SharedBuildCacheEnabled() {
 		return nil
+	}
+	if seedUnusable(build.Status.Seed) {
+		return build.Status.Seed
 	}
 	status, err := r.publishedSeed(ctx, build, config)
 	if err != nil {
@@ -67,6 +72,37 @@ func (r *ImageBuildReconciler) publishedSeed(ctx context.Context, build *automot
 		}
 	}
 	return status, nil
+}
+
+// seedUnusable reports whether the build was given a seed its pod could not
+// start with.
+func seedUnusable(status *automotivev1alpha1.BuildSeedStatus) bool {
+	return status != nil && status.Result == automotivev1alpha1.SeedUnusable
+}
+
+// restartWithoutSeed starts a build again without the seed that its run could
+// not start with. It records that in the status, which keeps the seed from the
+// next run, and only then deletes the run: a build whose run is gone gets a new
+// one. When any of this fails, the next reconcile finds the failed run again, or
+// none, and carries on from there.
+func (r *ImageBuildReconciler) restartWithoutSeed(ctx context.Context, build *automotivev1alpha1.ImageBuild, run *tektonv1.PipelineRun, buildTask *tektonv1.TaskRun) (ctrl.Result, error) {
+	unusable := seedFromParams(run.Spec.Params)
+	unusable.Result = automotivev1alpha1.SeedUnusable
+	changed := false
+	if err := r.updateStatus(ctx, build, build.Status.Phase, build.Status.Message, func(fresh *automotivev1alpha1.ImageBuild) {
+		changed = !seedUnusable(fresh.Status.Seed)
+		fresh.Status.Seed = unusable
+	}); err != nil {
+		return ctrl.Result{}, err
+	}
+	if changed {
+		r.emitEventf(build, corev1.EventTypeWarning, eventReasonSeedSkipped, "%s",
+			taskRunFailureMessage(buildTask, "Starting the build again without the shared build cache"))
+	}
+	if err := r.Delete(ctx, run); client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to delete PipelineRun %s: %w", run.Name, err)
+	}
+	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 }
 
 // seedMount is the seed image the build task mounts, or "" for none.

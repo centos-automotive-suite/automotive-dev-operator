@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	automotivev1alpha1 "github.com/centos-automotive-suite/automotive-dev-operator/api/v1alpha1"
 	"github.com/centos-automotive-suite/automotive-dev-operator/internal/buildapi"
@@ -1804,6 +1805,35 @@ func TestS3Prefix(t *testing.T) {
 			got := s3Prefix(tt.build)
 			if got != tt.want {
 				t.Errorf("s3Prefix() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// The API server rejects an event whose note is over 1024 bytes, however few
+// characters they are, and the event is lost. The end of a longer note goes,
+// with a character the limit falls into.
+func TestEventNotesFitTheAPILimit(t *testing.T) {
+	ascii := strings.Repeat("a", 2000)
+	for _, tc := range []struct {
+		name, message, want string
+	}{
+		{name: "short", message: "100%d of 5%", want: "100%d of 5%"},
+		{name: "at the limit", message: ascii[:1022] + "é", want: ascii[:1022] + "é"},
+		{name: "longer", message: ascii, want: ascii[:1024]},
+		{name: "limit inside a character", message: ascii[:1022] + "€ and more", want: ascii[:1022]},
+		{name: "few enough characters, too many bytes", message: strings.Repeat("é€", 300), want: strings.Repeat("é€", 204) + "é"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := record.NewFakeRecorder(1)
+			r := &ImageBuildReconciler{Recorder: record.NewEventRecorderAdapter(recorder)}
+			r.emitEventf(&automotivev1alpha1.ImageBuild{}, corev1.EventTypeWarning, "Reason", "%s", tc.message)
+			got := strings.TrimPrefix(<-recorder.Events, "Warning Reason ")
+			if got != tc.want {
+				t.Errorf("note = %q, want %q", got, tc.want)
+			}
+			if len(got) > 1024 || !utf8.ValidString(got) {
+				t.Errorf("the note has %d bytes, valid UTF-8: %t, want at most 1024 and valid", len(got), utf8.ValidString(got))
 			}
 		})
 	}

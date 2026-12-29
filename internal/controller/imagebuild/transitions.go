@@ -25,6 +25,26 @@ func runPhase(pr *tekton.PipelineRun) string {
 	}
 }
 
+// restartsWithoutSeed reports whether a build whose run failed starts again
+// without the seed that run was given: a build needs no seed, but a node that
+// cannot pull or mount the seed's image never starts the build step. Tekton
+// gives the same reasons for the pod's other images. They are not told apart: a
+// seed exists only for an AIB image that has built before, so another image is
+// rarely at fault, and then the second run fails and says so. A missing
+// ConfigMap or Secret (CreateContainerConfigError) is never the seed's fault.
+// buildTask is nil when the run has none.
+func restartsWithoutSeed(run *tekton.PipelineRun, buildTask *tekton.TaskRun) bool {
+	if buildTask == nil || seedMount(seedFromParams(run.Spec.Params)) == "" {
+		return false
+	}
+	switch tekton.TaskRunReason(buildTask.Status.GetCondition(conditionSucceeded).GetReason()) {
+	case tekton.TaskRunReasonImagePullFailed, tekton.TaskRunReasonPodCreationFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // canTransition reports whether a build may move from phase from to phase to. A
 // finished build can only expire.
 func canTransition(from, to string) bool {

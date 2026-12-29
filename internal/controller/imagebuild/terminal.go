@@ -166,6 +166,17 @@ func collectPipelineChild(
 	return nil
 }
 
+// buildImageTask reads the TaskRun of the build task of run, which has
+// finished, or nil when there is none.
+func (r *ImageBuildReconciler) buildImageTask(ctx context.Context, run *tekton.PipelineRun) (*tekton.TaskRun, error) {
+	for _, child := range run.Status.ChildReferences {
+		if child.PipelineTaskName == tasks.PipelineTaskBuildImage {
+			return readResultTask(ctx, r.APIReader, run.Namespace, child.Name)
+		}
+	}
+	return nil, nil
+}
+
 func readResultTask(
 	ctx context.Context,
 	reader client.Reader,

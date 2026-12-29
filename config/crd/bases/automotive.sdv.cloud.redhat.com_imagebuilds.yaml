@@ -692,6 +692,7 @@ spec:
                     enum:
                     - Unavailable
                     - Offered
+                    - Unusable
                     - Hit
                     - Miss
                     type: string

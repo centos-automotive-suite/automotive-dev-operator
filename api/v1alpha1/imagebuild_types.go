@@ -381,7 +381,7 @@ type BuildCost struct {
 
 // SeedResult is what became of the shared osbuild seed for a build's distro,
 // architecture, kind of build and AIB image.
-// +kubebuilder:validation:Enum=Unavailable;Offered;Hit;Miss
+// +kubebuilder:validation:Enum=Unavailable;Offered;Unusable;Hit;Miss
 type SeedResult string
 
 const (
@@ -391,6 +391,9 @@ const (
 	// SeedOffered means the build was given the seed and has not reported what
 	// osbuild did with it: it is running, or it failed before osbuild ran.
 	SeedOffered SeedResult = "Offered"
+	// SeedUnusable means the build was given the seed, but its pod could not
+	// start with it, so the build started again without it.
+	SeedUnusable SeedResult = "Unusable"
 	// SeedHit means the seed held the build's build root, the tree of its
 	// osbuild manifest's build pipeline, so osbuild reused it.
 	SeedHit SeedResult = "Hit"

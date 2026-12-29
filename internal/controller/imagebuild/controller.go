@@ -67,6 +67,10 @@ const (
 	conditionSucceeded = "Succeeded"
 
 	maxK8sNameLength = 63
+
+	// maxEventNote is in bytes: the API server rejects an event with a longer
+	// note, and nothing sends it again.
+	maxEventNote = 1024
 )
 
 // digestPinnedRef matches an OCI reference with a sha256 digest.
@@ -744,51 +748,60 @@ func (r *ImageBuildReconciler) handleBuildingState(
 ) (result ctrl.Result, err error) {
 	ctx, span := ibTracer.Start(ctx, "ImageBuild.HandleBuildingState")
 	defer controllerutils.EndSpanWithError(span, &err)
-	log := r.buildLogger(imageBuild)
 
-	if imageBuild.Status.PipelineRunName != "" {
-		return r.checkBuildProgress(ctx, imageBuild)
+	run, err := r.currentRun(ctx, imageBuild)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-
-	// Look for existing PipelineRuns for this ImageBuild
-	pipelineRunList := &tektonv1.PipelineRunList{}
-	if err := r.List(ctx, pipelineRunList,
-		client.InNamespace(imageBuild.Namespace),
-		client.MatchingLabels{
-			"automotive.sdv.cloud.redhat.com/imagebuild-name": imageBuild.Name,
-		}); err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to list existing pipeline runs: %w", err)
+	if run == nil {
+		return r.startNewBuild(ctx, imageBuild)
 	}
+	return r.checkBuildProgress(ctx, imageBuild, run)
+}
 
-	for _, pr := range pipelineRunList.Items {
-		if pr.DeletionTimestamp == nil {
-			log.Info("Found existing PipelineRun for this ImageBuild", "pipelineRun", pr.Name)
-
-			latestImageBuild := &automotivev1alpha1.ImageBuild{}
-			if err := r.Get(ctx, types.NamespacedName{
-				Name:      imageBuild.Name,
-				Namespace: imageBuild.Namespace,
-			}, latestImageBuild); err != nil {
-				log.Error(err, "Failed to get latest ImageBuild")
-				return ctrl.Result{}, err
-			}
-
-			// Only update status if PipelineRunName is not already set
-			if latestImageBuild.Status.PipelineRunName != pr.Name {
-				recordPipelineRun(latestImageBuild, &pr)
-				if err := r.Status().Update(ctx, latestImageBuild); err != nil {
-					log.Error(err, "Failed to update ImageBuild with PipelineRun name")
-					return ctrl.Result{}, err
-				}
-			}
-
-			// Update local imageBuild and immediately check build progress
-			imageBuild.Status.PipelineRunName = pr.Name
-			return r.checkBuildProgress(ctx, imageBuild)
+// currentRun is the build's PipelineRun, or nil when the build needs a new one.
+// The update that records a run can be lost, so a build whose recorded run is
+// gone, or that records none, adopts a run it finds. It reads itself and its
+// runs live for that: the cache may not show yet a run created just now, or
+// that the seed of the last one was unusable.
+func (r *ImageBuildReconciler) currentRun(ctx context.Context, imageBuild *automotivev1alpha1.ImageBuild) (*tektonv1.PipelineRun, error) {
+	if name := imageBuild.Status.PipelineRunName; name != "" {
+		run := &tektonv1.PipelineRun{}
+		err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: imageBuild.Namespace}, run)
+		if err == nil {
+			return run, nil
+		}
+		if !errors.IsNotFound(err) {
+			return nil, err
 		}
 	}
 
-	return r.startNewBuild(ctx, imageBuild)
+	live := &automotivev1alpha1.ImageBuild{}
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(imageBuild), live); err != nil {
+		return nil, fmt.Errorf("failed to get latest ImageBuild: %w", err)
+	}
+	live.DeepCopyInto(imageBuild)
+	runs := &tektonv1.PipelineRunList{}
+	if err := r.APIReader.List(ctx, runs,
+		client.InNamespace(imageBuild.Namespace),
+		client.MatchingLabels{automotivev1alpha1.LabelImageBuildName: imageBuild.Name}); err != nil {
+		return nil, fmt.Errorf("failed to list existing pipeline runs: %w", err)
+	}
+	for i := range runs.Items {
+		run := &runs.Items[i]
+		if run.DeletionTimestamp != nil {
+			continue
+		}
+		if run.Name != imageBuild.Status.PipelineRunName {
+			r.buildLogger(imageBuild).Info("Found existing PipelineRun for this ImageBuild", "pipelineRun", run.Name)
+			recordPipelineRun(imageBuild, run)
+			if err := r.Status().Update(ctx, imageBuild); err != nil {
+				return nil, fmt.Errorf("failed to update ImageBuild with PipelineRun name: %w", err)
+			}
+		}
+		return run, nil
+	}
+	return nil, nil
 }
 
 // checkExpiry returns (result, expired, error). Caller should return immediately if expired.
@@ -1044,26 +1057,23 @@ func (r *ImageBuildReconciler) deleteExpiredImageStreams(
 func (r *ImageBuildReconciler) checkBuildProgress(
 	ctx context.Context,
 	imageBuild *automotivev1alpha1.ImageBuild,
+	pipelineRun *tektonv1.PipelineRun,
 ) (result ctrl.Result, err error) {
 	ctx, span := ibTracer.Start(ctx, "ImageBuild.CheckBuildProgress")
 	defer controllerutils.EndSpanWithError(span, &err)
 
-	pipelineRun := &tektonv1.PipelineRun{}
-	err = r.Get(ctx, types.NamespacedName{
-		Name:      imageBuild.Status.PipelineRunName,
-		Namespace: imageBuild.Namespace,
-	}, pipelineRun)
-	if err != nil && !errors.IsNotFound(err) {
-		return ctrl.Result{}, err
-	}
-
-	if errors.IsNotFound(err) {
-		return r.startNewBuild(ctx, imageBuild)
-	}
-
 	phase := runPhase(pipelineRun)
 	if !isTerminalPhase(phase) {
 		return ctrl.Result{RequeueAfter: time.Second * 30}, nil
+	}
+	if phase == phaseFailed {
+		buildTask, err := r.buildImageTask(ctx, pipelineRun)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if restartsWithoutSeed(pipelineRun, buildTask) {
+			return r.restartWithoutSeed(ctx, imageBuild, pipelineRun, buildTask)
+		}
 	}
 	return ctrl.Result{}, r.finishBuild(ctx, imageBuild, pipelineRun, phase)
 }
@@ -1249,12 +1259,15 @@ func (r *ImageBuildReconciler) createBuildPipelineRun(
 
 // recordPipelineRun records a build's PipelineRun and what the run was given. The
 // update that does so when the run is created can be lost, so whoever adopts
-// the run later reads the same from the run.
+// the run later reads the same from the run. Only that the build's seed was
+// unusable is not in the params of the run without it, so the build keeps that.
 func recordPipelineRun(imageBuild *automotivev1alpha1.ImageBuild, run *tektonv1.PipelineRun) {
 	imageBuild.Status.PipelineRunName = run.Name
 	imageBuild.Status.ResolvedExportFormat = paramValue(run.Spec.Params, "export-format")
 	imageBuild.Status.OCIRepoImagesUsed = append([]string(nil), imageBuild.Spec.GetOCIRepoImages()...)
-	imageBuild.Status.Seed = seedFromParams(run.Spec.Params)
+	if given := seedFromParams(run.Spec.Params); seedMount(given) != "" || !seedUnusable(imageBuild.Status.Seed) {
+		imageBuild.Status.Seed = given
+	}
 }
 
 func manifestConfigMapName(imageBuild *automotivev1alpha1.ImageBuild) string {
@@ -2201,7 +2214,12 @@ func (r *ImageBuildReconciler) emitEventf(
 	if r.Recorder == nil || imageBuild == nil {
 		return
 	}
-	r.Recorder.Eventf(imageBuild, nil, eventType, reason, reason, messageFmt, args...)
+	note := fmt.Sprintf(messageFmt, args...)
+	if len(note) > maxEventNote {
+		// Drops the character the cut may have split.
+		note = strings.ToValidUTF8(note[:maxEventNote], "")
+	}
+	r.Recorder.Eventf(imageBuild, nil, eventType, reason, reason, "%s", note)
 }
 
 func (r *ImageBuildReconciler) getOrCreateWorkspacePVC(
