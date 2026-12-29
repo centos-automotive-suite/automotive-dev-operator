@@ -334,13 +334,14 @@ github.com/gabriel-vasile/mimetype/internal/scan
 # github.com/gin-contrib/sse v1.1.2
 ## explicit; go 1.23
 github.com/gin-contrib/sse
-# github.com/gin-gonic/gin v1.12.0
-## explicit; go 1.25.0
+# github.com/gin-gonic/gin v1.13.0
+## explicit; go 1.26.0
 github.com/gin-gonic/gin
 github.com/gin-gonic/gin/binding
 github.com/gin-gonic/gin/codec/json
 github.com/gin-gonic/gin/internal/bytesconv
 github.com/gin-gonic/gin/internal/fs
+github.com/gin-gonic/gin/internal/querybody
 github.com/gin-gonic/gin/render
 # github.com/go-chi/chi/v5 v5.5.0
 ## explicit; go 1.24

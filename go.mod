@@ -8,7 +8,7 @@ require (
 	github.com/dlclark/regexp2/v2 v2.8.0
 	github.com/docker/cli v29.8.1+incompatible
 	github.com/fatih/color v1.19.0
-	github.com/gin-gonic/gin v1.12.0
+	github.com/gin-gonic/gin v1.13.0
 	github.com/go-logr/logr v1.4.4
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/google/go-containerregistry v0.22.1
