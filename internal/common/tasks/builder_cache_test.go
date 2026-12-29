@@ -215,6 +215,7 @@ func builderCacheTestScript(t *testing.T, entrypoint, dir string) string {
 	t.Helper()
 	body := builderCacheHarness + builderCacheScript
 	if entrypoint == "build" {
+		body += shellFunctions(t, buildImageScript, "link_seed() {", "\nprepare_build_directory\n") + "\n"
 		body += shellFunctions(t, buildImageScript, "stop_workspace_sampler() {", "workspace_peak_bytes() {")
 		body += shellFunctions(t, buildImageScript, "cleanup() {", "fail() {")
 		body += shellFunctions(t, buildImageScript, "BOOTC_CONTAINER_NAME=", "\nprepare_builder_if_needed() {")
@@ -398,7 +399,7 @@ SKOPEO_COPY_TLS_ARGS=(--src-tls-verify=false --dest-tls-verify=false)
 OLD_DIGEST=sha256:$(printf 'a%.0s' {1..64})
 PUSH_DIGEST=sha256:$(printf 'b%.0s' {1..64})
 create_service_account_auth() { printf auth > "$2"; }
-mktemp() { command mktemp "$TEST_DIR/${1##*/}"; }
+mktemp() { local template="${@: -1}"; command mktemp "${@:1:$#-1}" "$TEST_DIR/${template##*/}"; }
 emit_progress() { printf 'PROGRESS <%s> <%s> <%s>\n' "$@"; }
 setup_cluster_auth() { REGISTRY="${1:-$INTERNAL_REGISTRY}"; printf auth > "$REGISTRY_AUTH_FILE"; }
 curl() {

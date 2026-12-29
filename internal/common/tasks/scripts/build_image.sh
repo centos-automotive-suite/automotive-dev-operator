@@ -404,8 +404,7 @@ link_seed() {
 }
 
 # save_only_build_root puts an osbuild on PATH that ignores the trees AIB asks
-# it to save, other than the build root. They are for later builds in the same
-# build directory, and this build is the only one in its own.
+# it to save, other than the build root.
 save_only_build_root() {
   local bin
   bin=$(mktemp -d /tmp/osbuild.XXXXXX)
@@ -649,6 +648,14 @@ prepare_builder_if_needed() {
   local -a builder_args=(--build-dir "$BUILD_DIR" --cache "$BUILD_DIR/dnf-cache"
     --distro "$DISTRO" "${CUSTOM_DEFS_ARGS[@]}")
   if [ "$PREPARES_BUILDER" = "true" ]; then
+    # Local, as the main build may save more.
+    local PATH="$PATH"
+    save_only_build_root
+    # With a size, osbuild saves the build root for the main build to reuse. Secure and
+    # reproducible builds make their own: the lockfile does not cover this run.
+    if [ "$SECURE_BUILD" != "true" ] && [ "$REPRODUCIBLE" != "true" ]; then
+      builder_args+=(--cache-max-size=unlimited)
+    fi
     # Registry I/O goes through builder_repo; BUILDER_IMAGE keeps the route host.
     registry_host=$(builder_registry_host "$CLUSTER_REGISTRY_ROUTE")
     builder_repo="${registry_host}/${NAMESPACE}/aib-build"
@@ -791,6 +798,9 @@ fi
 # build directory AIB did not create unless given a size.
 if [ -n "$SEED_PUBLISH_REF" ]; then
   COMMON_BUILD_ARGS+=(--cache-max-size=unlimited)
+fi
+# Only a workspace's cache has later builds to use the other trees.
+if [ "$USE_PERSISTENT_CACHE" != "true" ]; then
   save_only_build_root
 fi
 
