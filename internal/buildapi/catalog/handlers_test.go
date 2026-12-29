@@ -92,7 +92,7 @@ func TestHandlePublishImageBuild_PreservesProvenance(t *testing.T) {
 					},
 				}).Build()
 			h := NewHandler(c, logr.Discard(), "default")
-			h.publisher = catalogimage.NewPublisher(c, publishRegistry{err: tc.registryErr}, nil, logr.Discard())
+			h.publisher = catalogimage.NewPublisher(c, publishRegistry{err: tc.registryErr}, logr.Discard())
 			router := gin.New()
 			router.POST("/catalog/publish", h.HandlePublishImageBuild)
 			body := fmt.Sprintf(`{"imageBuildName":"source","catalogImageName":%q,"tags":["release"]}`, tc.catalogName)

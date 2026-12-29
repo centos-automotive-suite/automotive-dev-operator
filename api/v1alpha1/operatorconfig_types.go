@@ -329,14 +329,6 @@ type BuildAPIConfig struct {
 	Authentication *AuthenticationConfig `json:"authentication,omitempty"`
 }
 
-// GetClientTokenExpiryDays returns the client token expiry in days, falling back to the default
-func (c *BuildAPIConfig) GetClientTokenExpiryDays() int32 {
-	if c != nil && c.ClientTokenExpiryDays > 0 {
-		return c.ClientTokenExpiryDays
-	}
-	return DefaultClientTokenExpiryDays
-}
-
 // AuthenticationConfig defines authentication methods for the Build API.
 type AuthenticationConfig struct {
 	// Internal authentication configuration.

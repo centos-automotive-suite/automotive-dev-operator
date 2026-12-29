@@ -347,7 +347,6 @@ func main() {
 		sibPublisher := catalogimage.NewPublisher(
 			mgr.GetClient(),
 			catalogimage.NewRegistryClient(),
-			nil,
 			ctrl.Log.WithName("controllers").WithName("ScheduledImageBuild"),
 		)
 		scheduledImageBuildReconciler := &scheduledimagebuild.Reconciler{

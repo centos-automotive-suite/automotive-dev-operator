@@ -85,13 +85,8 @@ const (
 	phaseRunning   = "Running"
 
 	// Image format constants
-	formatImage    = "image"
-	formatQcow2    = "qcow2"
-	extensionRaw   = ".raw"
-	extensionQcow2 = ".qcow2"
-	statusUnknown  = "unknown"
-	statusMissing  = "MISSING"
-	buildAPIName   = "ado-build-api"
+	formatImage  = "image"
+	buildAPIName = "ado-build-api"
 
 	// maxManifestSize is the maximum allowed manifest size in bytes.
 	// Manifests are stored in ConfigMaps, which are limited by etcd's ~1MB object size.
@@ -361,18 +356,6 @@ func (a *APIServer) createRouter() *gin.Engine {
 	}
 
 	return router
-}
-
-// StartServer starts the REST API server on the given address in a goroutine and returns the server
-func StartServer(addr string, logger logr.Logger) (*http.Server, error) {
-	api := NewAPIServer(addr, logger)
-	server := api.server
-	go func() {
-		if err := api.Start(context.Background()); err != nil {
-			logger.Error(err, "failed to start build-api server")
-		}
-	}()
-	return server, nil
 }
 
 // newCatalogClient returns a Kubernetes client for catalog operations
