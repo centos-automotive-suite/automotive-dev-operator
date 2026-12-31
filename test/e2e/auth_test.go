@@ -19,6 +19,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -271,6 +272,90 @@ var _ = Describe("OIDC Authentication", Label("auth"), Ordered, func() {
 		})
 	})
 
+	Context("CLI Authentication Recovery", func() {
+		var kubeToken string
+
+		BeforeAll(func() {
+			if !dexAvailable {
+				Skip("CLI auth recovery tests require Dex; run hack/e2e/setup-dex.sh")
+			}
+			ensureDexOIDC()
+			patchDexIssuer("certificateAuthority", dexCACert)
+			waitForOIDCConfig()
+			kubeToken = createServiceAccountToken("auth-recovery")
+			DeferCleanup(func() {
+				_, _ = utils.Run(exec.Command("kubectl", "delete", "serviceaccount", "auth-recovery",
+					"-n", testNamespace, "--ignore-not-found"))
+			})
+			code, err := authedBuildsStatus(newInsecureHTTPClient(), kubeToken)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(code).To(Equal(http.StatusOK), "the kubeconfig fallback fixture must be accepted")
+		})
+
+		DescribeTable("should recover from a rejected cached token using kubeconfig",
+			func(command, requestPath string) {
+				expiry := time.Now().Add(time.Hour)
+				cachedToken := craftCachedSessionToken(expiry)
+				session := newJumpstarterSession("")
+				session.seedTokenCache(cachedToken, "", expiry)
+				session.seedKubeconfigToken(kubeToken)
+				proxy := newAuthRecoveryProxy(requestPath, map[string]string{
+					cachedToken: "cached", kubeToken: "kubeconfig",
+				})
+
+				session.mustRunCaib(command, "list", "--server", proxy.URL)
+				Expect(proxy.attempts()).To(Equal([]authRecoveryAttempt{
+					{Source: "cached", Status: http.StatusUnauthorized},
+					{Source: "kubeconfig", Status: http.StatusOK},
+				}), "a rejected cached token must not be sent twice")
+			},
+			Entry("for image list", "image", "/v1/builds"),
+			Entry("for catalog list", "catalog", "/v1/catalog/images"),
+		)
+
+		It("should try the OIDC session before a different valid kubeconfig token after a 401", func() {
+			const rejectedToken = "e2e-rejected-explicit-token"
+			oidcToken := getDexToken()
+			expectDexTokenAccepted(oidcToken, "the OIDC recovery fixture must be accepted")
+			session := newJumpstarterSession("")
+			session.seedTokenCache(oidcToken, "", time.Now().Add(time.Hour))
+			session.seedKubeconfigToken(kubeToken)
+			proxy := newAuthRecoveryProxy("/v1/builds", map[string]string{
+				rejectedToken: "explicit", oidcToken: "oidc", kubeToken: "kubeconfig",
+			})
+
+			session.mustRunCaib("image", "list", "--server", proxy.URL, "--token", rejectedToken)
+			Expect(proxy.attempts()).To(Equal([]authRecoveryAttempt{
+				{Source: "explicit", Status: http.StatusUnauthorized},
+				{Source: "oidc", Status: http.StatusOK},
+			}), "kubeconfig must not replace a working OIDC identity during recovery")
+		})
+
+		It("should fail with 401 after trying each rejected credential once", func() {
+			const rejectedKubeToken = "e2e-rejected-kubeconfig-token"
+			expiry := time.Now().Add(time.Hour)
+			cachedToken := craftCachedSessionToken(expiry)
+			session := newJumpstarterSession("")
+			session.seedTokenCache(cachedToken, "", expiry)
+			session.seedKubeconfigToken(rejectedKubeToken)
+			proxy := newAuthRecoveryProxy("/v1/builds", map[string]string{
+				cachedToken: "cached", rejectedKubeToken: "kubeconfig",
+			})
+
+			output, err := session.runCaib("image", "list", "--server", proxy.URL)
+			Expect(err).To(HaveOccurred())
+			var exitErr *exec.ExitError
+			Expect(errors.As(err, &exitErr)).To(BeTrue(),
+				"caib must exit on its own, rather than reach the session timeout: %v", err)
+			Expect(exitErr.ExitCode()).To(Equal(1))
+			Expect(string(output)).To(ContainSubstring("401"))
+			Expect(proxy.attempts()).To(Equal([]authRecoveryAttempt{
+				{Source: "cached", Status: http.StatusUnauthorized},
+				{Source: "kubeconfig", Status: http.StatusUnauthorized},
+			}))
+		})
+	})
+
 	// -----------------------------------------------------------------
 	// Build API health
 	// -----------------------------------------------------------------
@@ -416,12 +501,13 @@ var _ = Describe("OIDC Authentication", Label("auth"), Ordered, func() {
 })
 
 // jumpstarterSession is an isolated home for one `caib login`: caib's config
-// directory, its token cache, and the Jumpstarter client config all live under a
-// per-spec temp dir. Specs can seed a cache and read back what caib wrote without
-// touching the real ~/.config of whoever runs the suite.
+// directory, token cache, kubeconfig, and Jumpstarter client config all live
+// under a per-spec temp dir. Specs can seed credentials and read back what caib
+// wrote without using the developer's credentials.
 type jumpstarterSession struct {
-	cachePath string
-	env       []string
+	cachePath      string
+	kubeconfigPath string
+	env            []string
 }
 
 // newJumpstarterSession lays out that home, storing jmpToken where
@@ -432,9 +518,11 @@ func newJumpstarterSession(jmpToken string) *jumpstarterSession {
 	cacheHome := filepath.Join(root, "cache")
 	jmpHome := filepath.Join(root, "jumpstarter")
 	stubBin := filepath.Join(root, "bin")
+	kubeconfigPath := filepath.Join(root, "kubeconfig")
 
 	ExpectWithOffset(1, os.MkdirAll(filepath.Join(jmpHome, "clients"), 0o700)).To(Succeed())
 	ExpectWithOffset(1, os.MkdirAll(stubBin, 0o700)).To(Succeed())
+	writeSessionFile(kubeconfigPath, "apiVersion: v1\nkind: Config\n", 0o600)
 
 	writeSessionFile(filepath.Join(jmpHome, "config.yaml"),
 		"config:\n  current-client: e2e\n", 0o600)
@@ -448,11 +536,12 @@ func newJumpstarterSession(jmpToken string) *jumpstarterSession {
 
 	env := envWithout(os.Environ(),
 		"CAIB_TOKEN", "CAIB_SERVER", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
-		"JMP_CLIENT_CONFIG_HOME", "PATH")
+		"JMP_CLIENT_CONFIG_HOME", "KUBECONFIG", "PATH")
 	env = append(env,
 		"XDG_CONFIG_HOME="+configHome,
 		"XDG_CACHE_HOME="+cacheHome,
 		"JMP_CLIENT_CONFIG_HOME="+jmpHome,
+		"KUBECONFIG="+kubeconfigPath,
 		"CAIB_SERVER="+caibServer,
 		"PATH="+stubBin+string(os.PathListSeparator)+os.Getenv("PATH"),
 	)
@@ -461,9 +550,28 @@ func newJumpstarterSession(jmpToken string) *jumpstarterSession {
 	}
 
 	return &jumpstarterSession{
-		cachePath: filepath.Join(cacheHome, "caib", tokenCacheFileName),
-		env:       env,
+		cachePath:      filepath.Join(cacheHome, "caib", tokenCacheFileName),
+		kubeconfigPath: kubeconfigPath,
+		env:            env,
 	}
+}
+
+// seedKubeconfigToken supplies a fallback credential to this CLI subprocess
+// only. The suite's kubectl commands keep using the real cluster configuration.
+func (s *jumpstarterSession) seedKubeconfigToken(token string) {
+	writeSessionFile(s.kubeconfigPath, fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: e2e
+contexts:
+- name: e2e
+  context: {cluster: e2e, user: e2e}
+clusters:
+- name: e2e
+  cluster: {server: "https://cluster.invalid"}
+users:
+- name: e2e
+  user: {token: %q}
+`, token), 0o600)
 }
 
 // seedTokenCache writes the token cache a previous caib login would have left.
@@ -510,9 +618,9 @@ func (s *jumpstarterSession) mustRunCaib(args ...string) []byte {
 }
 
 // craftCachedSessionToken builds the access token of a previously cached caib
-// session. caib only reads its claims to decide whether the session is still
-// usable — the token is never sent to the Build API on the paths these specs
-// exercise — so it needs no signature Dex would recognise.
+// session. caib reads its claims to decide whether the session is still usable,
+// but the real Build API rejects it because it is not signed by Dex. This lets
+// the recovery specs exercise a locally usable, server-rejected credential.
 func craftCachedSessionToken(expiry time.Time) string {
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"iss": dexIssuerURL,
