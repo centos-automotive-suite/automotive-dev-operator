@@ -99,7 +99,7 @@ func RunSafe(cmd *exec.Cmd) ([]byte, error) {
 	output, err := cmd.CombinedOutput()
 	_, _ = fmt.Fprintf(GinkgoWriter, "finished: %s\n", command)
 	if err != nil {
-		return output, fmt.Errorf("%s failed with error: (%v) %s", command, err, string(output))
+		return output, fmt.Errorf("%s failed with error: (%w) %s", command, err, string(output))
 	}
 
 	return output, nil

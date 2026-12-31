@@ -160,7 +160,8 @@ Coverage:
 - A rejected explicit token recovers through a valid Dex session before a
   different, also-valid kubeconfig token can be tried.
 - Rejected cached and kubeconfig tokens each get one attempt, then the CLI exits
-  with a 401 error within the session's 90-second bound.
+  with exit code 1 and a 401 error within the session's 90-second bound. The test
+  checks the subprocess exit error so a timeout cannot count as the expected failure.
 
 These scenarios use unexpired cache entries and test recovery, not refresh-token
 redemption. Credential values are not included in the proxy's diagnostic trace.
