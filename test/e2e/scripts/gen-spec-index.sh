@@ -2,8 +2,7 @@
 #
 # Generates a lane-grouped index (group + test name + labels + source)
 # of every Ginkgo `It(...)` spec in test/e2e, via `ginkgo --dry-run`.
-# Use this to cross-check the lanes, labels, and files listed in
-# test/e2e/README.md.
+# Run on demand to inspect current specs without maintaining a separate inventory.
 #
 # Usage:
 #   test/e2e/scripts/gen-spec-index.sh                           # print to stdout

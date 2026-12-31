@@ -151,6 +151,13 @@ Times measured on CRC (cluster already running):
 
 Run `make e2e-spec-index` (or `test/e2e/scripts/gen-spec-index.sh`) to print an auto-generated, lane-grouped index of every spec's group, test name, labels, and source location straight from `ginkgo --dry-run`. It needs no live cluster.
 
+Generate the full spec index or filter it to a lane:
+
+```bash
+make e2e-spec-index
+./test/e2e/scripts/gen-spec-index.sh --label-filter 'auth'
+```
+
 ## Test Structure
 
 - `e2e_suite_test.go`: Suite setup, `BeforeSuite`/`AfterSuite`
