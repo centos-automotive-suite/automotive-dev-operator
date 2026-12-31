@@ -42,10 +42,11 @@ var (
 )
 
 const (
-	taskRef      = "taskRef"
-	taskSpec     = "taskSpec"
-	pipelineRef  = "pipelineRef"
-	pipelineSpec = "pipelineSpec"
+	taskRef        = "taskRef"
+	taskSpec       = "taskSpec"
+	pipelineRef    = "pipelineRef"
+	pipelineSpec   = "pipelineSpec"
+	ttParamsPrefix = "tt.params"
 )
 
 // SupportedVerbs returns the operations that validation should be called for
@@ -57,6 +58,10 @@ func (p *Pipeline) SupportedVerbs() []admissionregistrationv1.OperationType {
 // that any references resources exist, that is done at run time.
 func (p *Pipeline) Validate(ctx context.Context) *apis.FieldError {
 	errs := validate.ObjectMetadata(p.GetObjectMeta()).ViaField("metadata")
+	var resolveErr *apis.FieldError
+	ctx, resolveErr = resolveArtifactStorageForValidation(ctx, p.Namespace, p.Annotations)
+	errs = errs.Also(resolveErr)
+	errs = errs.Also(ValidateArtifactStorageAnnotations(ctx, p.Annotations))
 	errs = errs.Also(p.Spec.Validate(apis.WithinSpec(ctx)).ViaField("spec"))
 	// When a Pipeline is created directly, instead of declared inline in a PipelineRun,
 	// we do not support propagated parameters and workspaces.
@@ -95,6 +100,7 @@ func (ps *PipelineSpec) Validate(ctx context.Context) (errs *apis.FieldError) {
 	errs = errs.Also(validateFinalTasks(ps.Tasks, ps.Finally))
 	errs = errs.Also(validateWhenExpressions(ctx, ps.Tasks, ps.Finally))
 	errs = errs.Also(validateArtifactReference(ctx, ps.Tasks, ps.Finally))
+	errs = errs.Also(validatePipelineArtifacts(ctx, ps.Artifacts, ps.Tasks, ps.Finally))
 	errs = errs.Also(validateMatrix(ctx, ps.Tasks).ViaField("tasks"))
 	errs = errs.Also(validateMatrix(ctx, ps.Finally).ViaField("finally"))
 	errs = errs.Also(validateVarSubstitutionExpressions(ps.Tasks, "tasks"))
@@ -211,6 +217,7 @@ func (pt PipelineTask) Validate(ctx context.Context) (errs *apis.FieldError) {
 	default:
 		errs = errs.Also(pt.validateTask(ctx))
 	}
+	errs = errs.Also(ValidatePipelineTaskArtifactBindings(ctx, pt.Artifacts).ViaField("artifacts"))
 	return errs
 }
 
@@ -871,15 +878,17 @@ func validateMatrix(ctx context.Context, tasks []PipelineTask) (errs *apis.Field
 }
 
 func validateVarSubstitutionExpressions(tasks []PipelineTask, fieldPath string) (errs *apis.FieldError) {
-	validPrefixes := sets.NewString("params", "tasks", "finally", "context", "workspaces", "results")
+	validPrefixes := sets.NewString("params", "tasks", "finally", "context", "workspaces", "results", ttParamsPrefix)
 	for idx, task := range tasks {
 		for _, param := range task.Params {
 			if expressions, ok := param.GetVarSubstitutionExpressions(); ok {
 				for _, expression := range expressions {
-					prefix := strings.SplitN(expression, ".", 2)[0]
-					if !validPrefixes.Has(prefix) {
+					fields := strings.SplitN(expression, ".", 3)
+					if !validPrefixes.Has(fields[0]) &&
+						!(len(fields) > 1 && validPrefixes.Has(fields[0]+"."+fields[1]) &&
+							(fields[0]+"."+fields[1] != ttParamsPrefix || (len(fields) > 2 && fields[2] != ""))) {
 						errs = errs.Also(apis.ErrInvalidValue(
-							fmt.Sprintf("invalid variable reference %q, must start with a valid prefix: params, tasks, finally, context, workspaces, or results; if you meant a shell variable, use ${VAR} instead", "$("+expression+")"),
+							fmt.Sprintf("invalid variable reference %q, must start with a valid prefix: params, tasks, finally, context, workspaces, results, or tt.params; if you meant a shell variable, use ${VAR} instead", "$("+expression+")"),
 							"value",
 						).ViaFieldKey("params", param.Name).ViaFieldIndex(fieldPath, idx))
 					}
@@ -889,10 +898,12 @@ func validateVarSubstitutionExpressions(tasks []PipelineTask, fieldPath string) 
 		for i, we := range task.When {
 			if expressions, ok := we.GetVarSubstitutionExpressions(); ok {
 				for _, expression := range expressions {
-					prefix := strings.SplitN(expression, ".", 2)[0]
-					if !validPrefixes.Has(prefix) {
+					fields := strings.SplitN(expression, ".", 3)
+					if !validPrefixes.Has(fields[0]) &&
+						!(len(fields) > 1 && validPrefixes.Has(fields[0]+"."+fields[1]) &&
+							(fields[0]+"."+fields[1] != ttParamsPrefix || (len(fields) > 2 && fields[2] != ""))) {
 						errs = errs.Also(apis.ErrInvalidValue(
-							fmt.Sprintf("invalid variable reference %q, must start with a valid prefix: params, tasks, finally, context, workspaces, or results; if you meant a shell variable, use ${VAR} instead", "$("+expression+")"),
+							fmt.Sprintf("invalid variable reference %q, must start with a valid prefix: params, tasks, finally, context, workspaces, results, or tt.params; if you meant a shell variable, use ${VAR} instead", "$("+expression+")"),
 							"",
 						).ViaFieldIndex("when", i).ViaFieldIndex(fieldPath, idx))
 					}
@@ -903,10 +914,13 @@ func validateVarSubstitutionExpressions(tasks []PipelineTask, fieldPath string) 
 			for _, param := range task.Matrix.Params {
 				if expressions, ok := param.GetVarSubstitutionExpressions(); ok {
 					for _, expression := range expressions {
-						prefix := strings.SplitN(expression, ".", 2)[0]
-						if !validPrefixes.Has(prefix) {
+						fields := strings.SplitN(expression, ".", 3)
+						if !validPrefixes.Has(fields[0]) &&
+							!(len(fields) > 1 &&
+								validPrefixes.Has(fields[0]+"."+fields[1]) &&
+								(fields[0]+"."+fields[1] != ttParamsPrefix || (len(fields) > 2 && fields[2] != ""))) {
 							errs = errs.Also(apis.ErrInvalidValue(
-								fmt.Sprintf("invalid variable reference %q, must start with a valid prefix: params, tasks, finally, context, workspaces, or results; if you meant a shell variable, use ${VAR} instead", "$("+expression+")"),
+								fmt.Sprintf("invalid variable reference %q, must start with a valid prefix: params, tasks, finally, context, workspaces, results, or tt.params; if you meant a shell variable, use ${VAR} instead", "$("+expression+")"),
 								"value",
 							).ViaFieldKey("matrix.params", param.Name).ViaFieldIndex(fieldPath, idx))
 						}
@@ -917,10 +931,13 @@ func validateVarSubstitutionExpressions(tasks []PipelineTask, fieldPath string) 
 				for _, param := range include.Params {
 					if expressions, ok := param.GetVarSubstitutionExpressions(); ok {
 						for _, expression := range expressions {
-							prefix := strings.SplitN(expression, ".", 2)[0]
-							if !validPrefixes.Has(prefix) {
+							fields := strings.SplitN(expression, ".", 3)
+							if !validPrefixes.Has(fields[0]) &&
+								!(len(fields) > 1 &&
+									validPrefixes.Has(fields[0]+"."+fields[1]) &&
+									(fields[0]+"."+fields[1] != ttParamsPrefix || (len(fields) > 2 && fields[2] != ""))) {
 								errs = errs.Also(apis.ErrInvalidValue(
-									fmt.Sprintf("invalid variable reference %q, must start with a valid prefix: params, tasks, finally, context, workspaces, or results; if you meant a shell variable, use ${VAR} instead", "$("+expression+")"),
+									fmt.Sprintf("invalid variable reference %q, must start with a valid prefix: params, tasks, finally, context, workspaces, results, or tt.params; if you meant a shell variable, use ${VAR} instead", "$("+expression+")"),
 									"value",
 								).ViaFieldKey("params", param.Name).ViaFieldIndex("matrix.include", i).ViaFieldIndex(fieldPath, idx))
 							}

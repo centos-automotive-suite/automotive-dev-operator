@@ -24,11 +24,13 @@ import (
 	"time"
 
 	"github.com/tektoncd/pipeline/pkg/apis/config"
+	"github.com/tektoncd/pipeline/pkg/apis/pipeline"
 	"github.com/tektoncd/pipeline/pkg/apis/validate"
 	"github.com/tektoncd/pipeline/pkg/internal/resultref"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"knative.dev/pkg/apis"
 	"knative.dev/pkg/webhook/resourcesemantics"
 )
@@ -50,6 +52,19 @@ func (pr *PipelineRun) Validate(ctx context.Context) *apis.FieldError {
 	if pr.IsPending() && pr.HasStarted() {
 		errs = errs.Also(apis.ErrInvalidValue("PipelineRun cannot be Pending after it is started", "spec.status"))
 	}
+
+	// Controller-managed labels are immutable except for Tekton's own components,
+	// which stamp and normalize them (see IsControllerServiceAccount).
+	if apis.IsInUpdate(ctx) && !pipeline.IsControllerServiceAccount(ctx) {
+		if oldObj, ok := apis.GetBaseline(ctx).(*PipelineRun); ok && oldObj != nil {
+			errs = errs.Also(pipeline.ValidateImmutableLabels(oldObj.Labels, pr.Labels, pipeline.ControllerManagedLabels))
+		}
+	}
+
+	var resolveErr *apis.FieldError
+	ctx, resolveErr = resolveArtifactStorageForValidation(ctx, pr.Namespace, pr.Annotations)
+	errs = errs.Also(resolveErr)
+	errs = errs.Also(ValidateArtifactStorageAnnotations(ctx, pr.Annotations))
 
 	return errs.Also(pr.Spec.Validate(apis.WithinSpec(ctx)).ViaField("spec"))
 }
@@ -126,6 +141,49 @@ func (ps *PipelineRunSpec) Validate(ctx context.Context) (errs *apis.FieldError)
 		errs = errs.Also(validatePodTemplateEnv(ctx, *ps.TaskRunTemplate.PodTemplate).ViaField("taskRunTemplate"))
 	}
 
+	errs = errs.Also(ps.validatePipelineRunArtifacts(ctx))
+
+	return errs
+}
+
+func (ps *PipelineRunSpec) validatePipelineRunArtifacts(ctx context.Context) (errs *apis.FieldError) {
+	if ps.Artifacts == nil {
+		return nil
+	}
+	if cfg := config.FromContextOrDefaults(ctx); cfg == nil || !cfg.FeatureFlags.EnableArtifacts {
+		return apis.ErrGeneric(fmt.Sprintf("feature flag %s should be set to true to use artifacts feature", config.EnableArtifacts), "")
+	}
+	if len(ps.Artifacts.Outputs) > 0 {
+		errs = errs.Also(apis.ErrDisallowedFields("artifacts.outputs"))
+	}
+	names := sets.NewString()
+	for idx, in := range ps.Artifacts.Inputs {
+		if err := validateArtifactName(in.Name, fmt.Sprintf("artifacts.inputs[%d].name", idx)); err != nil {
+			errs = errs.Also(err)
+		}
+		if names.Has(in.Name) {
+			errs = errs.Also(apis.ErrMultipleOneOf("name").ViaFieldIndex("inputs", idx).ViaField("artifacts"))
+		}
+		names.Insert(in.Name)
+		if in.Subject {
+			errs = errs.Also(&apis.FieldError{
+				Message: "subject is not allowed on pipeline run artifact inputs",
+				Paths:   []string{fmt.Sprintf("artifacts.inputs[%d].subject", idx)},
+			})
+		}
+		if len(in.Values) == 0 {
+			errs = errs.Also(apis.ErrMissingField("values").ViaFieldIndex("inputs", idx).ViaField("artifacts"))
+			continue
+		}
+		for vi, v := range in.Values {
+			if v.Uri == "" {
+				errs = errs.Also(apis.ErrMissingField("uri").ViaFieldIndex("values", vi).ViaFieldIndex("inputs", idx).ViaField("artifacts"))
+			}
+			if len(v.Digest) == 0 {
+				errs = errs.Also(apis.ErrMissingField("digest").ViaFieldIndex("values", vi).ViaFieldIndex("inputs", idx).ViaField("artifacts"))
+			}
+		}
+	}
 	return errs
 }
 

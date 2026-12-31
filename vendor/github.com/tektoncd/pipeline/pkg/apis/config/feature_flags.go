@@ -121,6 +121,25 @@ const (
 	EnableTerminationMessageCompression = "enable-termination-message-compression"
 	// DefaultEnableTerminationMessageCompression is the default value for EnableTerminationMessageCompression
 	DefaultEnableTerminationMessageCompression = false
+	// KeepStatusSpecDescriptions is the opt-out flag to retain documentation-only
+	// description fields in the status.taskSpec/status.pipelineSpec snapshots.
+	// They are stripped by default to reduce etcd usage; set this to "true" to
+	// keep them during a migration window. See #10321.
+	KeepStatusSpecDescriptions = "keep-status-spec-descriptions"
+	// DefaultKeepStatusSpecDescriptions is the default value for KeepStatusSpecDescriptions
+	DefaultKeepStatusSpecDescriptions = false
+	// SurfacePodEvents is the flag to enable surfacing Pod Warning events
+	// onto TaskRun status when a Pod is stuck pending with no useful message.
+	SurfacePodEvents = "surface-pod-events"
+	// DefaultSurfacePodEvents is the default value for SurfacePodEvents
+	DefaultSurfacePodEvents = false
+
+	// PerNamespaceConfigurationKey enables per-namespace configuration overrides.
+	PerNamespaceConfigurationKey = "per-namespace-configuration"
+	// DefaultPerNamespaceConfiguration is the default value for per-namespace-configuration.
+	DefaultPerNamespaceConfiguration = false
+	// NonOverridableFieldsKey is the flag for operator-locked fields.
+	NonOverridableFieldsKey = "non-overridable-fields"
 
 	// EnableStepActions is the flag to enable step actions (no-op since it's stable)
 	EnableStepActions = "enable-step-actions"
@@ -193,6 +212,13 @@ var (
 		Enabled:   DefaultAlphaFeatureEnabled,
 	}
 
+	// DefaultSurfacePodEventsFlag is the default PerFeatureFlag value for SurfacePodEvents
+	DefaultSurfacePodEventsFlag = PerFeatureFlag{
+		Name:      SurfacePodEvents,
+		Stability: AlphaAPIFields,
+		Enabled:   DefaultAlphaFeatureEnabled,
+	}
+
 	DefaultEnableTektonOCIBundles = PerFeatureFlag{
 		Name:       EnableTektonOCIBundles,
 		Stability:  AlphaAPIFields,
@@ -235,6 +261,14 @@ type FeatureFlags struct {
 	EnableKubernetesSidecar             bool   `json:"enableKubernetesSidecar,omitempty"`
 	EnableWaitExponentialBackoff        bool   `json:"enableWaitExponentialBackoff,omitempty"`
 	EnableTerminationMessageCompression bool   `json:"enableTerminationMessageCompression,omitempty"`
+	KeepStatusSpecDescriptions          bool   `json:"keepStatusSpecDescriptions,omitempty"`
+	EnableSurfacePodEvents              bool   `json:"enableSurfacePodEvents,omitempty"`
+	// PerNamespaceConfiguration controls whether per-namespace ConfigMap overrides
+	// are honored. Default: false.
+	PerNamespaceConfiguration bool `json:"perNamespaceConfiguration,omitempty"`
+	// NonOverridableFields is a comma-separated list of additional fields that operators
+	// can lock from being overridden per namespace.
+	NonOverridableFields string `json:"nonOverridableFields,omitempty"`
 	// DeprecatedEnableTektonOCIBundles is maintained for backward compatibility
 	// to allow deletion of PipelineRuns created before v0.62.x.
 	// This field is not used and can be removed in a future release
@@ -350,6 +384,21 @@ func NewFeatureFlagsFromMap(cfgMap map[string]string) (*FeatureFlags, error) {
 	}
 	if err := setPerFeatureFlag(EnableTerminationMessageCompression, DefaultEnableTerminationMessageCompressionFlag, &tc.EnableTerminationMessageCompression); err != nil {
 		return nil, err
+	}
+	if err := setFeature(KeepStatusSpecDescriptions, DefaultKeepStatusSpecDescriptions, &tc.KeepStatusSpecDescriptions); err != nil {
+		return nil, err
+	}
+	if err := setPerFeatureFlag(SurfacePodEvents, DefaultSurfacePodEventsFlag, &tc.EnableSurfacePodEvents); err != nil {
+		return nil, err
+	}
+
+	// Per-namespace configuration fields
+	if err := setFeature(PerNamespaceConfigurationKey, DefaultPerNamespaceConfiguration, &tc.PerNamespaceConfiguration); err != nil {
+		return nil, err
+	}
+
+	if cfg, ok := cfgMap[NonOverridableFieldsKey]; ok {
+		tc.NonOverridableFields = cfg
 	}
 
 	return &tc, nil

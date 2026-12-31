@@ -15,7 +15,6 @@
           "description": "ImagePullSecrets gives the name of the secret used by the pod to pull the image if specified",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.LocalObjectReference"
           },
           "x-kubernetes-list-type": "atomic"
@@ -24,8 +23,7 @@
           "description": "NodeSelector is a selector which must be true for the pod to fit on a node. Selector which must match a node's labels for the pod to be scheduled on that node. More info: https://kubernetes.io/docs/concepts/configuration/assign-pod-node/",
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
         },
         "priorityClassName": {
@@ -44,7 +42,6 @@
           "description": "If specified, the pod's tolerations.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Toleration"
           },
           "x-kubernetes-list-type": "atomic"
@@ -79,7 +76,6 @@
           "description": "List of environment variables that can be provided to the containers belonging to the pod.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.EnvVar"
           },
           "x-kubernetes-list-type": "atomic",
@@ -90,7 +86,6 @@
           "description": "HostAliases is an optional list of hosts and IPs that will be injected into the pod's hosts file if specified. This is only valid for non-hostNetwork pods.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.HostAlias"
           },
           "x-kubernetes-list-type": "atomic"
@@ -107,7 +102,6 @@
           "description": "ImagePullSecrets gives the name of the secret used by the pod to pull the image if specified",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.LocalObjectReference"
           },
           "x-kubernetes-list-type": "atomic"
@@ -116,8 +110,7 @@
           "description": "NodeSelector is a selector which must be true for the pod to fit on a node. Selector which must match a node's labels for the pod to be scheduled on that node. More info: https://kubernetes.io/docs/concepts/configuration/assign-pod-node/",
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
         },
         "priorityClassName": {
@@ -140,7 +133,6 @@
           "description": "If specified, the pod's tolerations.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Toleration"
           },
           "x-kubernetes-list-type": "atomic"
@@ -149,7 +141,6 @@
           "description": "TopologySpreadConstraints controls how Pods are spread across your cluster among failure-domains such as regions, zones, nodes, and other user-defined topology domains.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TopologySpreadConstraint"
           },
           "x-kubernetes-list-type": "atomic"
@@ -158,7 +149,6 @@
           "description": "List of volumes that can be mounted by containers belonging to the pod. More info: https://kubernetes.io/docs/concepts/storage/volumes See Pod.spec.volumes (API version: v1)",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Volume"
           },
           "x-kubernetes-patch-merge-key": "name",
@@ -170,21 +160,102 @@
       "description": "Artifact represents an artifact within a system, potentially containing multiple values associated with it.",
       "type": "object",
       "properties": {
-        "buildOutput": {
-          "description": "Indicate if the artifact is a build output or a by-product",
-          "type": "boolean"
-        },
         "name": {
           "description": "The artifact's identifying category name",
           "type": "string"
+        },
+        "subject": {
+          "description": "Indicate if the artifact is a build output or a by-product",
+          "type": "boolean"
         },
         "values": {
           "description": "A collection of values related to the artifact",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.ArtifactValue"
           }
+        }
+      }
+    },
+    "v1.ArtifactDeclaration": {
+      "description": "ArtifactDeclaration describes a single artifact input or output.",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "description": {
+          "description": "Description of the artifact.",
+          "type": "string"
+        },
+        "mediaType": {
+          "description": "MediaType hint for the artifact (e.g., application/vnd.tekton.artifact.junit.v1+xml)",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name of the artifact (used in path substitution and pipeline bindings)",
+          "type": "string",
+          "default": ""
+        },
+        "subject": {
+          "description": "Subject marks this artifact as the primary build output — the SLSA attestation subject. Multiple artifacts can be subjects.",
+          "type": "boolean"
+        },
+        "type": {
+          "description": "Type of the artifact: \"reference\" or \"content\". Defaults to \"content\".",
+          "type": "string"
+        },
+        "value": {
+          "description": "Value surfaces an artifact produced by a Step, using $(steps.\u003cstep\u003e.artifacts.\u003cname\u003e). Mirrors TaskResult.Value. When set, Type and MediaType are inherited from the referenced step artifact.",
+          "type": "string"
+        }
+      }
+    },
+    "v1.ArtifactDeclarations": {
+      "description": "ArtifactDeclarations declares what artifacts a task consumes and produces.",
+      "type": "object",
+      "properties": {
+        "inputs": {
+          "description": "Inputs declares artifacts that the task expects to consume.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.ArtifactDeclaration"
+          },
+          "x-kubernetes-list-type": "atomic"
+        },
+        "outputs": {
+          "description": "Outputs declares artifacts that the task produces.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.ArtifactDeclaration"
+          },
+          "x-kubernetes-list-type": "atomic"
+        }
+      }
+    },
+    "v1.ArtifactStorageRef": {
+      "description": "ArtifactStorageRef identifies where a content artifact is stored in a backend.",
+      "type": "object",
+      "required": [
+        "backend",
+        "location",
+        "digest"
+      ],
+      "properties": {
+        "backend": {
+          "type": "string",
+          "default": ""
+        },
+        "contentType": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string",
+          "default": ""
+        },
+        "location": {
+          "type": "string",
+          "default": ""
         }
       }
     },
@@ -195,9 +266,21 @@
         "digest": {
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
+        },
+        "inline": {
+          "description": "Inline holds small content embedded directly in the status (base64-encoded), avoiding external storage overhead.",
+          "type": "string"
+        },
+        "ref": {
+          "description": "Ref is a backend-specific storage reference. Present only for content artifacts stored externally; absent for reference artifacts and inline content.",
+          "$ref": "#/definitions/v1.ArtifactStorageRef"
+        },
+        "size": {
+          "description": "content size in bytes, letting consumers and UIs know the artifact size before fetching.",
+          "type": "integer",
+          "format": "int64"
         },
         "uri": {
           "description": "Algorithm-specific digests for verifying the content (e.g., SHA256)",
@@ -212,7 +295,6 @@
         "inputs": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Artifact"
           },
           "x-kubernetes-list-type": "atomic"
@@ -220,7 +302,6 @@
         "outputs": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Artifact"
           },
           "x-kubernetes-list-type": "atomic"
@@ -253,7 +334,6 @@
           "description": "WhenExpressions is the list of checks guarding the execution of the PipelineTask",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WhenExpression"
           },
           "x-kubernetes-list-type": "atomic"
@@ -266,6 +346,10 @@
       "properties": {
         "apiVersion": {
           "type": "string"
+        },
+        "artifacts": {
+          "description": "Artifacts declares the inputs and outputs of the task for OCI-based transport. Requires enable-artifacts feature flag.",
+          "$ref": "#/definitions/v1.ArtifactDeclarations"
         },
         "description": {
           "description": "Description is a user-facing description of the task that may be used to populate a UI.",
@@ -286,7 +370,6 @@
           "description": "Params is a list of input parameters required to run the task. Params must be supplied as inputs in TaskRuns unless they declare a default value.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.ParamSpec"
           }
         },
@@ -294,7 +377,6 @@
           "description": "Results are values that this Task can output",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TaskResult"
           },
           "x-kubernetes-list-type": "atomic"
@@ -303,7 +385,6 @@
           "description": "Sidecars are run alongside the Task's step containers. They begin before the steps start and end after the steps complete.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Sidecar"
           },
           "x-kubernetes-list-type": "atomic"
@@ -320,7 +401,6 @@
           "description": "Steps are the steps of the build; each step is run sequentially with the source mounted into /workspace.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Step"
           },
           "x-kubernetes-list-type": "atomic"
@@ -329,7 +409,6 @@
           "description": "Volumes is a collection of volumes that are available to mount into the steps of the build. See Pod.spec.volumes (API version: v1)",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Volume"
           }
         },
@@ -337,7 +416,6 @@
           "description": "Workspaces are the volumes that this Task requires.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WorkspaceDeclaration"
           },
           "x-kubernetes-list-type": "atomic"
@@ -356,7 +434,6 @@
           "description": "Params takes only `Parameters` of type `\"string\"` The names of the `params` must match the names of the `params` in the underlying `Task`",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Param"
           }
         }
@@ -370,7 +447,6 @@
           "description": "Include is a list of IncludeParams which allows passing in specific combinations of Parameters into the Matrix.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.IncludeParams"
           }
         },
@@ -378,7 +454,6 @@
           "description": "Params is a list of parameters used to fan out the pipelineTask Params takes only `Parameters` of type `\"array\"` Each array element is supplied to the `PipelineTask` by substituting `params` of type `\"string\"` in the underlying `Task`. The names of the `params` in the `Matrix` must match the names of the `params` in the underlying `Task` that they will be substituting.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Param"
           }
         }
@@ -420,8 +495,7 @@
           "description": "Enum declares a set of allowed param input values for tasks/pipelines that can be validated. If Enum is not set, no input validation is performed for the param.",
           "type": "array",
           "items": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
         },
         "name": {
@@ -433,7 +507,6 @@
           "description": "Properties is the JSON Schema properties to support key-value pairs parameter.",
           "type": "object",
           "additionalProperties": {
-            "default": {},
             "$ref": "#/definitions/v1.PropertySpec"
           }
         },
@@ -456,16 +529,14 @@
         "ArrayVal": {
           "type": "array",
           "items": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           },
           "x-kubernetes-list-type": "atomic"
         },
         "ObjectVal": {
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
         },
         "StringVal": {
@@ -502,6 +573,50 @@
         }
       }
     },
+    "v1.PipelineArtifactDeclarations": {
+      "description": "PipelineArtifactDeclarations declares artifacts at the Pipeline boundary.",
+      "type": "object",
+      "properties": {
+        "inputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.ArtifactDeclaration"
+          },
+          "x-kubernetes-list-type": "atomic"
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.PipelineArtifactOutput"
+          },
+          "x-kubernetes-list-type": "atomic"
+        }
+      }
+    },
+    "v1.PipelineArtifactOutput": {
+      "description": "PipelineArtifactOutput exposes a Task artifact as a Pipeline",
+      "type": "object",
+      "required": [
+        "name",
+        "from"
+      ],
+      "properties": {
+        "description": {
+          "description": "Description of the artifact.",
+          "type": "string"
+        },
+        "from": {
+          "description": "From references the producing Task's output: \"tasks.\u003ctaskName\u003e.outputs.\u003cartifactName\u003e\"",
+          "type": "string",
+          "default": ""
+        },
+        "name": {
+          "description": "Name of the artifact output. Must be unique within Pipeline outputs.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
     "v1.PipelineList": {
       "description": "PipelineList contains a list of Pipeline",
       "type": "object",
@@ -516,7 +631,6 @@
         "items": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Pipeline"
           }
         },
@@ -540,6 +654,17 @@
         },
         "name": {
           "description": "Name of the referent; More info: http://kubernetes.io/docs/user-guide/identifiers#names",
+          "type": "string"
+        },
+        "params": {
+          "description": "Params contains the parameters used to identify the referenced Tekton resource. Example entries might include \"repo\" or \"path\" but the set of params ultimately depends on the chosen resolver.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.Param"
+          }
+        },
+        "resolver": {
+          "description": "Resolver is the name of the resolver that should perform resolution of the referenced Tekton resource, such as \"git\".",
           "type": "string"
         }
       }
@@ -598,6 +723,28 @@
         }
       }
     },
+    "v1.PipelineRunArtifacts": {
+      "description": "PipelineRunArtifacts holds artifact inputs provided at PipelineRun creation and artifact outputs populated at PipelineRun completion.",
+      "type": "object",
+      "properties": {
+        "inputs": {
+          "description": "Inputs provides artifact values to satisfy Pipeline.spec.artifacts.inputs. Each input MUST match a name declared in the Pipeline.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.Artifact"
+          },
+          "x-kubernetes-list-type": "atomic"
+        },
+        "outputs": {
+          "description": "Outputs holds artifact values resolved from child TaskRuns at PipelineRun completion. This field is read-only and populated by the controller.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.Artifact"
+          },
+          "x-kubernetes-list-type": "atomic"
+        }
+      }
+    },
     "v1.PipelineRunList": {
       "description": "PipelineRunList contains a list of PipelineRun",
       "type": "object",
@@ -612,7 +759,6 @@
         "items": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.PipelineRun"
           }
         },
@@ -661,7 +807,6 @@
           "description": "WhenExpressions is the list of checks guarding the execution of the PipelineTask",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WhenExpression"
           },
           "x-kubernetes-list-type": "atomic"
@@ -672,6 +817,10 @@
       "description": "PipelineRunSpec defines the desired state of PipelineRun",
       "type": "object",
       "properties": {
+        "artifacts": {
+          "description": "Artifacts provides artifact inputs for the Pipeline at run time. Each input MUST match a name declared in Pipeline.spec.artifacts.inputs.",
+          "$ref": "#/definitions/v1.PipelineRunArtifacts"
+        },
         "managedBy": {
           "description": "ManagedBy indicates which controller is responsible for reconciling this resource. If unset or set to \"tekton.dev/pipeline\", the default Tekton controller will manage this resource. This field is immutable.",
           "type": "string"
@@ -680,7 +829,6 @@
           "description": "Params is a list of parameter names and values.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Param"
           }
         },
@@ -699,7 +847,6 @@
           "description": "TaskRunSpecs holds a set of runtime specs",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.PipelineTaskRunSpec"
           },
           "x-kubernetes-list-type": "atomic"
@@ -717,7 +864,6 @@
           "description": "Workspaces holds a set of workspace bindings that must match names with those declared in the pipeline.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WorkspaceBinding"
           },
           "x-kubernetes-list-type": "atomic"
@@ -732,15 +878,17 @@
           "description": "Annotations is additional Status fields for the Resource to save some additional State as well as convey more information to the user. This is roughly akin to Annotations on any k8s resource, just the reconciler conveying richer information outwards.",
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
+        },
+        "artifacts": {
+          "description": "Artifacts holds pipeline-level artifact outputs resolved from child TaskRuns. Populated once when the PipelineRun completes (including finally tasks).",
+          "$ref": "#/definitions/v1.PipelineRunArtifacts"
         },
         "childReferences": {
           "description": "list of TaskRun and Run names, PipelineTask names, and API versions/kinds for children of this PipelineRun.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.ChildStatusReference"
           },
           "x-kubernetes-list-type": "atomic"
@@ -753,7 +901,6 @@
           "description": "Conditions the latest available observations of a resource's current state.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/knative.Condition"
           },
           "x-kubernetes-patch-merge-key": "type",
@@ -769,7 +916,7 @@
           "format": "int64"
         },
         "pipelineSpec": {
-          "description": "PipelineSpec contains the exact spec used to instantiate the run. See Pipeline.spec (API version: tekton.dev/v1)",
+          "description": "PipelineSpec contains the Pipeline spec used to instantiate the run, without documentation-only descriptions by default. Descriptions are retained when keep-status-spec-descriptions is true at snapshot creation. See Pipeline.spec (API version: tekton.dev/v1)",
           "$ref": "#/definitions/v1.PipelineSpec"
         },
         "provenance": {
@@ -780,7 +927,6 @@
           "description": "Results are the list of results written out by the pipeline task's containers",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.PipelineRunResult"
           },
           "x-kubernetes-list-type": "atomic"
@@ -789,7 +935,6 @@
           "description": "list of tasks that were skipped due to when expressions evaluating to false",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.SkippedTask"
           },
           "x-kubernetes-list-type": "atomic"
@@ -798,8 +943,7 @@
           "description": "SpanContext contains tracing span context fields",
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
         },
         "startTime": {
@@ -812,11 +956,14 @@
       "description": "PipelineRunStatusFields holds the fields of PipelineRunStatus' status. This is defined separately and inlined so that other types can readily consume these fields via duck typing.",
       "type": "object",
       "properties": {
+        "artifacts": {
+          "description": "Artifacts holds pipeline-level artifact outputs resolved from child TaskRuns. Populated once when the PipelineRun completes (including finally tasks).",
+          "$ref": "#/definitions/v1.PipelineRunArtifacts"
+        },
         "childReferences": {
           "description": "list of TaskRun and Run names, PipelineTask names, and API versions/kinds for children of this PipelineRun.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.ChildStatusReference"
           },
           "x-kubernetes-list-type": "atomic"
@@ -830,7 +977,7 @@
           "$ref": "#/definitions/v1.Time"
         },
         "pipelineSpec": {
-          "description": "PipelineSpec contains the exact spec used to instantiate the run. See Pipeline.spec (API version: tekton.dev/v1)",
+          "description": "PipelineSpec contains the Pipeline spec used to instantiate the run, without documentation-only descriptions by default. Descriptions are retained when keep-status-spec-descriptions is true at snapshot creation. See Pipeline.spec (API version: tekton.dev/v1)",
           "$ref": "#/definitions/v1.PipelineSpec"
         },
         "provenance": {
@@ -841,7 +988,6 @@
           "description": "Results are the list of results written out by the pipeline task's containers",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.PipelineRunResult"
           },
           "x-kubernetes-list-type": "atomic"
@@ -850,7 +996,6 @@
           "description": "list of tasks that were skipped due to when expressions evaluating to false",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.SkippedTask"
           },
           "x-kubernetes-list-type": "atomic"
@@ -859,8 +1004,7 @@
           "description": "SpanContext contains tracing span context fields",
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
         },
         "startTime": {
@@ -885,7 +1029,6 @@
           "description": "WhenExpressions is the list of checks guarding the execution of the PipelineTask",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WhenExpression"
           },
           "x-kubernetes-list-type": "atomic"
@@ -896,6 +1039,10 @@
       "description": "PipelineSpec defines the desired state of Pipeline.",
       "type": "object",
       "properties": {
+        "artifacts": {
+          "description": "Artifacts declares artifacts entering and leaving the Pipeline.",
+          "$ref": "#/definitions/v1.PipelineArtifactDeclarations"
+        },
         "description": {
           "description": "Description is a user-facing description of the pipeline that may be used to populate a UI.",
           "type": "string"
@@ -908,7 +1055,6 @@
           "description": "Finally declares the list of Tasks that execute just before leaving the Pipeline i.e. either after all Tasks are finished executing successfully or after a failure which would result in ending the Pipeline",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.PipelineTask"
           },
           "x-kubernetes-list-type": "atomic"
@@ -917,7 +1063,6 @@
           "description": "Params declares a list of input parameters that must be supplied when this Pipeline is run.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.ParamSpec"
           }
         },
@@ -925,7 +1070,6 @@
           "description": "Results are values that this pipeline can output once run",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.PipelineResult"
           },
           "x-kubernetes-list-type": "atomic"
@@ -934,7 +1078,6 @@
           "description": "Tasks declares the graph of Tasks that execute when this Pipeline is run.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.PipelineTask"
           },
           "x-kubernetes-list-type": "atomic"
@@ -943,7 +1086,6 @@
           "description": "Workspaces declares a set of named workspaces that are expected to be provided by a PipelineRun.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.PipelineWorkspaceDeclaration"
           },
           "x-kubernetes-list-type": "atomic"
@@ -954,6 +1096,10 @@
       "description": "PipelineTask defines a task in a Pipeline, passing inputs from both Params and from the output of previous tasks.",
       "type": "object",
       "properties": {
+        "artifacts": {
+          "description": "Artifacts configures artifact bindings for this task.",
+          "$ref": "#/definitions/v1.PipelineTaskArtifacts"
+        },
         "description": {
           "description": "Description is the description of this task within the context of a Pipeline. This description may be used to populate a UI.",
           "type": "string"
@@ -978,7 +1124,6 @@
           "description": "Parameters declares parameters passed to this task.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Param"
           }
         },
@@ -999,8 +1144,7 @@
           "description": "RunAfter is the list of PipelineTask names that should be executed before this Task executes. (Used to force a specific ordering in graph execution.)",
           "type": "array",
           "items": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           },
           "x-kubernetes-list-type": "atomic"
         },
@@ -1020,7 +1164,6 @@
           "description": "When is a list of when expressions that need to be true for the task to run",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WhenExpression"
           }
         },
@@ -1028,8 +1171,41 @@
           "description": "Workspaces maps workspaces from the pipeline spec to the workspaces declared in the Task.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WorkspacePipelineTaskBinding"
+          },
+          "x-kubernetes-list-type": "atomic"
+        }
+      }
+    },
+    "v1.PipelineTaskArtifactBinding": {
+      "description": "PipelineTaskArtifactBinding binds an artifact input to an output from another task.",
+      "type": "object",
+      "required": [
+        "name",
+        "from"
+      ],
+      "properties": {
+        "from": {
+          "description": "From references an output from another task: \"tasks.\u003ctaskName\u003e.outputs.\u003cartifactName\u003e\"",
+          "type": "string",
+          "default": ""
+        },
+        "name": {
+          "description": "Name matches the artifact input name in the referenced Task.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "v1.PipelineTaskArtifacts": {
+      "description": "PipelineTaskArtifacts configures artifact bindings for a PipelineTask.",
+      "type": "object",
+      "properties": {
+        "inputs": {
+          "description": "Inputs binds artifact inputs from other tasks' outputs.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.PipelineTaskArtifactBinding"
           },
           "x-kubernetes-list-type": "atomic"
         }
@@ -1042,15 +1218,13 @@
         "annotations": {
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
         },
         "labels": {
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
         }
       }
@@ -1105,7 +1279,6 @@
         "sidecarSpecs": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TaskRunSidecarSpec"
           },
           "x-kubernetes-list-type": "atomic"
@@ -1113,7 +1286,6 @@
         "stepSpecs": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TaskRunStepSpec"
           },
           "x-kubernetes-list-type": "atomic"
@@ -1188,6 +1360,17 @@
         "name": {
           "description": "Name of the referenced step",
           "type": "string"
+        },
+        "params": {
+          "description": "Params contains the parameters used to identify the referenced Tekton resource. Example entries might include \"repo\" or \"path\" but the set of params ultimately depends on the chosen resolver.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.Param"
+          }
+        },
+        "resolver": {
+          "description": "Resolver is the name of the resolver that should perform resolution of the referenced Tekton resource, such as \"git\".",
+          "type": "string"
         }
       }
     },
@@ -1199,8 +1382,7 @@
           "description": "Digest is a collection of cryptographic digests for the contents of the artifact specified by URI. Example: {\"sha1\": \"f99d13e554ffcb696dee719fa85b695cb5b0f428\"}",
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
         },
         "entryPoint": {
@@ -1221,7 +1403,6 @@
           "description": "Params contains the parameters used to identify the referenced Tekton resource. Example entries might include \"repo\" or \"path\" but the set of params ultimately depends on the chosen resolver.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Param"
           }
         },
@@ -1270,8 +1451,7 @@
           "description": "Arguments to the entrypoint. The image's CMD is used if this is not provided. Variable references $(VAR_NAME) are expanded using the Sidecar's environment. If a variable cannot be resolved, the reference in the input string will be unchanged. Double $$ are reduced to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e. \"$$(VAR_NAME)\" will produce the string literal \"$(VAR_NAME)\". Escaped references will never be expanded, regardless of whether the variable exists or not. Cannot be updated. More info: https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/#running-a-command-in-a-shell",
           "type": "array",
           "items": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           },
           "x-kubernetes-list-type": "atomic"
         },
@@ -1279,8 +1459,7 @@
           "description": "Entrypoint array. Not executed within a shell. The image's ENTRYPOINT is used if this is not provided. Variable references $(VAR_NAME) are expanded using the Sidecar's environment. If a variable cannot be resolved, the reference in the input string will be unchanged. Double $$ are reduced to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e. \"$$(VAR_NAME)\" will produce the string literal \"$(VAR_NAME)\". Escaped references will never be expanded, regardless of whether the variable exists or not. Cannot be updated. More info: https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/#running-a-command-in-a-shell",
           "type": "array",
           "items": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           },
           "x-kubernetes-list-type": "atomic"
         },
@@ -1293,7 +1472,6 @@
           "description": "List of environment variables to set in the Sidecar. Cannot be updated.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.EnvVar"
           },
           "x-kubernetes-list-type": "atomic",
@@ -1304,7 +1482,6 @@
           "description": "List of sources to populate environment variables in the Sidecar. The keys defined within a source must be a C_IDENTIFIER. All invalid keys will be reported as an event when the container is starting. When a key exists in multiple sources, the value associated with the last source will take precedence. Values defined by an Env with a duplicate key will take precedence. Cannot be updated.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.EnvFromSource"
           },
           "x-kubernetes-list-type": "atomic"
@@ -1334,7 +1511,6 @@
           "description": "List of ports to expose from the Sidecar. Exposing a port here gives the system additional information about the network connections a container uses, but is primarily informational. Not specifying a port here DOES NOT prevent that port from being exposed. Any port which is listening on the default \"0.0.0.0\" address inside a container will be accessible from the network. Cannot be updated.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.ContainerPort"
           },
           "x-kubernetes-list-map-keys": [
@@ -1389,7 +1565,6 @@
           "description": "volumeDevices is the list of block devices to be used by the Sidecar.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.VolumeDevice"
           },
           "x-kubernetes-list-type": "atomic",
@@ -1400,7 +1575,6 @@
           "description": "Volumes to mount into the Sidecar's filesystem. Cannot be updated.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.VolumeMount"
           },
           "x-kubernetes-list-type": "atomic",
@@ -1415,7 +1589,6 @@
           "description": "This is an alpha field. You must set the \"enable-api-fields\" feature flag to \"alpha\" for this field to be supported.\n\nWorkspaces is a list of workspaces from the Task that this Sidecar wants exclusive access to. Adding a workspace to this list means that any other Step or Sidecar that does not also request this Workspace will not have access to it.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WorkspaceUsage"
           },
           "x-kubernetes-list-type": "atomic"
@@ -1471,7 +1644,6 @@
           "description": "WhenExpressions is the list of checks guarding the execution of the PipelineTask",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WhenExpression"
           },
           "x-kubernetes-list-type": "atomic"
@@ -1489,17 +1661,19 @@
           "description": "Arguments to the entrypoint. The image's CMD is used if this is not provided. Variable references $(VAR_NAME) are expanded using the container's environment. If a variable cannot be resolved, the reference in the input string will be unchanged. Double $$ are reduced to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e. \"$$(VAR_NAME)\" will produce the string literal \"$(VAR_NAME)\". Escaped references will never be expanded, regardless of whether the variable exists or not. Cannot be updated. More info: https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/#running-a-command-in-a-shell",
           "type": "array",
           "items": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           },
           "x-kubernetes-list-type": "atomic"
+        },
+        "artifacts": {
+          "description": "Artifacts declares step-scoped artifact outputs produced by this Step. Only outputs are supported at step scope.",
+          "$ref": "#/definitions/v1.StepArtifacts"
         },
         "command": {
           "description": "Entrypoint array. Not executed within a shell. The image's ENTRYPOINT is used if this is not provided. Variable references $(VAR_NAME) are expanded using the container's environment. If a variable cannot be resolved, the reference in the input string will be unchanged. Double $$ are reduced to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e. \"$$(VAR_NAME)\" will produce the string literal \"$(VAR_NAME)\". Escaped references will never be expanded, regardless of whether the variable exists or not. Cannot be updated. More info: https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/#running-a-command-in-a-shell",
           "type": "array",
           "items": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           },
           "x-kubernetes-list-type": "atomic"
         },
@@ -1516,7 +1690,6 @@
           "description": "List of environment variables to set in the Step. Cannot be updated.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.EnvVar"
           },
           "x-kubernetes-list-type": "atomic",
@@ -1527,7 +1700,6 @@
           "description": "List of sources to populate environment variables in the Step. The keys defined within a source must be a C_IDENTIFIER. All invalid keys will be reported as an event when the Step is starting. When a key exists in multiple sources, the value associated with the last source will take precedence. Values defined by an Env with a duplicate key will take precedence. Cannot be updated.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.EnvFromSource"
           },
           "x-kubernetes-list-type": "atomic"
@@ -1546,14 +1718,13 @@
           "default": ""
         },
         "onError": {
-          "description": "OnError defines the exiting behavior of a container on error can be set to [ continue | stopAndFail ]",
+          "description": "OnError defines the exiting behavior of a container on error can be set to [ continue | stopAndFail | continueAndFail ]",
           "type": "string"
         },
         "params": {
           "description": "Params declares parameters passed to this step action.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Param"
           }
         },
@@ -1565,7 +1736,6 @@
           "description": "Results declares StepResults produced by the Step.\n\nIt can be used in an inlined Step when used to store Results to $(step.results.resultName.path). It cannot be used when referencing StepActions using [v1.Step.Ref]. The Results declared by the StepActions will be stored here instead.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.StepResult"
           },
           "x-kubernetes-list-type": "atomic"
@@ -1594,7 +1764,6 @@
           "description": "volumeDevices is the list of block devices to be used by the Step.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.VolumeDevice"
           },
           "x-kubernetes-list-type": "atomic",
@@ -1605,7 +1774,6 @@
           "description": "Volumes to mount into the Step's filesystem. Cannot be updated.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.VolumeMount"
           },
           "x-kubernetes-list-type": "atomic",
@@ -1616,7 +1784,6 @@
           "description": "When is a list of when expressions that need to be true for the task to run",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WhenExpression"
           }
         },
@@ -1628,8 +1795,152 @@
           "description": "This is an alpha field. You must set the \"enable-api-fields\" feature flag to \"alpha\" for this field to be supported.\n\nWorkspaces is a list of workspaces from the Task that this Step wants exclusive access to. Adding a workspace to this list means that any other Step or Sidecar that does not also request this Workspace will not have access to it.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WorkspaceUsage"
+          },
+          "x-kubernetes-list-type": "atomic"
+        }
+      }
+    },
+    "v1.StepAction": {
+      "description": "StepAction represents the actionable components of Step. The Step can only reference it from the cluster or using remote resolution.",
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "description": "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+          "type": "string"
+        },
+        "metadata": {
+          "default": {},
+          "$ref": "#/definitions/v1.ObjectMeta"
+        },
+        "spec": {
+          "description": "Spec holds the desired state of the Step from the client",
+          "default": {},
+          "$ref": "#/definitions/v1.StepActionSpec"
+        }
+      }
+    },
+    "v1.StepActionList": {
+      "description": "StepActionList contains a list of StepActions",
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "apiVersion": {
+          "description": "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.StepAction"
+          }
+        },
+        "kind": {
+          "description": "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+          "type": "string"
+        },
+        "metadata": {
+          "default": {},
+          "$ref": "#/definitions/v1.ListMeta"
+        }
+      }
+    },
+    "v1.StepActionSpec": {
+      "description": "StepActionSpec contains the actionable components of a step.",
+      "type": "object",
+      "properties": {
+        "args": {
+          "description": "Arguments to the entrypoint. The image's CMD is used if this is not provided. Variable references $(VAR_NAME) are expanded using the container's environment. If a variable cannot be resolved, the reference in the input string will be unchanged. Double $$ are reduced to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e. \"$$(VAR_NAME)\" will produce the string literal \"$(VAR_NAME)\". Escaped references will never be expanded, regardless of whether the variable exists or not. Cannot be updated. More info: https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/#running-a-command-in-a-shell",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-kubernetes-list-type": "atomic"
+        },
+        "artifacts": {
+          "description": "Artifacts declares artifact outputs this StepAction produces. Only outputs are supported — inputs are declared at Task scope.",
+          "$ref": "#/definitions/v1.StepArtifacts"
+        },
+        "command": {
+          "description": "Entrypoint array. Not executed within a shell. The image's ENTRYPOINT is used if this is not provided. Variable references $(VAR_NAME) are expanded using the container's environment. If a variable cannot be resolved, the reference in the input string will be unchanged. Double $$ are reduced to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e. \"$$(VAR_NAME)\" will produce the string literal \"$(VAR_NAME)\". Escaped references will never be expanded, regardless of whether the variable exists or not. Cannot be updated. More info: https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/#running-a-command-in-a-shell",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-kubernetes-list-type": "atomic"
+        },
+        "description": {
+          "description": "Description is a user-facing description of the stepaction that may be used to populate a UI.",
+          "type": "string"
+        },
+        "env": {
+          "description": "List of environment variables to set in the container. Cannot be updated.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.EnvVar"
+          },
+          "x-kubernetes-list-type": "atomic",
+          "x-kubernetes-patch-merge-key": "name",
+          "x-kubernetes-patch-strategy": "merge"
+        },
+        "image": {
+          "description": "Image reference name to run for this StepAction. More info: https://kubernetes.io/docs/concepts/containers/images",
+          "type": "string"
+        },
+        "params": {
+          "description": "Params is a list of input parameters required to run the stepAction. Params must be supplied as inputs in Steps unless they declare a defaultvalue.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.ParamSpec"
+          }
+        },
+        "results": {
+          "description": "Results are values that this StepAction can output",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.StepResult"
+          },
+          "x-kubernetes-list-type": "atomic"
+        },
+        "script": {
+          "description": "Script is the contents of an executable file to execute.\n\nIf Script is not empty, the Step cannot have an Command and the Args will be passed to the Script.",
+          "type": "string"
+        },
+        "securityContext": {
+          "description": "SecurityContext defines the security options the Step should be run with. If set, the fields of SecurityContext override the equivalent fields of PodSecurityContext. More info: https://kubernetes.io/docs/tasks/configure-pod-container/security-context/ The value set in StepAction will take precedence over the value from Task.",
+          "$ref": "#/definitions/v1.SecurityContext"
+        },
+        "volumeMounts": {
+          "description": "Volumes to mount into the Step's filesystem. Cannot be updated.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.VolumeMount"
+          },
+          "x-kubernetes-list-type": "atomic",
+          "x-kubernetes-patch-merge-key": "mountPath",
+          "x-kubernetes-patch-strategy": "merge"
+        },
+        "workingDir": {
+          "description": "Step's working directory. If not specified, the container runtime's default will be used, which might be configured in the container image. Cannot be updated.",
+          "type": "string"
+        }
+      }
+    },
+    "v1.StepArtifacts": {
+      "description": "StepArtifacts declares the artifact outputs a Step or StepAction produces. Only outputs are declared at step scope — inputs are fetched once at Task scope and passed to steps as params.",
+      "type": "object",
+      "properties": {
+        "outputs": {
+          "description": "Outputs declares artifacts produced by this Step or StepAction.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.ArtifactDeclaration"
           },
           "x-kubernetes-list-type": "atomic"
         }
@@ -1665,7 +1976,6 @@
           "description": "Properties is the JSON Schema properties to support key-value pairs results.",
           "type": "object",
           "additionalProperties": {
-            "default": {},
             "$ref": "#/definitions/v1.PropertySpec"
           }
         },
@@ -1688,7 +1998,6 @@
         "inputs": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Artifact"
           }
         },
@@ -1698,7 +2007,6 @@
         "outputs": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Artifact"
           }
         },
@@ -1708,7 +2016,6 @@
         "results": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TaskRunResult"
           }
         },
@@ -1737,8 +2044,7 @@
           "description": "Arguments to the entrypoint. The image's CMD is used if this is not provided. Variable references $(VAR_NAME) are expanded using the Step's environment. If a variable cannot be resolved, the reference in the input string will be unchanged. Double $$ are reduced to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e. \"$$(VAR_NAME)\" will produce the string literal \"$(VAR_NAME)\". Escaped references will never be expanded, regardless of whether the variable exists or not. Cannot be updated. More info: https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/#running-a-command-in-a-shell",
           "type": "array",
           "items": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           },
           "x-kubernetes-list-type": "atomic"
         },
@@ -1746,8 +2052,7 @@
           "description": "Entrypoint array. Not executed within a shell. The image's ENTRYPOINT is used if this is not provided. Variable references $(VAR_NAME) are expanded using the Step's environment. If a variable cannot be resolved, the reference in the input string will be unchanged. Double $$ are reduced to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e. \"$$(VAR_NAME)\" will produce the string literal \"$(VAR_NAME)\". Escaped references will never be expanded, regardless of whether the variable exists or not. Cannot be updated. More info: https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/#running-a-command-in-a-shell",
           "type": "array",
           "items": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           },
           "x-kubernetes-list-type": "atomic"
         },
@@ -1760,7 +2065,6 @@
           "description": "List of environment variables to set in the Step. Cannot be updated.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.EnvVar"
           },
           "x-kubernetes-list-type": "atomic",
@@ -1771,7 +2075,6 @@
           "description": "List of sources to populate environment variables in the Step. The keys defined within a source must be a C_IDENTIFIER. All invalid keys will be reported as an event when the Step is starting. When a key exists in multiple sources, the value associated with the last source will take precedence. Values defined by an Env with a duplicate key will take precedence. Cannot be updated.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.EnvFromSource"
           },
           "x-kubernetes-list-type": "atomic"
@@ -1792,7 +2095,6 @@
           "description": "volumeDevices is the list of block devices to be used by the Step.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.VolumeDevice"
           },
           "x-kubernetes-list-type": "atomic",
@@ -1803,7 +2105,6 @@
           "description": "Volumes to mount into the Step's filesystem. Cannot be updated.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.VolumeMount"
           },
           "x-kubernetes-list-type": "atomic",
@@ -1846,8 +2147,7 @@
         "beforeSteps": {
           "type": "array",
           "items": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           },
           "x-kubernetes-list-type": "atomic"
         },
@@ -1871,7 +2171,6 @@
         "items": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Task"
           }
         },
@@ -1900,6 +2199,17 @@
         "name": {
           "description": "Name of the referent; More info: http://kubernetes.io/docs/user-guide/identifiers#names",
           "type": "string"
+        },
+        "params": {
+          "description": "Params contains the parameters used to identify the referenced Tekton resource. Example entries might include \"repo\" or \"path\" but the set of params ultimately depends on the chosen resolver.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/v1.Param"
+          }
+        },
+        "resolver": {
+          "description": "Resolver is the name of the resolver that should perform resolution of the referenced Tekton resource, such as \"git\".",
+          "type": "string"
         }
       }
     },
@@ -1923,7 +2233,6 @@
           "description": "Properties is the JSON Schema properties to support key-value pairs results.",
           "type": "object",
           "additionalProperties": {
-            "default": {},
             "$ref": "#/definitions/v1.PropertySpec"
           }
         },
@@ -1979,7 +2288,6 @@
         "params": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Param"
           },
           "x-kubernetes-list-type": "atomic"
@@ -2000,7 +2308,6 @@
         "items": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TaskRun"
           }
         },
@@ -2075,7 +2382,6 @@
         "params": {
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Param"
           }
         },
@@ -2096,7 +2402,6 @@
           "description": "Specs to apply to Sidecars in this TaskRun. If a field is specified in both a Sidecar and a SidecarSpec, the value from the SidecarSpec will be used. This field is only supported when the alpha feature gate is enabled.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TaskRunSidecarSpec"
           },
           "x-kubernetes-list-type": "atomic"
@@ -2113,7 +2418,6 @@
           "description": "Specs to apply to Steps in this TaskRun. If a field is specified in both a Step and a StepSpec, the value from the StepSpec will be used. This field is only supported when the alpha feature gate is enabled.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TaskRunStepSpec"
           },
           "x-kubernetes-list-type": "atomic"
@@ -2134,7 +2438,6 @@
           "description": "Workspaces is a list of WorkspaceBindings from volumes to workspaces.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WorkspaceBinding"
           },
           "x-kubernetes-list-type": "atomic"
@@ -2152,8 +2455,7 @@
           "description": "Annotations is additional Status fields for the Resource to save some additional State as well as convey more information to the user. This is roughly akin to Annotations on any k8s resource, just the reconciler conveying richer information outwards.",
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
         },
         "artifacts": {
@@ -2168,7 +2470,6 @@
           "description": "Conditions the latest available observations of a resource's current state.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/knative.Condition"
           },
           "x-kubernetes-patch-merge-key": "type",
@@ -2188,11 +2489,14 @@
           "description": "Provenance contains some key authenticated metadata about how a software artifact was built (what sources, what inputs/outputs, etc.).",
           "$ref": "#/definitions/v1.Provenance"
         },
+        "resolvedTaskNamespace": {
+          "description": "ResolvedTaskNamespace is the namespace of the resolved Task, used for cross-namespace StepAction resolution. Set by the controller, not user-modifiable.",
+          "type": "string"
+        },
         "results": {
           "description": "Results are the list of results written out by the task's containers",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TaskRunResult"
           },
           "x-kubernetes-list-type": "atomic"
@@ -2201,7 +2505,6 @@
           "description": "RetriesStatus contains the history of TaskRunStatus in case of a retry in order to keep record of failures. All TaskRunStatus stored in RetriesStatus will have no date within the RetriesStatus as is redundant.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TaskRunStatus"
           }
         },
@@ -2209,7 +2512,6 @@
           "description": "The list has one entry per sidecar in the manifest. Each entry is represents the imageid of the corresponding sidecar.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.SidecarState"
           },
           "x-kubernetes-list-type": "atomic"
@@ -2218,8 +2520,7 @@
           "description": "SpanContext contains tracing span context fields",
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
         },
         "startTime": {
@@ -2230,13 +2531,12 @@
           "description": "Steps describes the state of each build step container.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.StepState"
           },
           "x-kubernetes-list-type": "atomic"
         },
         "taskSpec": {
-          "description": "TaskSpec contains the Spec from the dereferenced Task definition used to instantiate this TaskRun.",
+          "description": "TaskSpec contains the Task spec used to instantiate the run, without documentation-only descriptions by default. Descriptions are retained when keep-status-spec-descriptions is true at snapshot creation. See Task.spec (API version: tekton.dev/v1)",
           "$ref": "#/definitions/v1.TaskSpec"
         }
       }
@@ -2265,11 +2565,14 @@
           "description": "Provenance contains some key authenticated metadata about how a software artifact was built (what sources, what inputs/outputs, etc.).",
           "$ref": "#/definitions/v1.Provenance"
         },
+        "resolvedTaskNamespace": {
+          "description": "ResolvedTaskNamespace is the namespace of the resolved Task, used for cross-namespace StepAction resolution. Set by the controller, not user-modifiable.",
+          "type": "string"
+        },
         "results": {
           "description": "Results are the list of results written out by the task's containers",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TaskRunResult"
           },
           "x-kubernetes-list-type": "atomic"
@@ -2278,7 +2581,6 @@
           "description": "RetriesStatus contains the history of TaskRunStatus in case of a retry in order to keep record of failures. All TaskRunStatus stored in RetriesStatus will have no date within the RetriesStatus as is redundant.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TaskRunStatus"
           }
         },
@@ -2286,7 +2588,6 @@
           "description": "The list has one entry per sidecar in the manifest. Each entry is represents the imageid of the corresponding sidecar.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.SidecarState"
           },
           "x-kubernetes-list-type": "atomic"
@@ -2295,8 +2596,7 @@
           "description": "SpanContext contains tracing span context fields",
           "type": "object",
           "additionalProperties": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           }
         },
         "startTime": {
@@ -2307,13 +2607,12 @@
           "description": "Steps describes the state of each build step container.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.StepState"
           },
           "x-kubernetes-list-type": "atomic"
         },
         "taskSpec": {
-          "description": "TaskSpec contains the Spec from the dereferenced Task definition used to instantiate this TaskRun.",
+          "description": "TaskSpec contains the Task spec used to instantiate the run, without documentation-only descriptions by default. Descriptions are retained when keep-status-spec-descriptions is true at snapshot creation. See Task.spec (API version: tekton.dev/v1)",
           "$ref": "#/definitions/v1.TaskSpec"
         }
       }
@@ -2342,6 +2641,10 @@
       "description": "TaskSpec defines the desired state of Task.",
       "type": "object",
       "properties": {
+        "artifacts": {
+          "description": "Artifacts declares the inputs and outputs of the task for OCI-based transport. Requires enable-artifacts feature flag.",
+          "$ref": "#/definitions/v1.ArtifactDeclarations"
+        },
         "description": {
           "description": "Description is a user-facing description of the task that may be used to populate a UI.",
           "type": "string"
@@ -2354,7 +2657,6 @@
           "description": "Params is a list of input parameters required to run the task. Params must be supplied as inputs in TaskRuns unless they declare a default value.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.ParamSpec"
           }
         },
@@ -2362,7 +2664,6 @@
           "description": "Results are values that this Task can output",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.TaskResult"
           },
           "x-kubernetes-list-type": "atomic"
@@ -2371,7 +2672,6 @@
           "description": "Sidecars are run alongside the Task's step containers. They begin before the steps start and end after the steps complete.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Sidecar"
           },
           "x-kubernetes-list-type": "atomic"
@@ -2384,7 +2684,6 @@
           "description": "Steps are the steps of the build; each step is run sequentially with the source mounted into /workspace.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Step"
           },
           "x-kubernetes-list-type": "atomic"
@@ -2393,7 +2692,6 @@
           "description": "Volumes is a collection of volumes that are available to mount into the steps of the build. See Pod.spec.volumes (API version: v1)",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.Volume"
           }
         },
@@ -2401,7 +2699,6 @@
           "description": "Workspaces are the volumes that this Task requires.",
           "type": "array",
           "items": {
-            "default": {},
             "$ref": "#/definitions/v1.WorkspaceDeclaration"
           },
           "x-kubernetes-list-type": "atomic"
@@ -2446,8 +2743,7 @@
           "description": "Values is an array of strings, which is compared against the input, for guard checking It must be non-empty",
           "type": "array",
           "items": {
-            "type": "string",
-            "default": ""
+            "type": "string"
           },
           "x-kubernetes-list-type": "atomic"
         }
