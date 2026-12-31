@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       label_filter:
-        description: 'Ginkgo label filter (e.g. "smoke", "operator", "bootc", "internal-registry", "package-mode", "container-build", "features", "manifest-validation", "auth"). Empty runs all.'
+        description: 'Ginkgo label filter (e.g. "auth", "catalog", "smoke || auth || catalog || operator || features"). Empty runs all.'
         required: false
         default: ''
 
@@ -31,6 +31,8 @@ jobs:
   e2e-tests:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    env:
+      E2E_LABEL_FILTER: ${{ github.event_name == 'pull_request' && 'smoke || auth || catalog || operator || features' || inputs.label_filter || '' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -39,6 +41,38 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+
+      - name: Select E2E suite
+        id: suite
+        shell: bash
+        run: |
+          source hack/e2e/timeouts.env
+          case "$E2E_LABEL_FILTER" in
+            '') suite=all; namespace=e2e-test-all ;;
+            'smoke || auth || catalog || operator || features') suite=pr; namespace=e2e-pr ;;
+            smoke|auth|catalog|operator|features|bootc|internal-registry|package-mode|container-build|manifest-validation)
+              suite="$E2E_LABEL_FILTER"
+              namespace="e2e-$suite"
+              ;;
+            *) suite=custom; namespace=e2e-custom ;;
+          esac
+
+          # Only known suite names become shell variable names or namespaces.
+          timeout_key="E2E_TIMEOUT_${suite//-/_}"
+          test_timeout="${!timeout_key:-$E2E_TIMEOUT_all}"
+          dex=false
+          shipwright=false
+          case "$suite" in pr|auth|all|custom) dex=true ;; esac
+          case "$suite" in container-build|all|custom) shipwright=true ;; esac
+          # Arbitrary expressions can select either prerequisite's specs;
+          # provision both rather than trying to parse Ginkgo's filter syntax.
+          {
+            echo "namespace=$namespace"
+            echo "timeout=$test_timeout"
+            echo "dex=$dex"
+            echo "shipwright=$shipwright"
+          } >> "$GITHUB_OUTPUT"
+          echo "E2E suite: $suite; namespace: $namespace; timeout: $test_timeout"
 
       - name: Setup Kind E2E environment
         uses: ./.github/actions/setup-kind-e2e
@@ -50,15 +84,11 @@ jobs:
           arch: ${{ env.ARCH }}
 
       - name: Deploy Dex for OIDC tests
-        if: >
-          github.event.inputs.label_filter == 'auth' ||
-          (github.event.inputs.label_filter == '' && github.event_name != 'pull_request')
+        if: steps.suite.outputs.dex == 'true'
         run: hack/e2e/setup-dex.sh
 
       - name: Install Shipwright for container build tests
-        if: >
-          github.event.inputs.label_filter == 'container-build' ||
-          (github.event.inputs.label_filter == '' && github.event_name != 'pull_request')
+        if: steps.suite.outputs.shipwright == 'true'
         run: hack/e2e/setup-shipwright.sh
 
       - name: Build caib CLI
@@ -74,19 +104,12 @@ jobs:
           REGISTRY_PASSWORD: kind
           CAIB_SERVER: http://localhost:8080
           E2E_SKIP_CLEANUP: "true"
-          E2E_LABEL_FILTER: ${{ github.event_name == 'pull_request' && 'smoke' || github.event.inputs.label_filter || '' }}
-          E2E_NAMESPACE: ${{ github.event_name == 'pull_request' && 'e2e-smoke' || (github.event.inputs.label_filter && format('e2e-{0}', github.event.inputs.label_filter) || 'e2e-test-all') }}
+          E2E_NAMESPACE: ${{ steps.suite.outputs.namespace }}
+          E2E_TEST_TIMEOUT: ${{ steps.suite.outputs.timeout }}
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
         run: |
-          source hack/e2e/timeouts.env
           mkdir -p "${E2E_LOG_DIR}/${E2E_NAMESPACE}"
-          if [ -z "$E2E_LABEL_FILTER" ]; then
-            test_timeout=$E2E_TIMEOUT_all
-          else
-            _key="E2E_TIMEOUT_${E2E_LABEL_FILTER//-/_}"
-            test_timeout="${!_key:-$E2E_TIMEOUT_all}"
-          fi
-          ginkgo_args=(-v -ginkgo.v -timeout "$test_timeout")
+          ginkgo_args=(-v -ginkgo.v -timeout "$E2E_TEST_TIMEOUT")
           if [ -n "$E2E_LABEL_FILTER" ]; then
             ginkgo_args+=(-ginkgo.label-filter="$E2E_LABEL_FILTER")
           fi
@@ -96,7 +119,7 @@ jobs:
         if: failure()
         uses: ./.github/actions/collect-e2e-logs
         with:
-          namespaces: ${{ github.event_name == 'pull_request' && 'e2e-smoke' || (github.event.inputs.label_filter != '' && format('e2e-{0}', github.event.inputs.label_filter) || 'e2e-test-all') }}
+          namespaces: ${{ steps.suite.outputs.namespace }}
 
       - name: Cleanup
         if: always()
@@ -105,4 +128,4 @@ jobs:
           cluster-name: ${{ env.CLUSTER_NAME }}
           registry-name: ${{ env.REGISTRY_NAME }}
           registry-host: ${{ env.REGISTRY_HOST }}
-          namespaces: ${{ github.event_name == 'pull_request' && 'e2e-smoke' || (github.event.inputs.label_filter != '' && format('e2e-{0}', github.event.inputs.label_filter) || 'e2e-test-all') }}
+          namespaces: ${{ steps.suite.outputs.namespace }}
