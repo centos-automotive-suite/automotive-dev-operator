@@ -95,7 +95,7 @@ Tests are split into independently-runnable lanes, each deployed into its own na
 | `manifest-validation` | `manifest-validation` | `e2e-manifest-validation` | AIB manifest schema/unknown-field validation behavior |
 | `catalog` | `catalog` | `e2e-catalog` | Catalog discovery listing, sorting, latest filtering, and detail output |
 
-On Kind, two lanes need an extra install before the tests. CI does this only for the lanes that use them:
+On Kind, two lanes need an extra install before the tests. CI selects these prerequisites per lane or full-suite shard, and installs both for arbitrary label expressions:
 
 - `auth` (and a full run): `hack/e2e/setup-dex.sh`
 - `container-build` (and a full run): `hack/e2e/setup-shipwright.sh`. `make test-e2e` and `make test-e2e-container-build` run it first through `make e2e-setup-shipwright`.
@@ -174,18 +174,44 @@ Run `make e2e-spec-index` (or `test/e2e/scripts/gen-spec-index.sh`) to print an 
 
 ## GitHub Actions
 
-The e2e tests run automatically on:
-- Pull requests to `main`
-- Pushes to `main`
-- Manual workflow dispatch (with optional `label_filter` input)
+The main E2E workflow runs on:
+
+| Event | Execution |
+|-------|-----------|
+| Pull requests to `main` or `release-*` | One `selected` job running `smoke` |
+| Merge queue for `main` | Two full-suite shards |
+| Pushes to `main` or `release-*` | Two full-suite shards |
+| Manual workflow dispatch, empty `label_filter` | Two full-suite shards |
+| Manual workflow dispatch, supplied `label_filter` | One `selected` job running that expression |
+
+Full-suite runs use two parallel ARM runners, each with its own Kind cluster, registry, and operator deployment:
+
+| Shard | Ginkgo label filter | Namespace | Additional prerequisite |
+|-------|---------------------|-----------|-------------------------|
+| `builds` | `bootc \|\| internal-registry \|\| container-build` | `e2e-builds` | Shipwright |
+| `core` | `!(bootc \|\| internal-registry \|\| container-build)` | `e2e-core` | Dex |
+
+The complementary filters select each spec once. Package-mode runs in Core to balance the work. Specs execute sequentially within each shard, preserving their ordered groups. A failing shard lets its sibling finish.
+
+The required `e2e-tests` check aggregates the selected jobs and passes only when all succeed. Failed, cancelled, or unexpectedly skipped execution cannot produce a successful aggregate check.
+
+For recognized single lanes, filtered dispatches use the lane namespaces listed above and timeouts from `hack/e2e/timeouts.env` (falling back to the full-suite timeout if a lane has no entry). Other expressions use `e2e-filtered`, the full-suite timeout, and both Dex and Shipwright. Full-suite shards also use the full-suite timeout; each runner job has a 90-minute limit. Filters selecting no specs fail.
 
 Individual lanes can be triggered on PRs via comment commands:
 - `/e2e-smoke`, `/e2e-operator`, `/e2e-bootc`, `/e2e-auth`, `/e2e-package-mode`, `/e2e-features`, `/e2e-test-all`
 - `/e2e-container-build`
 
+Comment-triggered runs use one runner per command, including `/e2e-test-all`, and publish an `e2e / <lane>` commit status.
+
 See `.github/workflows/e2e.yml` and `.github/workflows/e2e-lanes.yml` for the CI configuration.
 
+### Comparing serial and parallel execution
+
+On the same commit, dispatch with an empty `label_filter` for the parallel full suite, or `bootc || !bootc` for the full suite on one runner. Compare elapsed time, queueing, total runner-minutes, and executed spec identities across repeated runs. Parallel jobs repeat setup and image downloads, so elapsed-time savings and runner usage need to be measured together.
+
 ## Debugging Test Failures
+
+For the main workflow, download `e2e-results-<shard>-<attempt>` for the Ginkgo JSON report and `e2e-logs-<shard>-<attempt>` for failure diagnostics. `<shard>` is `builds`, `core`, or `selected`; `<attempt>` is the workflow run attempt. A report may be absent if compilation or setup failed before the suite ran. Comment-triggered runs upload failure diagnostics as `e2e-logs`.
 
 If tests fail, check:
 

@@ -13,6 +13,9 @@ inputs:
       namespace used for E2E_NAMESPACE (e.g. e2e-test-all for the all lane,
       e2e-smoke for smoke). Non-existent namespaces are silently skipped.
     default: ""
+  artifact-name:
+    description: Unique artifact name for this job and run attempt
+    default: e2e-logs
 
 runs:
   using: composite
@@ -35,7 +38,7 @@ runs:
         kubectl get pods -n tekton-pipelines -o wide > "$LOG_DIR/tekton-pipelines-pods.log" 2>&1 || true
         kubectl get events -n kube-system --sort-by='.lastTimestamp' > "$LOG_DIR/kube-system-events.log" 2>&1 || true
 
-        # Collect Dex logs when present (auth/all lanes deploy Dex via setup-dex.sh).
+        # Collect Dex logs when present (deployed via setup-dex.sh).
         # Captured unconditionally so failures in the Dex setup step are diagnosable
         # even when the test namespace was never created.
         if kubectl get ns dex &>/dev/null; then
@@ -50,7 +53,7 @@ runs:
           done
         fi
 
-        # Shipwright is installed for the container-build and all lanes.
+        # Capture Shipwright state when installed for this job.
         if kubectl get ns shipwright-build &>/dev/null; then
           SHIPWRIGHT_DIR="$LOG_DIR/shipwright-build"
           mkdir -p "$SHIPWRIGHT_DIR"
@@ -106,7 +109,7 @@ runs:
     - name: Upload E2E logs as artifact
       uses: actions/upload-artifact@v7
       with:
-        name: e2e-logs
+        name: ${{ inputs.artifact-name }}
         path: ${{ runner.temp }}/e2e-logs
         if-no-files-found: warn
         compression-level: 9

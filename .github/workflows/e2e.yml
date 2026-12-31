@@ -28,12 +28,72 @@ env:
   ARCH: arm64
 
 jobs:
-  e2e-tests:
+  run-e2e:
+    name: e2e (${{ matrix.shard }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: ${{ fromJSON((github.event_name == 'pull_request' || inputs.label_filter != '') && '["selected"]' || '["builds", "core"]') }}
+    env:
+      E2E_LABEL_FILTER: >-
+        ${{ matrix.shard == 'builds' && 'bootc || internal-registry || container-build' ||
+            matrix.shard == 'core' && '!(bootc || internal-registry || container-build)' ||
+            github.event_name == 'pull_request' && 'smoke' ||
+            inputs.label_filter || '' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Configure E2E shard
+        id: config
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          source hack/e2e/timeouts.env
+          namespace="e2e-$SHARD"
+          test_timeout="$E2E_TIMEOUT_all"
+          dex=false
+          shipwright=false
+          case "$SHARD" in
+            builds)
+              shipwright=true
+              ;;
+            core)
+              dex=true
+              ;;
+            selected)
+              namespace=e2e-filtered
+              case "$E2E_LABEL_FILTER" in
+                smoke|operator|features|auth|bootc|internal-registry|package-mode|container-build|manifest-validation|catalog)
+                  namespace="e2e-$E2E_LABEL_FILTER"
+                  key="E2E_TIMEOUT_${E2E_LABEL_FILTER//-/_}"
+                  test_timeout="${!key:-$E2E_TIMEOUT_all}"
+                  case "$E2E_LABEL_FILTER" in
+                    auth) dex=true ;;
+                    container-build) shipwright=true ;;
+                  esac
+                  ;;
+                *)
+                  # Arbitrary expressions may select either prerequisite.
+                  dex=true
+                  shipwright=true
+                  ;;
+              esac
+              ;;
+            *)
+              echo "Unknown E2E shard: $SHARD" >&2
+              exit 1
+              ;;
+          esac
+          {
+            echo "namespace=$namespace"
+            echo "timeout=$test_timeout"
+            echo "dex=$dex"
+            echo "shipwright=$shipwright"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -50,23 +110,20 @@ jobs:
           arch: ${{ env.ARCH }}
 
       - name: Deploy Dex for OIDC tests
-        if: >
-          github.event.inputs.label_filter == 'auth' ||
-          (github.event.inputs.label_filter == '' && github.event_name != 'pull_request')
+        if: steps.config.outputs.dex == 'true'
         run: hack/e2e/setup-dex.sh
 
       - name: Install Shipwright for container build tests
-        if: >
-          github.event.inputs.label_filter == 'container-build' ||
-          (github.event.inputs.label_filter == '' && github.event_name != 'pull_request')
+        if: steps.config.outputs.shipwright == 'true'
         run: hack/e2e/setup-shipwright.sh
 
       - name: Build caib CLI
         run: make build-caib
 
       - name: Run E2E tests
+        id: tests
         env:
-          KIND_CLUSTER: automotive-dev-e2e
+          KIND_CLUSTER: ${{ env.CLUSTER_NAME }}
           CONTAINER_TOOL: docker
           BUILD_PLATFORM: linux/${{ env.ARCH }}
           REGISTRY_HOST: ${{ env.REGISTRY_HOST }}
@@ -74,29 +131,33 @@ jobs:
           REGISTRY_PASSWORD: kind
           CAIB_SERVER: http://localhost:8080
           E2E_SKIP_CLEANUP: "true"
-          E2E_LABEL_FILTER: ${{ github.event_name == 'pull_request' && 'smoke' || github.event.inputs.label_filter || '' }}
-          E2E_NAMESPACE: ${{ github.event_name == 'pull_request' && 'e2e-smoke' || (github.event.inputs.label_filter && format('e2e-{0}', github.event.inputs.label_filter) || 'e2e-test-all') }}
+          E2E_NAMESPACE: ${{ steps.config.outputs.namespace }}
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
+          E2E_REPORT: ${{ runner.temp }}/e2e-results/${{ matrix.shard }}.json
+          TEST_TIMEOUT: ${{ steps.config.outputs.timeout }}
         run: |
-          source hack/e2e/timeouts.env
-          mkdir -p "${E2E_LOG_DIR}/${E2E_NAMESPACE}"
-          if [ -z "$E2E_LABEL_FILTER" ]; then
-            test_timeout=$E2E_TIMEOUT_all
-          else
-            _key="E2E_TIMEOUT_${E2E_LABEL_FILTER//-/_}"
-            test_timeout="${!_key:-$E2E_TIMEOUT_all}"
-          fi
-          ginkgo_args=(-v -ginkgo.v -timeout "$test_timeout")
+          mkdir -p "${E2E_LOG_DIR}/${E2E_NAMESPACE}" "$(dirname "$E2E_REPORT")"
+          ginkgo_args=(-count=1 -v -ginkgo.v -timeout "$TEST_TIMEOUT"
+            -ginkgo.fail-on-empty -ginkgo.json-report="$E2E_REPORT")
           if [ -n "$E2E_LABEL_FILTER" ]; then
             ginkgo_args+=(-ginkgo.label-filter="$E2E_LABEL_FILTER")
           fi
           go test ./test/e2e/ "${ginkgo_args[@]}"
 
+      - name: Upload E2E results
+        if: always() && steps.tests.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-results-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/e2e-results
+          if-no-files-found: warn
+
       - name: Collect logs on failure
         if: failure()
         uses: ./.github/actions/collect-e2e-logs
         with:
-          namespaces: ${{ github.event_name == 'pull_request' && 'e2e-smoke' || (github.event.inputs.label_filter != '' && format('e2e-{0}', github.event.inputs.label_filter) || 'e2e-test-all') }}
+          namespaces: ${{ steps.config.outputs.namespace }}
+          artifact-name: e2e-logs-${{ matrix.shard }}-${{ github.run_attempt }}
 
       - name: Cleanup
         if: always()
@@ -105,4 +166,20 @@ jobs:
           cluster-name: ${{ env.CLUSTER_NAME }}
           registry-name: ${{ env.REGISTRY_NAME }}
           registry-host: ${{ env.REGISTRY_HOST }}
-          namespaces: ${{ github.event_name == 'pull_request' && 'e2e-smoke' || (github.event.inputs.label_filter != '' && format('e2e-{0}', github.event.inputs.label_filter) || 'e2e-test-all') }}
+          namespaces: ${{ steps.config.outputs.namespace }}
+
+  e2e-tests:
+    name: e2e-tests
+    needs: run-e2e
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every E2E shard to succeed
+        env:
+          E2E_RESULT: ${{ needs.run-e2e.result }}
+        run: |
+          if [[ "$E2E_RESULT" != success ]]; then
+            echo "::error::E2E jobs finished with result: $E2E_RESULT"
+            exit 1
+          fi
