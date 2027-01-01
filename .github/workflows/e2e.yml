@@ -10,7 +10,6 @@ on:
       - main
   push:
     branches:
-      - main
       - "release-*"
   workflow_dispatch:
     inputs:

@@ -175,8 +175,9 @@ Run `make e2e-spec-index` (or `test/e2e/scripts/gen-spec-index.sh`) to print an 
 ## GitHub Actions
 
 The e2e tests run automatically on:
-- Pull requests to `main`
-- Pushes to `main`
+- Pull requests to `main` or `release-*` branches (smoke lane only)
+- Merge queue entries for `main` (full suite)
+- Pushes to `release-*` branches (full suite — release branches have no merge queue)
 - Manual workflow dispatch (with optional `label_filter` input)
 
 Individual lanes can be triggered on PRs via comment commands:
