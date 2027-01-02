@@ -22,6 +22,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -31,11 +32,12 @@ import (
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	pgperrors "github.com/ProtonMail/go-crypto/openpgp/errors"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
 	"github.com/asaskevich/govalidator"
 
+	"github.com/sigstore/rekor/internal/pgpv3"
 	"github.com/sigstore/rekor/pkg/pki/identity"
-	"github.com/sigstore/sigstore/pkg/cryptoutils"
 	sigsig "github.com/sigstore/sigstore/pkg/signature"
 )
 
@@ -43,6 +45,56 @@ import (
 type Signature struct {
 	isArmored bool
 	signature []byte
+}
+
+type parsedSignature struct {
+	v3 *pgpv3.Signature
+	v4 *packet.Signature
+}
+
+func isSkippablePacketError(err error) bool {
+	// Detached-signature streams cannot meaningfully contain data packets, so
+	// all unknown and unsupported packets are ignored while looking for a
+	// signature, including types packet.Reader treats more conservatively.
+	switch err.(type) {
+	case pgperrors.UnknownPacketTypeError, pgperrors.UnsupportedError:
+		return true
+	default:
+		return false
+	}
+}
+
+func parseSignaturePacket(op *packet.OpaquePacket) (*parsedSignature, bool, error) {
+	if pgpv3.IsV3Packet(op.Tag, op.Contents) {
+		sig, err := pgpv3.Parse(op.Contents)
+		if isSkippablePacketError(err) {
+			return nil, true, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		return &parsedSignature{v3: sig}, false, nil
+	}
+
+	if op.Tag == packetTagPrivateKey || op.Tag == packetTagPrivateSubkey {
+		return nil, false, pgperrors.StructuralError("non signature packet found")
+	}
+
+	p, err := op.Parse()
+	if isSkippablePacketError(err) {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	switch p := p.(type) {
+	case *packet.Marker:
+		return nil, true, nil
+	case *packet.Signature:
+		return &parsedSignature{v4: p}, false, nil
+	default:
+		return nil, false, pgperrors.StructuralError("non signature packet found")
+	}
 }
 
 // NewSignature creates and validates a PGP signature object
@@ -76,18 +128,77 @@ func NewSignature(r io.Reader) (*Signature, error) {
 		sigReader = sigByteReader
 	}
 
-	sigPktReader := packet.NewReader(sigReader)
-	sigPkt, err := sigPktReader.Next()
+	sigBody, err := io.ReadAll(sigReader)
 	if err != nil {
-		return nil, fmt.Errorf("invalid PGP signature: %w", err)
+		return nil, fmt.Errorf("unable to read PGP signature: %w", err)
 	}
 
-	if _, ok := sigPkt.(*packet.Signature); !ok {
-		return nil, errors.New("valid PGP signature was not detected")
+	packets := packet.NewOpaqueReader(bytes.NewReader(sigBody))
+	for {
+		op, err := packets.Next()
+		if err != nil {
+			return nil, fmt.Errorf("invalid PGP signature: %w", err)
+		}
+		_, skip, err := parseSignaturePacket(op)
+		if err != nil {
+			return nil, fmt.Errorf("invalid PGP signature: %w", err)
+		}
+		if !skip {
+			break
+		}
 	}
 
 	s.signature = inputBuffer.Bytes()
 	return &s, nil
+}
+
+// verifyDetached verifies the first signature whose issuer is present in
+// keyring, including legacy v3 signatures unsupported by packet.Read.
+func verifyDetached(keyring openpgp.EntityList, signed io.Reader, body []byte) error {
+	r := bytes.NewReader(body)
+	packets := packet.NewOpaqueReader(r)
+
+	for {
+		packetStart := len(body) - r.Len()
+		op, err := packets.Next()
+		if err == io.EOF {
+			return pgperrors.ErrUnknownIssuer
+		}
+		if err != nil {
+			return err
+		}
+		packetEnd := len(body) - r.Len()
+
+		sig, skip, err := parseSignaturePacket(op)
+		if err != nil {
+			return err
+		}
+		if skip {
+			continue
+		}
+
+		if sig.v3 != nil {
+			keys := keyring.KeysByIdUsage(sig.v3.IssuerKeyID, packet.KeyFlagSign)
+			if len(keys) == 0 {
+				continue
+			}
+			_, err = sig.v3.VerifyDetached(keys, signed)
+			return err
+		}
+
+		if sig.v4.IssuerKeyId == nil {
+			return pgperrors.StructuralError("signature doesn't have an issuer")
+		}
+		if len(keyring.KeysByIdUsage(*sig.v4.IssuerKeyId, packet.KeyFlagSign)) == 0 {
+			continue
+		}
+
+		// Check key validity when this signature was created, allowing
+		// historical entries to verify after their signing key expires.
+		cfg := &packet.Config{Time: func() time.Time { return sig.v4.CreationTime }}
+		_, err = openpgp.CheckDetachedSignature(keyring, signed, bytes.NewReader(body[packetStart:packetEnd]), cfg)
+		return err
+	}
 }
 
 // FetchSignature implements pki.Signature interface
@@ -141,7 +252,7 @@ func (s Signature) CanonicalValue() ([]byte, error) {
 }
 
 // Verify implements the pki.Signature interface
-func (s Signature) Verify(r io.Reader, k interface{}, _ ...sigsig.VerifyOption) error {
+func (s Signature) Verify(r io.Reader, k any, _ ...sigsig.VerifyOption) error {
 	if len(s.signature) == 0 {
 		return errors.New("PGP signature has not been initialized")
 	}
@@ -154,48 +265,62 @@ func (s Signature) Verify(r io.Reader, k interface{}, _ ...sigsig.VerifyOption) 
 		return errors.New("PGP public key has not been initialized")
 	}
 
-	sigReader := bytes.NewReader(s.signature)
-	var (
-		sigPkt packet.Packet
-		err    error
-	)
+	sigBody := s.signature
 	if s.isArmored {
-		block, decodeErr := armor.Decode(sigReader)
+		block, decodeErr := armor.Decode(bytes.NewReader(s.signature))
 		if decodeErr != nil {
 			return fmt.Errorf("error decoding armored PGP signature: %w", decodeErr)
 		}
-		sigPkt, err = packet.Read(block.Body)
-	} else {
-		sigPkt, err = packet.Read(sigReader)
-	}
-	if err != nil {
-		return fmt.Errorf("error reading PGP signature: %w", err)
-	}
-	sig, ok := sigPkt.(*packet.Signature)
-	if !ok {
-		return errors.New("valid PGP signature was not detected")
+		var err error
+		if sigBody, err = io.ReadAll(block.Body); err != nil {
+			return fmt.Errorf("error reading armored PGP signature: %w", err)
+		}
 	}
 
-	// ProtonMail's verifier checks key validity against Config.Time (default:
-	// now). Use the signature creation time so historically valid signatures
-	// still verify after key expiry, matching prior x/crypto/openpgp behavior
-	// needed for transparency-log replay and existing fixtures.
-	cfg := &packet.Config{
-		Time: func() time.Time { return sig.CreationTime },
-	}
-	if _, err := sigReader.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	if s.isArmored {
-		_, err = openpgp.CheckArmoredDetachedSignature(key.key, r, sigReader, cfg)
-	} else {
-		_, err = openpgp.CheckDetachedSignature(key.key, r, sigReader, cfg)
-	}
-	if err != nil {
-		return err
-	}
+	return verifyDetached(key.key, r, sigBody)
+}
 
-	return nil
+const (
+	packetTagPrivateKey    uint8 = 5
+	packetTagPrivateSubkey uint8 = 7
+)
+
+// readPublicKeyRing verifies that the OpenPGP packet stream contains no
+// private key packets and that every packet is fully consumed by packet.Read
+// before passing it to openpgp.ReadKeyRing. This avoids both accepting secret
+// key material and smuggling private key packets inside streaming packets
+// (e.g. SymmetricallyEncrypted, Compressed, LiteralData) or trailing bytes of
+// another packet, which would otherwise trigger expensive RSA private key
+// validation on untrusted inputs.
+func readPublicKeyRing(r io.Reader) (openpgp.EntityList, error) {
+	var clean bytes.Buffer
+	packets := packet.NewOpaqueReader(r)
+	for {
+		op, err := packets.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if op.Tag == packetTagPrivateKey || op.Tag == packetTagPrivateSubkey {
+			return nil, errors.New("PGP private keys are not supported")
+		}
+
+		var pktBuf bytes.Buffer
+		if err := op.Serialize(&pktBuf); err != nil {
+			return nil, err
+		}
+		pktBytes := pktBuf.Bytes()
+
+		pktReader := bytes.NewReader(pktBytes)
+		if _, _ = packet.Read(pktReader); pktReader.Len() > 0 {
+			return nil, pgperrors.StructuralError("unexpected trailing data in PGP packet")
+		}
+
+		clean.Write(pktBytes)
+	}
+	return openpgp.ReadKeyRing(&clean)
 }
 
 // PublicKey Public Key that follows the PGP standard; supports both armored & binary detached signatures
@@ -234,10 +359,10 @@ func NewPublicKey(r io.Reader) (*PublicKey, error) {
 				// we have a complete armored message; process it
 				keyBlock, err := armor.Decode(&inputBuffer)
 				if err == nil {
-					if keyBlock.Type != openpgp.PublicKeyType && keyBlock.Type != openpgp.PrivateKeyType {
+					if keyBlock.Type != openpgp.PublicKeyType {
 						return nil, errors.New("invalid PGP type detected")
 					}
-					keys, err := openpgp.ReadKeyRing(keyBlock.Body)
+					keys, err := readPublicKeyRing(keyBlock.Body)
 					if err != nil {
 						return nil, fmt.Errorf("error reading PGP public key: %w", err)
 					}
@@ -257,7 +382,7 @@ func NewPublicKey(r io.Reader) (*PublicKey, error) {
 		}
 	} else {
 		// process as binary
-		k.key, err = openpgp.ReadKeyRing(bufferedReader)
+		k.key, err = readPublicKeyRing(bufferedReader)
 		if err != nil {
 			return nil, fmt.Errorf("error reading binary PGP public key: %w", err)
 		}
@@ -389,7 +514,7 @@ func (k PublicKey) Identities() ([]identity.Identity, error) {
 			default:
 				continue
 			}
-			pkixKey, err := cryptoutils.MarshalPublicKeyToDER(pubKey)
+			pkixKey, err := x509.MarshalPKIXPublicKey(pubKey)
 			if err != nil {
 				return nil, err
 			}
