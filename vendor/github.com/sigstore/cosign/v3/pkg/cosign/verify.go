@@ -20,11 +20,12 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/sha256"
+	_ "crypto/sha512" // for crypto.SHA384 and crypto.SHA512
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -163,9 +164,18 @@ type CheckOpts struct {
 	TSAIntermediateCertificates []*x509.Certificate
 	// UseSignedTimestamps enables timestamp verification using a TSA
 	UseSignedTimestamps bool
+	// TimestampThreshold is the minimum number of verified signed timestamps.
+	// A value above 0 enables signed timestamp verification even if
+	// UseSignedTimestamps is not set. If 0 and UseSignedTimestamps is set,
+	// Sigstore bundles require 1 signed timestamp, and signatures not in the
+	// bundle format have a timestamp verified if present but not required.
+	TimestampThreshold int
 
 	// IgnoreTlog skip tlog verification
 	IgnoreTlog bool
+	// RekorThreshold is the minimum number of verified transparency log
+	// entries required when IgnoreTlog is not set. Defaults to 1 if unset.
+	RekorThreshold int
 
 	// The amount of maximum workers for parallel executions.
 	// Defaults to 10.
@@ -202,6 +212,39 @@ func (v *verifyTrustedMaterial) PublicKeyVerifier(hint string) (root.TimeConstra
 		return nil, fmt.Errorf("no public key material available")
 	}
 	return v.keyTrustedMaterial.PublicKeyVerifier(hint)
+}
+
+func (co *CheckOpts) rekorThreshold() int {
+	if co.RekorThreshold > 0 {
+		return co.RekorThreshold
+	}
+	return 1
+}
+
+// useSignedTimestamps reports whether signed timestamps are verified, either
+// because UseSignedTimestamps is set or a positive TimestampThreshold is set.
+func (co *CheckOpts) useSignedTimestamps() bool {
+	return co.UseSignedTimestamps || co.TimestampThreshold > 0
+}
+
+func (co *CheckOpts) timestampThreshold() int {
+	if co.TimestampThreshold > 0 {
+		return co.TimestampThreshold
+	}
+	return 1
+}
+
+// checkLegacyThresholds returns an error if thresholds above 1 are requested
+// for a non-bundle signature, which holds at most one Rekor bundle and one
+// RFC3161 timestamp.
+func (co *CheckOpts) checkLegacyThresholds() error {
+	if !co.IgnoreTlog && co.rekorThreshold() > 1 {
+		return fmt.Errorf("a transparency log threshold of %d is unsupported for signatures not in the Sigstore bundle format", co.rekorThreshold())
+	}
+	if co.useSignedTimestamps() && co.timestampThreshold() > 1 {
+		return fmt.Errorf("a signed timestamp threshold of %d is unsupported for signatures not in the Sigstore bundle format", co.timestampThreshold())
+	}
+	return nil
 }
 
 // verificationOptions returns the verification options for verifying with sigstore-go.
@@ -263,11 +306,11 @@ func (co *CheckOpts) verificationOptions() (trustedMaterial root.TrustedMaterial
 	}
 
 	if !co.IgnoreTlog {
-		verifierOptions = append(verifierOptions, verify.WithTransparencyLog(1))
+		verifierOptions = append(verifierOptions, verify.WithTransparencyLog(co.rekorThreshold()))
 		// If you aren't using a signed timestamp, use the time from the transparency log
 		// to verify Fulcio certificates, or require no timestamp to verify a key.
 		// For Rekor v2, a signed timestamp must be provided.
-		if !co.UseSignedTimestamps {
+		if !co.useSignedTimestamps() {
 			if co.SigVerifier == nil {
 				verifierOptions = append(verifierOptions, verify.WithIntegratedTimestamps(1))
 			} else {
@@ -275,12 +318,12 @@ func (co *CheckOpts) verificationOptions() (trustedMaterial root.TrustedMaterial
 			}
 		}
 	}
-	if co.UseSignedTimestamps {
-		verifierOptions = append(verifierOptions, verify.WithSignedTimestamps(1))
+	if co.useSignedTimestamps() {
+		verifierOptions = append(verifierOptions, verify.WithSignedTimestamps(co.timestampThreshold()))
 	}
 	// A time verification policy must be provided. Without a signed timestamp or integrated timestamp,
 	// verify a certificate with the current time, or require no timestamp to verify a key.
-	if co.IgnoreTlog && !co.UseSignedTimestamps {
+	if co.IgnoreTlog && !co.useSignedTimestamps() {
 		if co.SigVerifier == nil {
 			verifierOptions = append(verifierOptions, verify.WithCurrentTime())
 		} else {
@@ -827,18 +870,26 @@ func verifySignatures(ctx context.Context, sigs oci.Signatures, h v1.Hash, co *C
 //     we are in experimental mode).
 //  3. If a certificate is provided, check its expiration using the transparency log timestamp.
 func verifyInternal(ctx context.Context, sig oci.Signature, h v1.Hash,
-	verifyFn signatureVerificationFn, co *CheckOpts) (
+	verifyFn signatureVerificationFn, attestation bool, co *CheckOpts) (
 	bundleVerified bool, err error) {
+	if err := co.checkLegacyThresholds(); err != nil {
+		return false, err
+	}
+
 	var acceptableRFC3161Time, acceptableRekorBundleTime *time.Time // Timestamps for the signature we accept, or nil if not applicable.
 
 	var acceptableRFC3161Timestamp *timestamp.Timestamp
-	if co.UseSignedTimestamps {
-		acceptableRFC3161Timestamp, err = VerifyRFC3161Timestamp(sig, co)
+	if co.useSignedTimestamps() {
+		acceptableRFC3161Timestamp, err = verifyRFC3161Timestamp(sig, co, attestation)
 		if err != nil {
 			return false, fmt.Errorf("unable to verify RFC3161 timestamp bundle: %w", err)
 		}
 		if acceptableRFC3161Timestamp != nil {
 			acceptableRFC3161Time = &acceptableRFC3161Timestamp.Time
+		} else if co.TimestampThreshold > 0 {
+			return false, &VerificationFailure{
+				fmt.Errorf("signed timestamp threshold not met: 0 < %d", co.TimestampThreshold),
+			}
 		}
 	}
 
@@ -1003,12 +1054,12 @@ func keyBytes(sig oci.Signature, co *CheckOpts) ([]byte, error) {
 // VerifyBlobSignature verifies a blob signature.
 func VerifyBlobSignature(ctx context.Context, sig oci.Signature, co *CheckOpts) (bundleVerified bool, err error) {
 	// The hash of the artifact is unused.
-	return verifyInternal(ctx, sig, v1.Hash{}, verifyOCISignature, co)
+	return verifyInternal(ctx, sig, v1.Hash{}, verifyOCISignature, false, co)
 }
 
 // VerifyImageSignature verifies a signature
 func VerifyImageSignature(ctx context.Context, sig oci.Signature, h v1.Hash, co *CheckOpts) (bundleVerified bool, err error) {
-	return verifyInternal(ctx, sig, h, verifyOCISignature, co)
+	return verifyInternal(ctx, sig, h, verifyOCISignature, false, co)
 }
 
 func loadSignatureFromFile(ctx context.Context, sigRef string, signedImgRef name.Reference, co *CheckOpts) (oci.Signatures, error) {
@@ -1040,7 +1091,7 @@ func loadSignatureFromFile(ctx context.Context, sigRef string, signedImgRef name
 		if err != nil {
 			return nil, err
 		}
-		payload, err = ObsoletePayload(ctx, digest)
+		payload, err = ObsoletePayload(ctx, digest, co.Annotations)
 		if err != nil {
 			return nil, err
 		}
@@ -1168,7 +1219,7 @@ func VerifyLocalImageAttestations(ctx context.Context, path string, co *CheckOpt
 
 func VerifyBlobAttestation(ctx context.Context, att oci.Signature, h v1.Hash, co *CheckOpts) (
 	bool, error) {
-	return verifyInternal(ctx, att, h, verifyOCIAttestation, co)
+	return verifyInternal(ctx, att, h, verifyOCIAttestation, true, co)
 }
 
 func VerifyImageAttestation(ctx context.Context, atts oci.Signatures, h v1.Hash, co *CheckOpts) (checkedAttestations []oci.Signature, bundleVerified bool, err error) {
@@ -1196,7 +1247,7 @@ func VerifyImageAttestation(ctx context.Context, atts oci.Signatures, h v1.Hash,
 				return
 			}
 			if err := func(att oci.Signature) error {
-				verified, err := verifyInternal(ctx, att, h, verifyOCIAttestation, co)
+				verified, err := verifyInternal(ctx, att, h, verifyOCIAttestation, true, co)
 				bundlesVerified[index] = verified
 				return err
 			}(att); err != nil {
@@ -1413,6 +1464,14 @@ func (s *sigContent) MessageSignatureContent() verify.MessageSignatureContent {
 // Note: This function does not perform CRL/OCSP certificate revocation checks.
 // Callers are responsible for validating the TSA certificate and trusted material provided via CheckOpts according to their policy.
 func VerifyRFC3161Timestamp(sig oci.Signature, co *CheckOpts) (*timestamp.Timestamp, error) {
+	return verifyRFC3161Timestamp(sig, co, false)
+}
+
+// verifyRFC3161Timestamp is VerifyRFC3161Timestamp for callers that know whether sig is
+// an attestation. The signature of an attestation is inside the DSSE envelope in its
+// payload and nothing authenticates its signature annotation, so the timestamp must
+// cover the payload whatever that annotation holds.
+func verifyRFC3161Timestamp(sig oci.Signature, co *CheckOpts, attestation bool) (*timestamp.Timestamp, error) {
 	ts, err := sig.RFC3161Timestamp()
 	switch {
 	case err != nil:
@@ -1429,8 +1488,9 @@ func VerifyRFC3161Timestamp(sig oci.Signature, co *CheckOpts) (*timestamp.Timest
 	}
 
 	var tsBytes []byte
-	if len(b64Sig) == 0 {
-		// For attestations, the Base64Signature is not set, therefore we rely on the signed payload
+	if attestation || len(b64Sig) == 0 {
+		// For attestations, the timestamp covers the signed payload. Cosign does not set
+		// the Base64Signature for them, so an unset value also selects the payload.
 		signedPayload, err := sig.Payload()
 		if err != nil {
 			return nil, fmt.Errorf("reading the payload: %w", err)
@@ -1541,26 +1601,47 @@ func extractEntryImpl(bundleBody string) (rekor_types.EntryImpl, error) {
 	return rekor_types.UnmarshalEntry(pe)
 }
 
+func hashFields(algorithm, value *string) (string, string, error) {
+	if algorithm == nil || value == nil {
+		return "", "", errors.New("bundle entry hash is missing its algorithm or value")
+	}
+	return *algorithm, *value, nil
+}
+
 func bundleHash(bundleBody, _ string) (string, string, error) {
 	ei, err := extractEntryImpl(bundleBody)
 	if err != nil {
 		return "", "", err
 	}
 
+	// The Rekor models mark these hash fields required, but each entry type's
+	// own validation decides what is enforced, and some accept an entry that
+	// carries no hash at all.
 	switch entry := ei.(type) {
 	case *dsse_v001.V001Entry:
-		return *entry.DSSEObj.EnvelopeHash.Algorithm, *entry.DSSEObj.EnvelopeHash.Value, nil
+		if h := entry.DSSEObj.EnvelopeHash; h != nil {
+			return hashFields(h.Algorithm, h.Value)
+		}
 	case *hashedrekord_v001.V001Entry:
-		return *entry.HashedRekordObj.Data.Hash.Algorithm, *entry.HashedRekordObj.Data.Hash.Value, nil
+		if d := entry.HashedRekordObj.Data; d != nil && d.Hash != nil {
+			return hashFields(d.Hash.Algorithm, d.Hash.Value)
+		}
 	case *intoto_v001.V001Entry:
-		return *entry.IntotoObj.Content.Hash.Algorithm, *entry.IntotoObj.Content.Hash.Value, nil
+		if c := entry.IntotoObj.Content; c != nil && c.Hash != nil {
+			return hashFields(c.Hash.Algorithm, c.Hash.Value)
+		}
 	case *intoto_v002.V002Entry:
-		return *entry.IntotoObj.Content.Hash.Algorithm, *entry.IntotoObj.Content.Hash.Value, nil
+		if c := entry.IntotoObj.Content; c != nil && c.Hash != nil {
+			return hashFields(c.Hash.Algorithm, c.Hash.Value)
+		}
 	case *rekord_v001.V001Entry:
-		return *entry.RekordObj.Data.Hash.Algorithm, *entry.RekordObj.Data.Hash.Value, nil
+		if d := entry.RekordObj.Data; d != nil && d.Hash != nil {
+			return hashFields(d.Hash.Algorithm, d.Hash.Value)
+		}
 	default:
 		return "", "", errors.New("unsupported type")
 	}
+	return "", "", errors.New("no hash found in bundle entry")
 }
 
 // bundleSig extracts the signature from the rekor bundle body
@@ -1619,7 +1700,7 @@ func bundleKey(bundleBody string) (string, error) {
 	}
 }
 
-func VerifySET(bundlePayload cbundle.RekorPayload, signature []byte, pub *ecdsa.PublicKey) error {
+func VerifySET(bundlePayload cbundle.RekorPayload, sig []byte, pub *ecdsa.PublicKey) error {
 	contents, err := json.Marshal(bundlePayload)
 	if err != nil {
 		return fmt.Errorf("marshaling: %w", err)
@@ -1630,8 +1711,11 @@ func VerifySET(bundlePayload cbundle.RekorPayload, signature []byte, pub *ecdsa.
 	}
 
 	// verify the SET against the public key
-	hash := sha256.Sum256(canonicalized)
-	if !ecdsa.VerifyASN1(pub, hash[:], signature) {
+	verifier, err := signature.LoadDefaultVerifier(pub)
+	if err != nil {
+		return fmt.Errorf("loading verifier: %w", err)
+	}
+	if err := verifier.VerifySignature(bytes.NewReader(sig), bytes.NewReader(canonicalized)); err != nil {
 		return &VerificationFailure{
 			fmt.Errorf("unable to verify SET"),
 		}
@@ -1802,11 +1886,32 @@ func GetLocalBundles(path string, bundleOpts ...sgbundle.Option) ([]*sgbundle.Bu
 		return nil, nil, err
 	}
 
+	if hash != nil && len(descriptors) > 0 {
+		targetBlobPath := filepath.Clean(filepath.Join(path, "blobs", hash.Algorithm, hash.Hex))
+		targetBytes, err := os.ReadFile(targetBlobPath)
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading target manifest blob %s: %w", hash.Hex, err)
+		}
+		actualTargetHash, _, err := v1.SHA256(bytes.NewReader(targetBytes))
+		if err != nil {
+			return nil, nil, fmt.Errorf("hashing target manifest blob %s: %w", hash.Hex, err)
+		}
+		if actualTargetHash != *hash {
+			return nil, nil, fmt.Errorf("target manifest digest mismatch: index.json declares %s, but blob hashes to %s", *hash, actualTargetHash)
+		}
+	}
+
 	bundles := make([]*sgbundle.Bundle, 0, len(descriptors))
 	for _, descriptor := range descriptors {
 		bundleBytes, err := os.ReadFile(filepath.Join(path, descriptor.blobPath))
 		if err != nil {
 			ui.Warnf(context.Background(), "Failed to read bundle blob %s: %v", descriptor.digest.Hex, err)
+			continue
+		}
+
+		actualBundleHash, _, err := v1.SHA256(bytes.NewReader(bundleBytes))
+		if err != nil || actualBundleHash != descriptor.digest {
+			ui.Warnf(context.Background(), "Bundle blob %s digest mismatch: got %s", descriptor.digest.Hex, actualBundleHash.Hex)
 			continue
 		}
 
@@ -1865,7 +1970,7 @@ func getLocalBundleDescriptors(path string) ([]bundleDescriptor, *v1.Hash, error
 	// Find the target image digest from the index manifest
 	var targetDigest v1.Hash
 	for _, m := range manifest.Manifests {
-		if val, ok := m.Annotations["kind"]; ok && val == "dev.cosignproject.cosign/image" {
+		if val, ok := m.Annotations["kind"]; ok && (val == "dev.cosignproject.cosign/image" || val == "dev.cosignproject.cosign/imageIndex") {
 			targetDigest = m.Digest
 			break
 		}
